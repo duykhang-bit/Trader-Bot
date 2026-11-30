@@ -29,8 +29,10 @@ BINANCE = "https://data-api.binance.vision/api/v3"  # api.binance.com bị chặ
 GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3.8-flash", "gemini-flash-latest"]
 WATCH = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]
 NEWS_FEEDS_VI = [
-    "https://news.google.com/rss/search?q=bitcoin+OR+crypto+OR+ti%E1%BB%81n+%C4%91i%E1%BB%87n+t%E1%BB%AD+when:1d&hl=vi&gl=VN&ceid=VN:vi",
+    "https://news.google.com/rss/search?q=bitcoin+OR+ethereum+OR+crypto+OR+%22ti%E1%BB%81n+m%C3%A3+h%C3%B3a%22+OR+%22ti%E1%BB%81n+%E1%BA%A3o%22+when:1d&hl=vi&gl=VN&ceid=VN:vi",
+    "https://news.google.com/rss/search?q=bitcoin+when:2d&hl=vi&gl=VN&ceid=VN:vi",
 ]
+CRYPTO_WORDS = ("bitcoin", "btc", "ethereum", "eth", "crypto", "tiền mã hóa", "tiền ảo", "tiền số", "blockchain", "stablecoin", "altcoin", "binance", "etf", "solana", "token", "fed")
 NEWS_FEEDS = [
     "https://news.google.com/rss/search?q=bitcoin+OR+crypto+when:1d&hl=en-US&gl=US&ceid=US:en",
     "https://decrypt.co/feed",
@@ -474,7 +476,7 @@ def generate(cfg: dict) -> Path:
         "prices": tickers(),
         "fear_greed": fear_greed(),
         "news": news(),
-        "news_vi": news(6, NEWS_FEEDS_VI),
+        "news_vi": [n for n in news(20, NEWS_FEEDS_VI) if any(w in n["title"].lower() for w in CRYPTO_WORDS)][:6],
         "macro": macro(cfg),
         "btc": {k: v for k, v in btc.items() if k != "df"},
     }
