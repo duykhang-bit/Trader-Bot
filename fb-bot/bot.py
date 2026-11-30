@@ -115,6 +115,60 @@ def news(limit: int = 8, feeds: list[str] | None = None) -> list[dict]:
     return items[:limit]
 
 
+def macro(cfg: dict, days: int = 7, limit: int = 5) -> dict:
+    """Lịch vĩ mô Mỹ lấy từ dashboard trading-bot (/api/macro-calendar, cùng server)."""
+    base = cfg.get("MACRO_API", "http://127.0.0.1:5555")
+    try:
+        s = requests.Session()
+        s.post(f"{base}/login", data={"password": cfg.get("FB_WEB_PASSWORD", "")}, timeout=10)
+        events = s.get(f"{base}/api/macro-calendar", timeout=20).json().get("events", [])
+    except Exception as e:
+        log.warning("Lịch vĩ mô lỗi: %s", e)
+        return {}
+    now = dt.datetime.now(dt.timezone.utc)
+    upcoming, released = [], []
+    for e in events:
+        try:
+            t = dt.datetime.fromisoformat(e["scheduled_at_utc"].replace("Z", "+00:00"))
+            vn = dt.datetime.fromisoformat(e["scheduled_at_vn"])
+        except Exception:
+            continue
+        sc = e.get("scenarios") or {}
+        item = {
+            "time_vn": f"{WEEKDAYS_SHORT[vn.weekday()]} {vn:%d/%m %H:%M}",
+            "name": e.get("short_title") or e.get("title"),
+            "impact": e.get("impact"),
+            "forecast": e.get("forecast"),
+            "previous": e.get("previous"),
+            "actual": e.get("actual"),
+            "if_higher_btc": (sc.get("higher") or {}).get("btc_direction"),
+        }
+        if now <= t <= now + dt.timedelta(days=days):
+            upcoming.append((t, item))
+        elif now - dt.timedelta(hours=30) <= t < now and e.get("actual"):
+            released.append((t, item))
+    pick = lambda xs: [i for _, i in sorted(xs, key=lambda x: x[0])][:limit]  # noqa: E731
+    return {"upcoming": pick(upcoming), "released": pick(released)}
+
+
+def macro_lines(m: dict) -> list[str]:
+    if not m or not (m.get("upcoming") or m.get("released")):
+        return []
+    imp = {"HIGH": "🔴", "MEDIUM": "🟠"}
+    effect = {"BEARISH": "📉 xấu cho BTC", "BULLISH": "📈 tốt cho BTC"}
+    out = [LINE, "🌍 LỊCH VĨ MÔ MỸ (giờ VN)"]
+    for e in m.get("released", []):
+        out.append(f"✅ {e['time_vn']} · {e['name']}: thực tế {e['actual']} (dự báo {e['forecast'] or '-'}, kỳ trước {e['previous'] or '-'})")
+    for e in m.get("upcoming", []):
+        line = f"{imp.get(e['impact'], '🟡')} {e['time_vn']} · {e['name']}"
+        if e.get("forecast") or e.get("previous"):
+            line += f" · dự báo {e['forecast'] or '-'} | kỳ trước {e['previous'] or '-'}"
+        out.append(line)
+        if e.get("if_higher_btc") in effect:
+            out.append(f"   ↳ Cao hơn dự báo thường {effect[e['if_higher_btc']]}")
+    return out
+
+
 # ---------- analysis ----------
 def rsi(s: pd.Series, n: int = 14) -> pd.Series:
     d = s.diff()
@@ -242,6 +296,7 @@ def chart(a: dict, path: Path) -> None:
 
 
 # ---------- writing ----------
+WEEKDAYS_SHORT = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"]
 WEEKDAYS = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"]
 LINE = "━━━━━━━━━━━━━━━"
 
@@ -268,6 +323,7 @@ Bố cục bắt buộc (giữa các mục có 1 dòng "{line}"):
 1. 1-2 câu hook ngắn về thị trường hôm nay, có emoji (🔥 🚀 📉 😱 👀 ...). Nếu có chỉ số Fear & Greed thì nhắc kèm: 😱 sợ hãi / 😐 trung lập / 🤑 tham lam.
 2. "💰 GIÁ HÔM NAY": mỗi coin 1 dòng theo dạng: 🟢 BTC: $59,637 (+0.15%) — dùng 🟢 khi tăng, 🔴 khi giảm. Thêm icon riêng cho coin nếu hợp (₿ cho BTC, Ξ cho ETH...).
 3. "📰 TIN NÓNG 24H": 3-4 tin (lấy từ news và news_vi, viết HOÀN TOÀN bằng tiếng Việt, không để nguyên tiêu đề tiếng Anh), mỗi tin bắt đầu bằng 1 emoji hợp nội dung (🏛️ chính sách, 🏦 tổ chức/quỹ, ⚠️ rủi ro/hack, 🚀 tin tốt, 📉 tin xấu...), tự viết lại bằng tiếng Việt + 1 ý nhận định ngắn sau dấu 👉. Không dịch nguyên văn, không bịa thêm chi tiết ngoài tiêu đề.
+3b. Nếu DỮ LIỆU có "macro": mục "🌍 LỊCH VĨ MÔ MỸ (giờ VN)". Sự kiện đã ra (released) ghi ✅ kèm số thực tế so với dự báo và 1 ý nhận định. Sự kiện sắp tới (upcoming) mỗi dòng: 🔴 (HIGH) hoặc 🟠 (MEDIUM) + giờ VN + tên + dự báo/kỳ trước, rồi nói ngắn nếu cao hơn dự báo thì thường tốt/xấu cho BTC (theo if_higher_btc: BEARISH = xấu, BULLISH = tốt). Dùng đúng giờ và số liệu, không bịa. Nhắc anh em cẩn thận biến động quanh giờ ra tin HIGH.
 4. "🎯 KẾ HOẠCH BTC (KHUNG 4H)": dòng "📈 Xu hướng: ... | 📊 RSI: ...", rồi kịch bản chính và kịch bản phụ, mỗi kịch bản viết dạng:
    🟢 LONG (Mua) hoặc 🔴 SHORT (Bán) — kịch bản chính/phụ
    🎯 Entry: ... – ...
@@ -332,6 +388,7 @@ def write_template(data: dict) -> str:
     vi = data.get("news_vi") or []
     if vi:
         lines += [LINE, "📰 TIN NÓNG 24H"] + [f"🔹 {n['title']} ({n['source']})" for n in vi[:4]]
+    lines += macro_lines(data.get("macro") or {})
 
     def plan(x: dict, kind: str) -> list[str]:
         return [
@@ -418,6 +475,7 @@ def generate(cfg: dict) -> Path:
         "fear_greed": fear_greed(),
         "news": news(),
         "news_vi": news(6, NEWS_FEEDS_VI),
+        "macro": macro(cfg),
         "btc": {k: v for k, v in btc.items() if k != "df"},
     }
     (day / "data.json").write_text(json.dumps(data, ensure_ascii=False, indent=1))
