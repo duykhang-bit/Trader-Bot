@@ -5724,6 +5724,12 @@ async function saveP0Settings() {
 // ══════════════════════════════════════════════════════════════════
 
 </script>
+<div id="fb-bot-link" style="margin:24px auto 32px;max-width:900px;padding:16px;border:1px solid #30363d;border-radius:10px;background:#161b22;text-align:center">
+  <div style="font-size:15px;font-weight:600;color:#e6edf3;margin-bottom:6px">📘 Bot Facebook Page "Nhật ký Trade crypto"</div>
+  <div style="font-size:12px;color:#8b949e;margin-bottom:12px">Đăng bài tự động 7:00 sáng · đăng bài tự viết kèm ảnh · tải ảnh đại diện/ảnh bìa</div>
+  <a id="fb-bot-href" href="#" target="_blank" rel="noopener" style="display:inline-block;padding:10px 20px;border-radius:8px;background:#1877f2;color:#fff;font-weight:600;text-decoration:none">Mở trang Bot Facebook ↗</a>
+</div>
+<script>document.getElementById('fb-bot-href').href = location.protocol + '//' + location.hostname + ':5556/';</script>
 </body>
 </html>"""
 

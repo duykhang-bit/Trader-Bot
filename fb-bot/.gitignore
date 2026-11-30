@@ -1,0 +1,8 @@
+.env
+.venv/
+.mpl/
+output/2*/
+__pycache__/
+*.log
+launchd-backup/
+pip.log

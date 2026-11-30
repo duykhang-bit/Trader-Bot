@@ -1,0 +1,418 @@
+"""Bot đăng bài crypto hằng ngày lên Facebook Page "Nhật ký Trade crypto".
+
+Chạy:
+  python bot.py            # tạo bài + chart vào output/<ngày>/, KHÔNG đăng
+  python bot.py --publish  # tạo bài và đăng lên Page (mỗi ngày tối đa 1 lần)
+"""
+import argparse
+import datetime as dt
+import json
+import logging
+import os
+import sys
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import pandas as pd  # noqa: E402
+import requests  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent
+OUT = ROOT / "output"
+GRAPH = "https://graph.facebook.com/v21.0"
+BINANCE = "https://data-api.binance.vision/api/v3"  # api.binance.com bị chặn ở VN
+GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3.8-flash", "gemini-flash-latest"]
+WATCH = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]
+NEWS_FEEDS = [
+    "https://news.google.com/rss/search?q=bitcoin+OR+crypto+when:1d&hl=en-US&gl=US&ceid=US:en",
+    "https://decrypt.co/feed",
+]
+PAGE_NAME = "Nhật ký Trade crypto"
+
+log = logging.getLogger("bot")
+
+
+# ---------- config ----------
+def load_env(path: Path) -> dict:
+    env = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                env[k.strip()] = v.strip().strip("'\"")
+    return env
+
+
+def config() -> dict:
+    cfg = load_env(ROOT / ".env")
+    if not cfg.get("GOOGLE_API_KEY"):
+        cfg["GOOGLE_API_KEY"] = load_env(ROOT.parent / "TradingAgents-main" / ".env").get("GOOGLE_API_KEY", "")
+    cfg.update({k: v for k, v in os.environ.items() if k.startswith(("FB_", "GOOGLE_"))})
+    return cfg
+
+
+# ---------- market data ----------
+def klines(symbol: str, interval: str, limit: int = 250) -> pd.DataFrame:
+    r = requests.get(f"{BINANCE}/klines", params={"symbol": symbol, "interval": interval, "limit": limit}, timeout=20)
+    r.raise_for_status()
+    df = pd.DataFrame(r.json()).iloc[:, :6]
+    df.columns = ["t", "open", "high", "low", "close", "volume"]
+    df = df.astype(float)
+    df["t"] = pd.to_datetime(df["t"], unit="ms", utc=True).dt.tz_convert("Asia/Ho_Chi_Minh")
+    return df.set_index("t")
+
+
+def tickers() -> list[dict]:
+    r = requests.get(f"{BINANCE}/ticker/24hr", params={"symbols": json.dumps(WATCH, separators=(",", ":"))}, timeout=20)
+    r.raise_for_status()
+    return [
+        {"symbol": t["symbol"].replace("USDT", ""), "price": float(t["lastPrice"]), "change_24h": round(float(t["priceChangePercent"]), 2)}
+        for t in r.json()
+    ]
+
+
+def fear_greed() -> dict:
+    try:
+        d = requests.get("https://api.alternative.me/fng/", timeout=15).json()["data"][0]
+        return {"value": int(d["value"]), "label": d["value_classification"]}
+    except Exception as e:  # không quan trọng, thiếu cũng được
+        log.warning("fear&greed lỗi: %s", e)
+        return {}
+
+
+def news(limit: int = 8) -> list[dict]:
+    items, seen = [], set()
+    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=30)
+    for url in NEWS_FEEDS:
+        try:
+            root = ET.fromstring(requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0"}).content)
+        except Exception as e:
+            log.warning("RSS lỗi %s: %s", url, e)
+            continue
+        for it in root.iter("item"):
+            title = (it.findtext("title") or "").strip()
+            try:
+                when = parsedate_to_datetime(it.findtext("pubDate"))
+            except Exception:
+                when = None
+            key = title.lower()[:60]
+            if not title or key in seen or (when and when < cutoff):
+                continue
+            seen.add(key)
+            items.append({"title": title, "source": (it.findtext("source") or url.split("/")[2]).strip()})
+    return items[:limit]
+
+
+# ---------- analysis ----------
+def rsi(s: pd.Series, n: int = 14) -> pd.Series:
+    d = s.diff()
+    up = d.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
+    dn = (-d.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
+    return 100 - 100 / (1 + up / dn)
+
+
+def atr(df: pd.DataFrame, n: int = 14) -> pd.Series:
+    pc = df["close"].shift()
+    tr = pd.concat([df["high"] - df["low"], (df["high"] - pc).abs(), (df["low"] - pc).abs()], axis=1).max(axis=1)
+    return tr.ewm(alpha=1 / n, adjust=False).mean()
+
+
+def pivots(df: pd.DataFrame, w: int = 5, lookback: int = 150) -> tuple[list[float], list[float]]:
+    d = df.tail(lookback)
+    lows = [d["low"].iloc[i] for i in range(w, len(d) - w) if d["low"].iloc[i] == d["low"].iloc[i - w : i + w + 1].min()]
+    highs = [d["high"].iloc[i] for i in range(w, len(d) - w) if d["high"].iloc[i] == d["high"].iloc[i - w : i + w + 1].max()]
+    return lows, highs
+
+
+def cluster(levels: list[float], tol: float) -> list[float]:
+    out: list[list[float]] = []
+    for lv in sorted(levels):
+        if out and lv - out[-1][-1] <= tol:
+            out[-1].append(lv)
+        else:
+            out.append([lv])
+    return [sum(c) / len(c) for c in out]
+
+
+def analyze(df: pd.DataFrame) -> dict:
+    c = df["close"]
+    df = df.assign(ema20=c.ewm(span=20).mean(), ema50=c.ewm(span=50).mean(), ema200=c.ewm(span=200).mean(), rsi=rsi(c), atr=atr(df))
+    last = df.iloc[-1]
+    price, a = last["close"], last["atr"]
+    lows, highs = pivots(df)
+    levels = cluster(lows + highs, tol=a * 0.8)
+    sup = sorted([lv for lv in levels if lv < price - a * 0.3], reverse=True)
+    res = sorted([lv for lv in levels if lv > price + a * 0.3])
+    sup = sup or [df["low"].tail(60).min()]
+    res = res or [df["high"].tail(60).max()]
+
+    if price > last["ema50"] > last["ema200"]:
+        trend = "tăng"
+    elif price < last["ema50"] < last["ema200"]:
+        trend = "giảm"
+    else:
+        trend = "đi ngang"
+
+    def plan(side: str) -> dict:
+        if side == "long":
+            lv = sup[0]
+            entry = (lv, lv + a * 0.4)
+            sl = lv - a * 1.2
+            tps = res[:2] if len(res) >= 2 else [res[0], res[0] + 2 * a]
+            risk = entry[1] - sl
+            reward = tps[0] - entry[1]
+        else:
+            lv = res[0]
+            entry = (lv - a * 0.4, lv)
+            sl = lv + a * 1.2
+            tps = sup[:2] if len(sup) >= 2 else [sup[0], sup[0] - 2 * a]
+            risk = sl - entry[0]
+            reward = entry[0] - tps[0]
+        return {
+            "side": side,
+            "entry_from": round(min(entry)),
+            "entry_to": round(max(entry)),
+            "stop_loss": round(sl),
+            "tp1": round(tps[0]),
+            "tp2": round(tps[1]),
+            "rr_tp1": round(reward / risk, 2) if risk > 0 else None,
+        }
+
+    main = "short" if trend == "giảm" else "long"
+    return {
+        "df": df,
+        "price": round(price),
+        "trend_4h": trend,
+        "rsi_4h": round(last["rsi"], 1),
+        "ema50_4h": round(last["ema50"]),
+        "ema200_4h": round(last["ema200"]),
+        "atr_4h": round(a),
+        "supports": [round(x) for x in sup[:3]],
+        "resistances": [round(x) for x in res[:3]],
+        "main_plan": plan(main),
+        "alt_plan": plan("short" if main == "long" else "long"),
+    }
+
+
+# ---------- chart ----------
+def chart(a: dict, path: Path) -> None:
+    df = a["df"].tail(120)
+    plt.style.use("dark_background")
+    fig, ax = plt.subplots(figsize=(12, 6.75), dpi=110)
+    x = range(len(df))
+    up = df["close"] >= df["open"]
+    w = 0.6
+    for i, (_, r) in zip(x, df.iterrows()):
+        col = "#26a69a" if r["close"] >= r["open"] else "#ef5350"
+        ax.vlines(i, r["low"], r["high"], color=col, lw=1)
+        ax.add_patch(plt.Rectangle((i - w / 2, min(r["open"], r["close"])), w, max(abs(r["close"] - r["open"]), 1e-9), color=col))
+    ax.plot(x, df["ema50"], color="#ffb74d", lw=1.3, label="EMA50")
+    ax.plot(x, df["ema200"], color="#64b5f6", lw=1.3, label="EMA200")
+    for s in a["supports"][:2]:
+        ax.axhline(s, color="#26a69a", ls="--", lw=0.9, alpha=0.8)
+        ax.text(len(df) + 1, s, f"S {s:,}", color="#26a69a", va="center", fontsize=9)
+    for r in a["resistances"][:2]:
+        ax.axhline(r, color="#ef5350", ls="--", lw=0.9, alpha=0.8)
+        ax.text(len(df) + 1, r, f"R {r:,}", color="#ef5350", va="center", fontsize=9)
+    p = a["main_plan"]
+    ax.axhspan(p["entry_from"], p["entry_to"], color="#ffee58", alpha=0.18, label=f"Vùng entry {p['side'].upper()}")
+    ticks = list(range(0, len(df), 20))
+    ax.set_xticks(ticks, [df.index[i].strftime("%d/%m") for i in ticks])
+    ax.set_xlim(-2, len(df) + 10)
+    ax.grid(alpha=0.12)
+    ax.legend(loc="upper left", fontsize=9)
+    ax.set_title(f"BTC/USDT khung 4H  ·  {dt.datetime.now():%d/%m/%Y}  ·  giá {a['price']:,}", fontsize=13, loc="left")
+    fig.text(0.99, 0.01, PAGE_NAME, ha="right", va="bottom", fontsize=10, alpha=0.5)
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
+    _ = up
+
+
+# ---------- writing ----------
+PROMPT = """Bạn là admin Facebook Page "{page}" chuyên chia sẻ tin crypto và nhật ký trade, viết tiếng Việt tự nhiên, gần gũi, xưng "mình", gọi người đọc là "anh em".
+Viết 1 bài đăng Facebook hôm nay ({date}) từ DỮ LIỆU bên dưới. Yêu cầu:
+- Mở đầu 1 câu hook ngắn về thị trường hôm nay.
+- Mục "📰 Tin đáng chú ý": chọn 3-4 tin quan trọng nhất, mỗi tin 1 dòng, tự viết lại bằng tiếng Việt kèm 1 ý nhận định ngắn của mình (không dịch nguyên văn, không bịa thêm chi tiết ngoài tiêu đề).
+- Mục "📊 Giá hôm nay": BTC, ETH, SOL, BNB với giá và % 24h.
+- Mục "🎯 Kế hoạch BTC (khung 4H)": xu hướng, RSI, kịch bản chính và kịch bản phụ với vùng entry, stop loss, TP1, TP2. DÙNG ĐÚNG Y CÁC CON SỐ trong dữ liệu, không tự tính lại, không làm tròn khác đi.
+- 1 câu nhắc quản lý vốn (ví dụ không vào quá 1-2% tài khoản mỗi lệnh).
+- Kết bằng 1 câu hỏi để anh em bình luận.
+- Dòng cuối: "⚠️ Bài viết chỉ là góc nhìn cá nhân, không phải lời khuyên đầu tư. Tự chịu trách nhiệm với quyết định của mình."
+- Sau đó 4-6 hashtag (#Bitcoin #BTC #Crypto ...).
+- KHÔNG dùng các câu hứa hẹn lợi nhuận ("chắc chắn", "x10", "kèo thơm 100%"), không kêu gọi nạp tiền, không link.
+- Ghi số có dấu phẩy ngăn cách hàng nghìn (ví dụ 61,584), giá có ký hiệu $. Mỗi mục cách nhau 1 dòng trống.
+- Tối đa khoảng 1800 ký tự. Chỉ trả về nội dung bài, không giải thích, không dùng markdown ** hay #tiêu đề.
+
+DỮ LIỆU:
+{data}
+"""
+
+
+def write_llm(cfg: dict, data: dict) -> str | None:
+    key = cfg.get("GOOGLE_API_KEY")
+    if not key:
+        return None
+    prompt = PROMPT.format(page=PAGE_NAME, date=dt.date.today().strftime("%d/%m/%Y"), data=json.dumps(data, ensure_ascii=False, indent=1))
+    for model in GEMINI_MODELS:
+        try:
+            r = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                params={"key": key},
+                json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.8}},
+                timeout=90,
+            )
+            if r.status_code != 200:
+                log.warning("Gemini %s lỗi %s", model, r.status_code)
+                continue
+            text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip().replace("**", "")
+            p = data["btc"]["main_plan"]
+            if str(p["stop_loss"]) not in text.replace(",", "").replace(".", ""):
+                log.warning("Gemini %s viết sai số liệu, bỏ", model)
+                continue
+            log.info("Bài viết bởi %s", model)
+            return text
+        except Exception as e:
+            log.warning("Gemini %s lỗi: %s", model, e)
+    return None
+
+
+def write_template(data: dict) -> str:
+    b, p, q = data["btc"], data["btc"]["main_plan"], data["btc"]["alt_plan"]
+    side = lambda s: "MUA (Long)" if s == "long" else "BÁN (Short)"  # noqa: E731
+    lines = [f"☕ Cập nhật thị trường crypto {dt.date.today():%d/%m}", "", "📊 Giá hôm nay"]
+    lines += [f"• {t['symbol']}: {t['price']:,.2f}$ ({t['change_24h']:+}%)" for t in data["prices"]]
+    if data.get("fear_greed"):
+        lines.append(f"• Fear & Greed: {data['fear_greed']['value']} ({data['fear_greed']['label']})")
+    if data["news"]:
+        lines += ["", "📰 Tin đáng chú ý"] + [f"• {n['title']}" for n in data["news"][:4]]
+    lines += [
+        "",
+        f"🎯 Kế hoạch BTC (khung 4H) · xu hướng {b['trend_4h']} · RSI {b['rsi_4h']}",
+        f"Kịch bản chính {side(p['side'])}: entry {p['entry_from']:,} – {p['entry_to']:,} | SL {p['stop_loss']:,} | TP1 {p['tp1']:,} | TP2 {p['tp2']:,}",
+        f"Kịch bản phụ {side(q['side'])}: entry {q['entry_from']:,} – {q['entry_to']:,} | SL {q['stop_loss']:,} | TP1 {q['tp1']:,}",
+        "",
+        "Nhớ quản lý vốn, mỗi lệnh không quá 1-2% tài khoản nha anh em.",
+        "Anh em đang canh kèo nào? Comment bên dưới nhé 👇",
+        "",
+        "⚠️ Bài viết chỉ là góc nhìn cá nhân, không phải lời khuyên đầu tư. Tự chịu trách nhiệm với quyết định của mình.",
+        "#Bitcoin #BTC #Crypto #NhatKyTrade",
+    ]
+    return "\n".join(lines)
+
+
+# ---------- facebook ----------
+def publish_free(cfg: dict, text: str, images: list[tuple[str, bytes]]) -> str:
+    """Đăng bài tự viết: không ảnh, 1 ảnh, hoặc nhiều ảnh (album trong 1 bài)."""
+    page, token = cfg["FB_PAGE_ID"], cfg["FB_PAGE_TOKEN"]
+
+    def check(r: requests.Response) -> dict:
+        body = r.json()
+        if "error" in body:
+            raise RuntimeError(f"Facebook lỗi: {body['error'].get('message')}")
+        return body
+
+    if len(images) == 1:
+        name, data = images[0]
+        body = check(requests.post(f"{GRAPH}/{page}/photos", data={"message": text, "access_token": token}, files={"source": (name, data)}, timeout=120))
+        pid = body.get("post_id") or body["id"]
+    else:
+        media = []
+        for name, data in images:
+            body = check(requests.post(f"{GRAPH}/{page}/photos", data={"published": "false", "access_token": token}, files={"source": (name, data)}, timeout=120))
+            media.append({"media_fbid": body["id"]})
+        payload = {"message": text, "access_token": token}
+        for i, m in enumerate(media):
+            payload[f"attached_media[{i}]"] = json.dumps(m)
+        pid = check(requests.post(f"{GRAPH}/{page}/feed", data=payload, timeout=60))["id"]
+    day = today_dir()
+    entries = posts_log(day) + [{"post_id": pid, "at": dt.datetime.now().isoformat(timespec="seconds"), "manual": True}]
+    (day / "posted.json").write_text(json.dumps(entries, ensure_ascii=False, indent=1))
+    log.info("Đã đăng bài tự viết: https://www.facebook.com/%s", pid)
+    return pid
+
+
+def publish(cfg: dict, text: str, image: Path) -> str:
+    page, token = cfg["FB_PAGE_ID"], cfg["FB_PAGE_TOKEN"]
+    with image.open("rb") as f:
+        r = requests.post(f"{GRAPH}/{page}/photos", data={"message": text, "access_token": token}, files={"source": f}, timeout=120)
+    body = r.json()
+    if "error" in body:
+        raise RuntimeError(f"Facebook lỗi: {body['error'].get('message')}")
+    return body.get("post_id") or body["id"]
+
+
+# ---------- main ----------
+def today_dir() -> Path:
+    day = OUT / dt.date.today().isoformat()
+    day.mkdir(parents=True, exist_ok=True)
+    return day
+
+
+def posts_log(day: Path) -> list[dict]:
+    f = day / "posted.json"
+    if not f.exists():
+        return []
+    d = json.loads(f.read_text())
+    return d if isinstance(d, list) else [d]
+
+
+def generate(cfg: dict) -> Path:
+    """Tạo data.json, chart.png, post.txt cho hôm nay. Trả về thư mục ngày."""
+    day = today_dir()
+    btc = analyze(klines("BTCUSDT", "4h"))
+    data = {
+        "prices": tickers(),
+        "fear_greed": fear_greed(),
+        "news": news(),
+        "btc": {k: v for k, v in btc.items() if k != "df"},
+    }
+    (day / "data.json").write_text(json.dumps(data, ensure_ascii=False, indent=1))
+    chart(btc, day / "chart.png")
+    text = write_llm(cfg, data) or write_template(data)
+    (day / "post.txt").write_text(text)
+    log.info("Đã tạo bài: %s", day / "post.txt")
+    return day
+
+
+def publish_day(cfg: dict, day: Path, text: str | None = None) -> str:
+    text = text if text is not None else (day / "post.txt").read_text()
+    pid = publish(cfg, text, day / "chart.png")
+    entries = posts_log(day) + [{"post_id": pid, "at": dt.datetime.now().isoformat(timespec="seconds")}]
+    (day / "posted.json").write_text(json.dumps(entries, ensure_ascii=False, indent=1))
+    log.info("Đã đăng: https://www.facebook.com/%s", pid)
+    return pid
+
+
+def setup_logging() -> None:
+    if not log.handlers:
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(asctime)s %(levelname)s %(message)s",
+            handlers=[logging.StreamHandler(), logging.FileHandler(ROOT / "bot.log", encoding="utf-8")],
+        )
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--publish", action="store_true", help="đăng lên Page")
+    ap.add_argument("--force", action="store_true", help="đăng dù hôm nay đã đăng")
+    args = ap.parse_args()
+    setup_logging()
+    cfg = config()
+    if args.publish and any(not p.get("manual") for p in posts_log(today_dir())) and not args.force:
+        log.info("Hôm nay đã đăng rồi, bỏ qua")
+        return 0
+    day = generate(cfg)
+    if args.publish:
+        publish_day(cfg, day)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
