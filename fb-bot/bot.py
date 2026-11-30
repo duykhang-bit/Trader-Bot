@@ -268,11 +268,11 @@ Bố cục bắt buộc (giữa các mục có 1 dòng "{line}"):
    ✅ TP1: ...  |  🏆 TP2: ...
    DÙNG ĐÚNG Y CÁC CON SỐ trong dữ liệu, không tự tính lại, không làm tròn khác đi.
 5. "🛡️ " + 1 câu nhắc quản lý vốn (không vào quá 1-2% tài khoản mỗi lệnh).
-6. 1 câu hỏi để anh em bình luận, kết bằng 👇💬
-7. Dòng: "⚠️ Bài viết chỉ là góc nhìn cá nhân, không phải lời khuyên đầu tư. Tự chịu trách nhiệm với quyết định của mình."
-8. 5-7 hashtag (#Bitcoin #BTC #Crypto #NhatKyTrade ...).
+6. Dòng: "⚠️ Bài viết chỉ là góc nhìn cá nhân, không phải lời khuyên đầu tư. Tự chịu trách nhiệm với quyết định của mình."
+7. 5-7 hashtag (#Bitcoin #BTC #Crypto #NhatKyTrade ...).
 
 Quy tắc khác:
+- KHÔNG đặt câu hỏi kêu gọi bình luận, không dùng 👇💬.
 - KHÔNG hứa hẹn lợi nhuận ("chắc chắn", "x10", "kèo thơm 100%"), không kêu gọi nạp tiền, không link.
 - Số có dấu phẩy ngăn cách hàng nghìn (ví dụ 61,584), giá có ký hiệu $.
 - Tối đa khoảng 2000 ký tự. Chỉ trả về nội dung bài, không giải thích, không dùng markdown (** hay # tiêu đề).
@@ -335,7 +335,6 @@ def write_template(data: dict) -> str:
     lines += [
         LINE,
         "🛡️ Nhớ quản lý vốn, mỗi lệnh không quá 1-2% tài khoản nha anh em.",
-        "Anh em đang canh kèo nào? Comment bên dưới nhé 👇💬",
         "",
         "⚠️ Bài viết chỉ là góc nhìn cá nhân, không phải lời khuyên đầu tư. Tự chịu trách nhiệm với quyết định của mình.",
         "#Bitcoin #BTC #Crypto #NhatKyTrade #TradeCoin",
