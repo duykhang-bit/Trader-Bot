@@ -440,6 +440,34 @@ DỮ LIỆU:
 """
 
 
+def gemini(cfg: dict, prompt: str, temperature: float = 0.8, check=None) -> str | None:
+    """Gọi Gemini, thử lần lượt các model, 2 vòng. check(text)->bool để loại bài sai."""
+    key = cfg.get("GOOGLE_API_KEY")
+    if not key:
+        return None
+    for i, model in enumerate(GEMINI_MODELS * 2):
+        if i == len(GEMINI_MODELS):
+            time.sleep(20)
+        try:
+            r = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                params={"key": key},
+                json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": temperature}},
+                timeout=60,
+            )
+            if r.status_code != 200:
+                log.warning("Gemini %s lỗi %s", model, r.status_code)
+                continue
+            text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip().replace("**", "")
+            if check and not check(text):
+                log.warning("Gemini %s trả bài không đạt, bỏ", model)
+                continue
+            return text
+        except Exception as e:
+            log.warning("Gemini %s lỗi: %s", model, e)
+    return None
+
+
 def write_llm(cfg: dict, data: dict) -> str | None:
     key = cfg.get("GOOGLE_API_KEY")
     if not key:
@@ -510,7 +538,7 @@ def write_template(data: dict) -> str:
 
 
 # ---------- facebook ----------
-def publish_free(cfg: dict, text: str, images: list[tuple[str, bytes]]) -> str:
+def publish_free(cfg: dict, text: str, images: list[tuple[str, bytes]], kind: str = "manual") -> str:
     """Đăng bài tự viết: không ảnh, 1 ảnh, hoặc nhiều ảnh (album trong 1 bài)."""
     page, token = cfg["FB_PAGE_ID"], cfg["FB_PAGE_TOKEN"]
 
@@ -534,9 +562,8 @@ def publish_free(cfg: dict, text: str, images: list[tuple[str, bytes]]) -> str:
             payload[f"attached_media[{i}]"] = json.dumps(m)
         pid = check(requests.post(f"{GRAPH}/{page}/feed", data=payload, timeout=60))["id"]
     day = today_dir()
-    entries = posts_log(day) + [{"post_id": pid, "at": dt.datetime.now().isoformat(timespec="seconds"), "manual": True}]
-    (day / "posted.json").write_text(json.dumps(entries, ensure_ascii=False, indent=1))
-    log.info("Đã đăng bài tự viết: https://www.facebook.com/%s", pid)
+    log_post(pid, kind)
+    log.info("Đã đăng bài (%s): https://www.facebook.com/%s", kind, pid)
     return pid
 
 
@@ -590,11 +617,26 @@ def generate(cfg: dict) -> Path:
     return day
 
 
+def log_post(pid: str, kind: str, extra: dict | None = None) -> None:
+    day = today_dir()
+    entry = {"post_id": pid, "at": dt.datetime.now().isoformat(timespec="seconds"), "kind": kind, "manual": kind == "manual"}
+    entries = posts_log(day) + [{**entry, **(extra or {})}]
+    (day / "posted.json").write_text(json.dumps(entries, ensure_ascii=False, indent=1))
+
+
+def has_posted(kind: str, day: Path | None = None) -> bool:
+    return any(p.get("kind", "manual" if p.get("manual") else "daily") == kind for p in posts_log(day or today_dir()))
+
+
 def publish_day(cfg: dict, day: Path, text: str | None = None) -> str:
     text = text if text is not None else (day / "post.txt").read_text()
     pid = publish(cfg, text, day / "chart.png")
-    entries = posts_log(day) + [{"post_id": pid, "at": dt.datetime.now().isoformat(timespec="seconds")}]
-    (day / "posted.json").write_text(json.dumps(entries, ensure_ascii=False, indent=1))
+    log_post(pid, "daily")
+    if (day / "data.json").exists():  # lưu kèo đã đăng để tối chấm điểm
+        btc = json.loads((day / "data.json").read_text())["btc"]
+        plan = {"posted_at": dt.datetime.now().isoformat(timespec="seconds"), "post_id": pid,
+                "method": btc.get("method"), "main_plan": btc["main_plan"], "alt_plan": btc["alt_plan"]}
+        (day / "plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=1))
     log.info("Đã đăng: https://www.facebook.com/%s", pid)
     return pid
 
@@ -615,7 +657,7 @@ def main() -> int:
     args = ap.parse_args()
     setup_logging()
     cfg = config()
-    if args.publish and any(not p.get("manual") for p in posts_log(today_dir())) and not args.force:
+    if args.publish and has_posted("daily") and not args.force:
         log.info("Hôm nay đã đăng rồi, bỏ qua")
         return 0
     day = generate(cfg)
