@@ -38,6 +38,10 @@ NEWS_FEEDS = [
     "https://decrypt.co/feed",
 ]
 PAGE_NAME = "Nhật ký Trade crypto"
+TRADING_BOT_DIR = Path(__file__).resolve().parent.parent / "trading-bot"
+# Giống Auto Liq Zone trong trading-bot (auto_liq_zone_orders.py)
+LIQ_THRESHOLD = 0.27
+LIQ_FRAME_MARGIN = 0.04
 
 log = logging.getLogger("bot")
 
@@ -262,6 +266,71 @@ def analyze(df: pd.DataFrame) -> dict:
     }
 
 
+def liq_plan(trend: str) -> dict | None:
+    """Entry theo vùng thanh lý, cùng cách tính với Auto Liq Zone:
+    - vùng thanh lý ước tính từ OI Binance 12h (5m x 144)
+    - chỉ lấy vùng trong khung 12h (high/low, tối thiểu ±4% quanh giá), >= 27% vùng mạnh nhất mỗi phía
+    - LONG = vùng thấp nhất dưới giá, SHORT = vùng cao nhất trên giá
+    - SL = entry ∓ max(2 x ATR15m, 2%), TP = entry ± 8 x ATR15m (TP1 = nửa đường)"""
+    try:
+        if str(TRADING_BOT_DIR) not in sys.path:
+            sys.path.insert(0, str(TRADING_BOT_DIR))
+        from liq_heatmap_api import calc_liq_zones_from_oi, fetch_mark_price
+
+        zones = calc_liq_zones_from_oi("BTCUSDT", period="5m", lookback=144)
+        mark = float(fetch_mark_price("BTCUSDT"))
+        k5 = klines("BTCUSDT", "5m", 144)
+        low = min(float(k5["low"].min()), mark * (1 - LIQ_FRAME_MARGIN))
+        high = max(float(k5["high"].max()), mark * (1 + LIQ_FRAME_MARGIN))
+        a15 = float(atr(klines("BTCUSDT", "15m", 20)).iloc[-1])
+    except Exception as e:
+        log.warning("Tính vùng thanh lý lỗi, dùng EMA/hỗ trợ: %s", e)
+        return None
+    above = [(float(p), float(u)) for p, u in zones.items() if mark < float(p) <= high and u > 0]
+    below = [(float(p), float(u)) for p, u in zones.items() if low <= float(p) < mark and u > 0]
+    if above:
+        cut = max(u for _, u in above) * LIQ_THRESHOLD
+        above = [z for z in above if z[1] >= cut]
+    if below:
+        cut = max(u for _, u in below) * LIQ_THRESHOLD
+        below = [z for z in below if z[1] >= cut]
+    if not above or not below or a15 <= 0:
+        log.warning("Không đủ vùng thanh lý 2 phía, dùng EMA/hỗ trợ")
+        return None
+    short_z = max(above, key=lambda z: z[0])
+    long_z = min(below, key=lambda z: z[0])
+
+    def plan(side: str, z: tuple[float, float]) -> dict:
+        e = z[0]
+        if side == "long":
+            sl, tp = e - max(2 * a15, 0.02 * e), e + 8 * a15
+        else:
+            sl, tp = e + max(2 * a15, 0.02 * e), e - 8 * a15
+        return {
+            "side": side,
+            "entry_from": round(e),
+            "entry_to": round(e),
+            "stop_loss": round(sl),
+            "tp1": round((e + tp) / 2),
+            "tp2": round(tp),
+            "rr_tp1": round(abs((e + tp) / 2 - e) / abs(e - sl), 2),
+            "liq_usd_m": round(z[1] / 1e6, 1),
+            "distance_pct": round(abs(e - mark) / mark * 100, 2),
+        }
+
+    main = "short" if trend == "giảm" else "long"
+    plans = {"long": plan("long", long_z), "short": plan("short", short_z)}
+    strongest = sorted(above + below, key=lambda z: -z[1])[:4]
+    return {
+        "method": "liquidation_zone",
+        "mark": round(mark),
+        "atr_15m": round(a15),
+        "main_plan": plans[main],
+        "alt_plan": plans["short" if main == "long" else "long"],
+        "liq_zones": [{"price": round(p), "usd_m": round(u / 1e6, 1), "side": "trên" if p > mark else "dưới"} for p, u in strongest],
+    }
+
+
 # ---------- chart ----------
 def chart(a: dict, path: Path) -> None:
     df = a["df"].tail(120)
@@ -283,7 +352,14 @@ def chart(a: dict, path: Path) -> None:
         ax.axhline(r, color="#ef5350", ls="--", lw=0.9, alpha=0.8)
         ax.text(len(df) + 1, r, f"R {r:,}", color="#ef5350", va="center", fontsize=9)
     p = a["main_plan"]
-    ax.axhspan(p["entry_from"], p["entry_to"], color="#ffee58", alpha=0.18, label=f"Vùng entry {p['side'].upper()}")
+    if p["entry_from"] == p["entry_to"]:
+        for x_, col in ((a["main_plan"], "#ffee58"), (a["alt_plan"], "#ce93d8")):
+            ax.axhline(x_["entry_from"], color=col, lw=1.6, label=f"Entry {x_['side'].upper()} {x_['entry_from']:,}")
+        for z in a.get("liq_zones", []):
+            ax.axhline(z["price"], color="#ffa726", lw=0.6, ls=":", alpha=0.7)
+            ax.text(len(df) + 1, z["price"], f"Liq {z['usd_m']}M", color="#ffa726", va="center", fontsize=8)
+    else:
+        ax.axhspan(p["entry_from"], p["entry_to"], color="#ffee58", alpha=0.18, label=f"Vùng entry {p['side'].upper()}")
     ticks = list(range(0, len(df), 20))
     ax.set_xticks(ticks, [df.index[i].strftime("%d/%m") for i in ticks])
     ax.set_xlim(-2, len(df) + 10)
@@ -332,6 +408,7 @@ Bố cục bắt buộc (giữa các mục có 1 dòng "{line}"):
    🛑 Stop loss: ...
    ✅ TP1: ...  |  🏆 TP2: ...
    DÙNG ĐÚNG Y CÁC CON SỐ trong dữ liệu, không tự tính lại, không làm tròn khác đi.
+   Nếu btc.method = "liquidation_zone": tiêu đề mục là "🎯 KẾ HOẠCH BTC (THEO VÙNG THANH LÝ 12H)". Entry là 1 mức giá (lệnh limit chờ ở vùng thanh lý, nếu entry_from = entry_to thì chỉ ghi 1 số). Thêm dòng "💧 Vùng thanh lý ~$<liq_usd_m>M, cách giá <distance_pct>%". Giải thích 1 câu ngắn: giá hay bị hút về vùng thanh lý dày rồi bật lại, nên chờ giá chạm vùng mới vào. TP1 là chốt bớt 1 phần.
 5. "🛡️ " + 1 câu nhắc quản lý vốn (không vào quá 1-2% tài khoản mỗi lệnh).
 6. Dòng: "⚠️ Bài viết chỉ là góc nhìn cá nhân, không phải lời khuyên đầu tư. Tự chịu trách nhiệm với quyết định của mình."
 7. 5-7 hashtag (#Bitcoin #BTC #Crypto #NhatKyTrade ...).
@@ -393,14 +470,18 @@ def write_template(data: dict) -> str:
     lines += macro_lines(data.get("macro") or {})
 
     def plan(x: dict, kind: str) -> list[str]:
+        entry = f"{x['entry_from']:,}" if x["entry_from"] == x["entry_to"] else f"{x['entry_from']:,} – {x['entry_to']:,}"
+        extra = [f"💧 Vùng thanh lý ~${x['liq_usd_m']}M, cách giá {x['distance_pct']}%"] if x.get("liq_usd_m") else []
         return [
             f"{side_label(x['side'])} · kịch bản {kind}",
-            f"🎯 Entry: {x['entry_from']:,} – {x['entry_to']:,}",
+            f"🎯 Entry: {entry}",
+            *extra,
             f"🛑 Stop loss: {x['stop_loss']:,}",
             f"✅ TP1: {x['tp1']:,}  |  🏆 TP2: {x['tp2']:,}",
         ]
 
-    lines += [LINE, "🎯 KẾ HOẠCH BTC (KHUNG 4H)", f"📈 Xu hướng: {b['trend_4h']}  |  📊 RSI: {b['rsi_4h']}", ""]
+    title = "🎯 KẾ HOẠCH BTC (THEO VÙNG THANH LÝ 12H)" if b.get("method") == "liquidation_zone" else "🎯 KẾ HOẠCH BTC (KHUNG 4H)"
+    lines += [LINE, title, f"📈 Xu hướng 4H: {b['trend_4h']}  |  📊 RSI: {b['rsi_4h']}", ""]
     lines += plan(p, "chính") + [""] + plan(q, "phụ")
     lines += [
         LINE,
@@ -472,6 +553,11 @@ def generate(cfg: dict) -> Path:
     """Tạo data.json, chart.png, post.txt cho hôm nay. Trả về thư mục ngày."""
     day = today_dir()
     btc = analyze(klines("BTCUSDT", "4h"))
+    lp = liq_plan(btc["trend_4h"])
+    if lp:
+        btc.update(lp)
+    else:
+        btc["method"] = "ema_support"
     data = {
         "prices": tickers(),
         "fear_greed": fear_greed(),
