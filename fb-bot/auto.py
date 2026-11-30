@@ -170,7 +170,7 @@ def run_results(cfg: dict, dry: bool) -> None:
         return out
 
     lines = [f"📅 {bot.WEEKDAYS[dt.date.today().weekday()]}, {dt.date.today():%d/%m/%Y}  ·  🌙 CHẤM KÈO SÁNG NAY",
-             "", f"Kèo BTC đăng lúc {start:%H:%M} sáng nay chạy thế nào rồi anh em? Giá hiện tại ${evals[0]['last']:,}.", LINE]
+             "", f"Kèo BTC đăng lúc {start:%H:%M} hôm nay chạy thế nào rồi anh em? Giá hiện tại ${evals[0]['last']:,}.", LINE]
     lines += block(plan["main_plan"], evals[0], "chính") + [""] + block(plan["alt_plan"], evals[1], "phụ")
     comment = bot.gemini(cfg, "Bạn là admin Page crypto tiếng Việt, xưng mình, gọi anh em. Viết 2 câu ngắn, có emoji, nhận xét thật thà "
                          "kết quả kèo hôm nay (kể cả khi thua thì nói thẳng, rút 1 bài học quản lý vốn). Không hứa hẹn lợi nhuận, "
