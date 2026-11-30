@@ -355,9 +355,13 @@ def chart(a: dict, path: Path) -> None:
     if p["entry_from"] == p["entry_to"]:
         for x_, col in ((a["main_plan"], "#ffee58"), (a["alt_plan"], "#ce93d8")):
             ax.axhline(x_["entry_from"], color=col, lw=1.6, label=f"Entry {x_['side'].upper()} {x_['entry_from']:,}")
-        for z in a.get("liq_zones", []):
-            ax.axhline(z["price"], color="#ffa726", lw=0.6, ls=":", alpha=0.7)
-            ax.text(len(df) + 1, z["price"], f"Liq {z['usd_m']}M", color="#ffa726", va="center", fontsize=8)
+        for side in ("trên", "dưới"):
+            zs = [z for z in a.get("liq_zones", []) if z["side"] == side]
+            if zs:
+                lo, hi = min(z["price"] for z in zs), max(z["price"] for z in zs)
+                pad = max(a.get("atr_15m", 50), (hi - lo) * 0.1)
+                ax.axhspan(lo - pad, hi + pad, color="#ffa726", alpha=0.22)
+                ax.text(2, hi + pad, f"Vùng thanh lý dày ~${sum(z['usd_m'] for z in zs):.1f}M", color="#ffa726", va="bottom", fontsize=9)
     else:
         ax.axhspan(p["entry_from"], p["entry_to"], color="#ffee58", alpha=0.18, label=f"Vùng entry {p['side'].upper()}")
     ticks = list(range(0, len(df), 20))
