@@ -351,6 +351,11 @@ def run_reel(cfg: dict, dry: bool) -> None:
     if bot.has_posted("reel"):
         log.info("Hôm nay đã đăng Reels")
         return
+    import time
+    for _ in range(30):  # đợi bài 7:00 đăng xong để Reels dùng đúng kèo đó (tối đa 15 phút)
+        if bot.has_posted("daily"):
+            break
+        time.sleep(30)
     if not (day / "data.json").exists():
         bot.generate(cfg)
     video, caption = build_reel(cfg, day)
