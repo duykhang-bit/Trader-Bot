@@ -365,9 +365,10 @@ def chart(a: dict, path: Path) -> None:
         ax.text(len(df) + 1, r, f"R {r:,}", color="#ef5350", va="center", fontsize=9)
     p = a["main_plan"]
     if p["entry_from"] == p["entry_to"]:
-        for x_, col in ((a["main_plan"], "#ffee58"), (a["alt_plan"], "#ce93d8")):
-            ax.axhline(x_["entry_from"], color=col, lw=1.6, label=f"Entry {x_['side'].upper()} {x_['entry_from']:,}")
-        for side in ("trên", "dưới"):
+        ax.axhline(p["entry_from"], color="#ffee58", lw=1.8, label=f"Entry {p['side'].upper()} {p['entry_from']:,}")
+        ax.axhline(p["stop_loss"], color="#ef5350", lw=1, ls=":", label=f"SL {p['stop_loss']:,}")
+        ax.axhline(p["tp2"], color="#26a69a", lw=1, ls=":", label=f"TP {p['tp2']:,}")
+        for side in (("trên",) if p["side"] == "short" else ("dưới",)):
             zs = [z for z in a.get("liq_zones", []) if z["side"] == side]
             if zs:
                 lo, hi = min(z["price"] for z in zs), max(z["price"] for z in zs)
@@ -418,12 +419,13 @@ Bố cục bắt buộc (giữa các mục có 1 dòng "{line}"):
 2. "💰 GIÁ HÔM NAY": mỗi coin 1 dòng theo dạng: 🟢 BTC: $59,637 (+0.15%) — dùng 🟢 khi tăng, 🔴 khi giảm. Thêm icon riêng cho coin nếu hợp (₿ cho BTC, Ξ cho ETH...).
 3. "📰 TIN NÓNG 24H": 3-4 tin (lấy từ news và news_vi, viết HOÀN TOÀN bằng tiếng Việt, không để nguyên tiêu đề tiếng Anh), mỗi tin bắt đầu bằng 1 emoji hợp nội dung (🏛️ chính sách, 🏦 tổ chức/quỹ, ⚠️ rủi ro/hack, 🚀 tin tốt, 📉 tin xấu...), tự viết lại bằng tiếng Việt + 1 ý nhận định ngắn sau dấu 👉. Không dịch nguyên văn, không bịa thêm chi tiết ngoài tiêu đề.
 3b. Nếu DỮ LIỆU có "macro": mục "🌍 LỊCH VĨ MÔ MỸ (giờ VN)". Sự kiện đã ra (released) ghi ✅ kèm số thực tế so với dự báo và 1 ý nhận định. Sự kiện sắp tới (upcoming) mỗi dòng: 🔴 (HIGH) hoặc 🟠 (MEDIUM) + giờ VN + tên + dự báo/kỳ trước, rồi nói ngắn nếu cao hơn dự báo thì thường tốt/xấu cho BTC (theo if_higher_btc: BEARISH = xấu, BULLISH = tốt). Dùng đúng giờ và số liệu, không bịa. Nhắc anh em cẩn thận biến động quanh giờ ra tin HIGH.
-4. "🎯 KẾ HOẠCH BTC (KHUNG 4H)": dòng "📈 Xu hướng: ... | 📊 RSI: ...", rồi kịch bản chính và kịch bản phụ, mỗi kịch bản viết dạng:
-   🟢 LONG (Mua) hoặc 🔴 SHORT (Bán) — kịch bản chính/phụ
+4. "🎯 KẾ HOẠCH BTC (KHUNG 4H)": dòng "📈 Xu hướng: ... | 📊 RSI: ...", rồi CHỈ 1 kèo duy nhất theo xu hướng (main_plan), viết dạng:
+   🟢 LONG (Mua) hoặc 🔴 SHORT (Bán) — theo xu hướng <tăng/giảm/đi ngang>
    🎯 Entry: ... – ...
    🛑 Stop loss: ...
    ✅ TP1: ...  |  🏆 TP2: ...
    DÙNG ĐÚNG Y CÁC CON SỐ trong dữ liệu, không tự tính lại, không làm tròn khác đi.
+   KHÔNG viết kèo ngược chiều, không có "kịch bản phụ". Nói 1 câu vì sao chọn LONG/SHORT (dựa vào xu hướng EMA và RSI).
    Nếu btc.method = "liquidation_zone": tiêu đề mục là "🎯 KẾ HOẠCH BTC (THEO VÙNG THANH LÝ 12H)". Entry là 1 mức giá (lệnh limit chờ ở vùng thanh lý, nếu entry_from = entry_to thì chỉ ghi 1 số). Thêm dòng "💧 Vùng thanh lý ~$<liq_usd_m>M, cách giá <distance_pct>%". Giải thích 1 câu ngắn: giá hay bị hút về vùng thanh lý dày rồi bật lại, nên chờ giá chạm vùng mới vào. TP1 là chốt bớt 1 phần.
 5. "🛡️ " + 1 câu nhắc quản lý vốn (không vào quá 1-2% tài khoản mỗi lệnh).
 6. Dòng: "⚠️ Bài viết chỉ là góc nhìn cá nhân, không phải lời khuyên đầu tư. Tự chịu trách nhiệm với quyết định của mình."
@@ -472,6 +474,7 @@ def write_llm(cfg: dict, data: dict) -> str | None:
     key = cfg.get("GOOGLE_API_KEY")
     if not key:
         return None
+    data = {**data, "btc": {k: v for k, v in data["btc"].items() if k != "alt_plan"}}
     prompt = PROMPT.format(page=PAGE_NAME, date=dt.date.today().strftime("%d/%m/%Y"), line=LINE, data=json.dumps(data, ensure_ascii=False, indent=1))
     for i, model in enumerate(GEMINI_MODELS * 2):
         if i == len(GEMINI_MODELS):
@@ -500,7 +503,7 @@ def write_llm(cfg: dict, data: dict) -> str | None:
 
 
 def write_template(data: dict) -> str:
-    b, p, q = data["btc"], data["btc"]["main_plan"], data["btc"]["alt_plan"]
+    b, p = data["btc"], data["btc"]["main_plan"]
     icon = {"BTC": "₿", "ETH": "Ξ", "SOL": "◎", "BNB": "🔶"}
     lines = [date_header(), "", f"🔥 Chào anh em, cùng điểm qua thị trường crypto sáng nay nhé! 👀", LINE, "💰 GIÁ HÔM NAY"]
     lines += [f"{dot(t['change_24h'])} {icon.get(t['symbol'], '🪙')} {t['symbol']}: ${t['price']:,.2f} ({t['change_24h']:+}%)" for t in data["prices"]]
@@ -517,7 +520,7 @@ def write_template(data: dict) -> str:
         entry = f"{x['entry_from']:,}" if x["entry_from"] == x["entry_to"] else f"{x['entry_from']:,} – {x['entry_to']:,}"
         extra = [f"💧 Vùng thanh lý ~${x['liq_usd_m']}M, cách giá {x['distance_pct']}%"] if x.get("liq_usd_m") else []
         return [
-            f"{side_label(x['side'])} · kịch bản {kind}",
+            f"{side_label(x['side'])} · {kind}",
             f"🎯 Entry: {entry}",
             *extra,
             f"🛑 Stop loss: {x['stop_loss']:,}",
@@ -526,7 +529,7 @@ def write_template(data: dict) -> str:
 
     title = "🎯 KẾ HOẠCH BTC (THEO VÙNG THANH LÝ 12H)" if b.get("method") == "liquidation_zone" else "🎯 KẾ HOẠCH BTC (KHUNG 4H)"
     lines += [LINE, title, f"📈 Xu hướng 4H: {b['trend_4h']}  |  📊 RSI: {b['rsi_4h']}", ""]
-    lines += plan(p, "chính") + [""] + plan(q, "phụ")
+    lines += plan(p, f"theo xu hướng {b['trend_4h']}")
     lines += [
         LINE,
         "🛡️ Nhớ quản lý vốn, mỗi lệnh không quá 1-2% tài khoản nha anh em.",
@@ -635,7 +638,7 @@ def publish_day(cfg: dict, day: Path, text: str | None = None) -> str:
     if (day / "data.json").exists():  # lưu kèo đã đăng để tối chấm điểm
         btc = json.loads((day / "data.json").read_text())["btc"]
         plan = {"posted_at": dt.datetime.now().isoformat(timespec="seconds"), "post_id": pid,
-                "method": btc.get("method"), "main_plan": btc["main_plan"], "alt_plan": btc["alt_plan"]}
+                "method": btc.get("method"), "main_plan": btc["main_plan"]}
         (day / "plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=1))
     log.info("Đã đăng: https://www.facebook.com/%s", pid)
     return pid

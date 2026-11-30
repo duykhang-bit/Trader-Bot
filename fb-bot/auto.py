@@ -113,7 +113,7 @@ def results_chart(plan: dict, k: pd.DataFrame, evals: list[dict]) -> bytes:
         col = GREEN if r["close"] >= r["open"] else RED
         ax.vlines(i, r["low"], r["high"], color=col, lw=1)
         ax.add_patch(plt.Rectangle((i - 0.3, min(r["open"], r["close"])), 0.6, max(abs(r["close"] - r["open"]), 1e-9), color=col))
-    for p in (plan["main_plan"], plan["alt_plan"]):
+    for p in (plan["main_plan"],):
         c = GREEN if p["side"] == "long" else RED
         ax.axhline(p["entry_from"], color=c, lw=1.6, label=f"Entry {p['side'].upper()} {p['entry_from']:,}")
         ax.axhline(p["stop_loss"], color=c, lw=0.8, ls=":", alpha=0.8)
@@ -158,11 +158,11 @@ def run_results(cfg: dict, dry: bool) -> None:
     plan = json.loads(pf.read_text())
     start = dt.datetime.fromisoformat(plan["posted_at"]).replace(tzinfo=dt.timezone(dt.timedelta(hours=7)))
     k5 = futures_klines("5m", start)
-    evals = [evaluate(plan["main_plan"], k5), evaluate(plan["alt_plan"], k5)]
+    evals = [evaluate(plan["main_plan"], k5)]
     k15 = futures_klines("15m", start)
 
     def block(p: dict, e: dict, name: str) -> list[str]:
-        out = [f"{bot.side_label(p['side'])} · kịch bản {name}",
+        out = [f"{bot.side_label(p['side'])} · {name}",
                f"🎯 Entry {p['entry_from']:,} · 🛑 SL {p['stop_loss']:,} · 🏆 TP2 {p['tp2']:,}",
                RESULT_TEXT[e["result"]] + (f" (khớp lúc {e['filled_at']})" if e["filled_at"] else "")]
         if e["pnl_pct"] is not None:
@@ -171,10 +171,10 @@ def run_results(cfg: dict, dry: bool) -> None:
 
     lines = [f"📅 {bot.WEEKDAYS[dt.date.today().weekday()]}, {dt.date.today():%d/%m/%Y}  ·  🌙 CHẤM KÈO SÁNG NAY",
              "", f"Kèo BTC đăng lúc {start:%H:%M} hôm nay chạy thế nào rồi anh em? Giá hiện tại ${evals[0]['last']:,}.", LINE]
-    lines += block(plan["main_plan"], evals[0], "chính") + [""] + block(plan["alt_plan"], evals[1], "phụ")
+    lines += block(plan["main_plan"], evals[0], "kèo sáng nay")
     comment = bot.gemini(cfg, "Bạn là admin Page crypto tiếng Việt, xưng mình, gọi anh em. Viết 2 câu ngắn, có emoji, nhận xét thật thà "
                          "kết quả kèo hôm nay (kể cả khi thua thì nói thẳng, rút 1 bài học quản lý vốn). Không hứa hẹn lợi nhuận, "
-                         "không markdown, không hỏi người đọc. Dữ liệu: " + json.dumps({"plans": [plan["main_plan"], plan["alt_plan"]], "results": evals}, ensure_ascii=False))
+                         "không markdown, không hỏi người đọc. Dữ liệu: " + json.dumps({"plan": plan["main_plan"], "result": evals[0]}, ensure_ascii=False))
     if comment:
         lines += ["", "💬 " + comment]
     hist = load_state()
@@ -274,7 +274,7 @@ def audio_seconds(f: Path) -> float:
 
 def build_reel(cfg: dict, day: Path) -> tuple[Path, str]:
     data = json.loads((day / "data.json").read_text())
-    b, p, q = data["btc"], data["btc"]["main_plan"], data["btc"]["alt_plan"]
+    b, p = data["btc"], data["btc"]["main_plan"]
     btc = next(t for t in data["prices"] if t["symbol"] == "BTC")
     side_vi = lambda s: "LONG" if s == "long" else "SHORT"  # noqa: E731
     col = lambda s: "g" if s == "long" else "r"  # noqa: E731
@@ -284,10 +284,8 @@ def build_reel(cfg: dict, day: Path) -> tuple[Path, str]:
               "Kèo BTC theo vùng thanh lý"),
         slide("GIÁ HÔM NAY", [(f"{t['symbol']}  ${t['price']:,.2f}  {t['change_24h']:+.2f}%", "g" if t["change_24h"] >= 0 else "r") for t in data["prices"]]),
         chart_slide(day / "chart.png"),
-        slide(f"KÈO CHÍNH: {side_vi(p['side'])}", [(f"Entry  {p['entry_from']:,}", col(p["side"])), (f"Stop loss  {p['stop_loss']:,}", "s"),
+        slide(f"KÈO HÔM NAY: {side_vi(p['side'])}", [(f"Entry  {p['entry_from']:,}", col(p["side"])), (f"Stop loss  {p['stop_loss']:,}", "s"),
                                                 (f"TP1  {p['tp1']:,}", "w"), (f"TP2  {p['tp2']:,}", "o")]),
-        slide(f"KÈO PHỤ: {side_vi(q['side'])}", [(f"Entry  {q['entry_from']:,}", col(q["side"])), (f"Stop loss  {q['stop_loss']:,}", "s"),
-                                               (f"TP2  {q['tp2']:,}", "o")]),
     ]
     macro = (data.get("macro") or {}).get("upcoming", [])[:3]
     if macro:
@@ -296,14 +294,14 @@ def build_reel(cfg: dict, day: Path) -> tuple[Path, str]:
                         "Góc nhìn cá nhân, không phải lời khuyên đầu tư"))
 
     script = bot.gemini(cfg, "Viết lời đọc tiếng Việt cho video Reels 40-50 giây (khoảng 110-130 từ), giọng bản tin crypto gần gũi, gọi 'anh em'. "
-                        "Câu đầu phải gây chú ý ngay (3 giây đầu). Đọc giá BTC, kèo chính và kèo phụ (entry, stop loss, TP2), lịch vĩ mô quan trọng nếu có, "
+                        "Câu đầu phải gây chú ý ngay (3 giây đầu). Đọc giá BTC, xu hướng, 1 kèo duy nhất theo xu hướng (LONG hoặc SHORT, entry, stop loss, TP2; không nói kèo ngược chiều), lịch vĩ mô quan trọng nếu có, "
                         "nhắc quản lý vốn, cuối cùng nói 'tối nay 21 giờ mình chấm kèo, follow Page để xem'. Số đọc tự nhiên (61 nghìn 6 trăm 62). "
-                        "Không emoji, không markdown, chỉ trả lời đọc. Dữ liệu: " + json.dumps({"btc": btc, "main": p, "alt": q, "macro": macro}, ensure_ascii=False),
+                        "Không emoji, không markdown, chỉ trả lời đọc. Dữ liệu: " + json.dumps({"btc": btc, "trend_4h": b["trend_4h"], "rsi_4h": b["rsi_4h"], "plan": p, "macro": macro}, ensure_ascii=False),
                         temperature=0.7)
     if not script:
         script = (f"Chào anh em, bản tin crypto ngày {dt.date.today():%d/%m}. Bitcoin đang ở {btc['price']:,.0f} đô. "
-                  f"Kèo chính {side_vi(p['side'])} ở {p['entry_from']:,}, stop loss {p['stop_loss']:,}, chốt lời {p['tp2']:,}. "
-                  f"Kèo phụ {side_vi(q['side'])} ở {q['entry_from']:,}. Nhớ quản lý vốn. Tối nay 21 giờ mình chấm kèo, follow Page để xem nhé.")
+                  f"Xu hướng {b['trend_4h']}, kèo hôm nay {side_vi(p['side'])} ở {p['entry_from']:,}, stop loss {p['stop_loss']:,}, chốt lời {p['tp2']:,}. "
+                  f"Nhớ quản lý vốn. Tối nay 21 giờ mình chấm kèo, follow Page để xem nhé.")
     audio = tts(cfg, script)
     total = audio_seconds(audio) + 0.8 if audio else 36.0
     total = min(max(total, 15.0), 88.0)
