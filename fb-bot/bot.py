@@ -235,19 +235,46 @@ def chart(a: dict, path: Path) -> None:
 
 
 # ---------- writing ----------
+WEEKDAYS = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"]
+LINE = "━━━━━━━━━━━━━━━"
+
+
+def date_header() -> str:
+    now = dt.datetime.now()
+    return f"📅 {WEEKDAYS[now.weekday()]}, {now:%d/%m/%Y}  ·  ☀️ BẢN TIN CRYPTO SÁNG"
+
+
+def dot(pct: float) -> str:
+    return "🟢" if pct > 0 else "🔴" if pct < 0 else "⚪"
+
+
+def side_label(s: str) -> str:
+    return "🟢 LONG (Mua)" if s == "long" else "🔴 SHORT (Bán)"
+
+
 PROMPT = """Bạn là admin Facebook Page "{page}" chuyên chia sẻ tin crypto và nhật ký trade, viết tiếng Việt tự nhiên, gần gũi, xưng "mình", gọi người đọc là "anh em".
-Viết 1 bài đăng Facebook hôm nay ({date}) từ DỮ LIỆU bên dưới. Yêu cầu:
-- Mở đầu 1 câu hook ngắn về thị trường hôm nay.
-- Mục "📰 Tin đáng chú ý": chọn 3-4 tin quan trọng nhất, mỗi tin 1 dòng, tự viết lại bằng tiếng Việt kèm 1 ý nhận định ngắn của mình (không dịch nguyên văn, không bịa thêm chi tiết ngoài tiêu đề).
-- Mục "📊 Giá hôm nay": BTC, ETH, SOL, BNB với giá và % 24h.
-- Mục "🎯 Kế hoạch BTC (khung 4H)": xu hướng, RSI, kịch bản chính và kịch bản phụ với vùng entry, stop loss, TP1, TP2. DÙNG ĐÚNG Y CÁC CON SỐ trong dữ liệu, không tự tính lại, không làm tròn khác đi.
-- 1 câu nhắc quản lý vốn (ví dụ không vào quá 1-2% tài khoản mỗi lệnh).
-- Kết bằng 1 câu hỏi để anh em bình luận.
-- Dòng cuối: "⚠️ Bài viết chỉ là góc nhìn cá nhân, không phải lời khuyên đầu tư. Tự chịu trách nhiệm với quyết định của mình."
-- Sau đó 4-6 hashtag (#Bitcoin #BTC #Crypto ...).
-- KHÔNG dùng các câu hứa hẹn lợi nhuận ("chắc chắn", "x10", "kèo thơm 100%"), không kêu gọi nạp tiền, không link.
-- Ghi số có dấu phẩy ngăn cách hàng nghìn (ví dụ 61,584), giá có ký hiệu $. Mỗi mục cách nhau 1 dòng trống.
-- Tối đa khoảng 1800 ký tự. Chỉ trả về nội dung bài, không giải thích, không dùng markdown ** hay #tiêu đề.
+Viết 1 bài đăng Facebook hôm nay ({date}) từ DỮ LIỆU bên dưới. Bài phải SINH ĐỘNG, NHIỀU EMOJI MÀU SẮC, dễ đọc lướt trên điện thoại.
+KHÔNG viết dòng ngày tháng ở đầu bài (hệ thống tự chèn). Bắt đầu luôn bằng câu hook.
+
+Bố cục bắt buộc (giữa các mục có 1 dòng "{line}"):
+1. 1-2 câu hook ngắn về thị trường hôm nay, có emoji (🔥 🚀 📉 😱 👀 ...). Nếu có chỉ số Fear & Greed thì nhắc kèm: 😱 sợ hãi / 😐 trung lập / 🤑 tham lam.
+2. "💰 GIÁ HÔM NAY": mỗi coin 1 dòng theo dạng: 🟢 BTC: $59,637 (+0.15%) — dùng 🟢 khi tăng, 🔴 khi giảm. Thêm icon riêng cho coin nếu hợp (₿ cho BTC, Ξ cho ETH...).
+3. "📰 TIN NÓNG 24H": 3-4 tin, mỗi tin bắt đầu bằng 1 emoji hợp nội dung (🏛️ chính sách, 🏦 tổ chức/quỹ, ⚠️ rủi ro/hack, 🚀 tin tốt, 📉 tin xấu...), tự viết lại bằng tiếng Việt + 1 ý nhận định ngắn sau dấu 👉. Không dịch nguyên văn, không bịa thêm chi tiết ngoài tiêu đề.
+4. "🎯 KẾ HOẠCH BTC (KHUNG 4H)": dòng "📈 Xu hướng: ... | 📊 RSI: ...", rồi kịch bản chính và kịch bản phụ, mỗi kịch bản viết dạng:
+   🟢 LONG (Mua) hoặc 🔴 SHORT (Bán) — kịch bản chính/phụ
+   🎯 Entry: ... – ...
+   🛑 Stop loss: ...
+   ✅ TP1: ...  |  🏆 TP2: ...
+   DÙNG ĐÚNG Y CÁC CON SỐ trong dữ liệu, không tự tính lại, không làm tròn khác đi.
+5. "🛡️ " + 1 câu nhắc quản lý vốn (không vào quá 1-2% tài khoản mỗi lệnh).
+6. 1 câu hỏi để anh em bình luận, kết bằng 👇💬
+7. Dòng: "⚠️ Bài viết chỉ là góc nhìn cá nhân, không phải lời khuyên đầu tư. Tự chịu trách nhiệm với quyết định của mình."
+8. 5-7 hashtag (#Bitcoin #BTC #Crypto #NhatKyTrade ...).
+
+Quy tắc khác:
+- KHÔNG hứa hẹn lợi nhuận ("chắc chắn", "x10", "kèo thơm 100%"), không kêu gọi nạp tiền, không link.
+- Số có dấu phẩy ngăn cách hàng nghìn (ví dụ 61,584), giá có ký hiệu $.
+- Tối đa khoảng 2000 ký tự. Chỉ trả về nội dung bài, không giải thích, không dùng markdown (** hay # tiêu đề).
 
 DỮ LIỆU:
 {data}
@@ -258,7 +285,7 @@ def write_llm(cfg: dict, data: dict) -> str | None:
     key = cfg.get("GOOGLE_API_KEY")
     if not key:
         return None
-    prompt = PROMPT.format(page=PAGE_NAME, date=dt.date.today().strftime("%d/%m/%Y"), data=json.dumps(data, ensure_ascii=False, indent=1))
+    prompt = PROMPT.format(page=PAGE_NAME, date=dt.date.today().strftime("%d/%m/%Y"), line=LINE, data=json.dumps(data, ensure_ascii=False, indent=1))
     for model in GEMINI_MODELS:
         try:
             r = requests.post(
@@ -276,7 +303,7 @@ def write_llm(cfg: dict, data: dict) -> str | None:
                 log.warning("Gemini %s viết sai số liệu, bỏ", model)
                 continue
             log.info("Bài viết bởi %s", model)
-            return text
+            return f"{date_header()}\n\n{text}"
         except Exception as e:
             log.warning("Gemini %s lỗi: %s", model, e)
     return None
@@ -284,24 +311,33 @@ def write_llm(cfg: dict, data: dict) -> str | None:
 
 def write_template(data: dict) -> str:
     b, p, q = data["btc"], data["btc"]["main_plan"], data["btc"]["alt_plan"]
-    side = lambda s: "MUA (Long)" if s == "long" else "BÁN (Short)"  # noqa: E731
-    lines = [f"☕ Cập nhật thị trường crypto {dt.date.today():%d/%m}", "", "📊 Giá hôm nay"]
-    lines += [f"• {t['symbol']}: {t['price']:,.2f}$ ({t['change_24h']:+}%)" for t in data["prices"]]
-    if data.get("fear_greed"):
-        lines.append(f"• Fear & Greed: {data['fear_greed']['value']} ({data['fear_greed']['label']})")
+    icon = {"BTC": "₿", "ETH": "Ξ", "SOL": "◎", "BNB": "🔶"}
+    lines = [date_header(), "", f"🔥 Chào anh em, cùng điểm qua thị trường crypto sáng nay nhé! 👀", LINE, "💰 GIÁ HÔM NAY"]
+    lines += [f"{dot(t['change_24h'])} {icon.get(t['symbol'], '🪙')} {t['symbol']}: ${t['price']:,.2f} ({t['change_24h']:+}%)" for t in data["prices"]]
+    fg = data.get("fear_greed")
+    if fg:
+        face = "😱" if fg["value"] < 40 else "🤑" if fg["value"] > 60 else "😐"
+        lines.append(f"{face} Fear & Greed: {fg['value']} ({fg['label']})")
     if data["news"]:
-        lines += ["", "📰 Tin đáng chú ý"] + [f"• {n['title']}" for n in data["news"][:4]]
+        lines += [LINE, "📰 TIN NÓNG 24H"] + [f"🔹 {n['title']}" for n in data["news"][:4]]
+
+    def plan(x: dict, kind: str) -> list[str]:
+        return [
+            f"{side_label(x['side'])} · kịch bản {kind}",
+            f"🎯 Entry: {x['entry_from']:,} – {x['entry_to']:,}",
+            f"🛑 Stop loss: {x['stop_loss']:,}",
+            f"✅ TP1: {x['tp1']:,}  |  🏆 TP2: {x['tp2']:,}",
+        ]
+
+    lines += [LINE, "🎯 KẾ HOẠCH BTC (KHUNG 4H)", f"📈 Xu hướng: {b['trend_4h']}  |  📊 RSI: {b['rsi_4h']}", ""]
+    lines += plan(p, "chính") + [""] + plan(q, "phụ")
     lines += [
-        "",
-        f"🎯 Kế hoạch BTC (khung 4H) · xu hướng {b['trend_4h']} · RSI {b['rsi_4h']}",
-        f"Kịch bản chính {side(p['side'])}: entry {p['entry_from']:,} – {p['entry_to']:,} | SL {p['stop_loss']:,} | TP1 {p['tp1']:,} | TP2 {p['tp2']:,}",
-        f"Kịch bản phụ {side(q['side'])}: entry {q['entry_from']:,} – {q['entry_to']:,} | SL {q['stop_loss']:,} | TP1 {q['tp1']:,}",
-        "",
-        "Nhớ quản lý vốn, mỗi lệnh không quá 1-2% tài khoản nha anh em.",
-        "Anh em đang canh kèo nào? Comment bên dưới nhé 👇",
+        LINE,
+        "🛡️ Nhớ quản lý vốn, mỗi lệnh không quá 1-2% tài khoản nha anh em.",
+        "Anh em đang canh kèo nào? Comment bên dưới nhé 👇💬",
         "",
         "⚠️ Bài viết chỉ là góc nhìn cá nhân, không phải lời khuyên đầu tư. Tự chịu trách nhiệm với quyết định của mình.",
-        "#Bitcoin #BTC #Crypto #NhatKyTrade",
+        "#Bitcoin #BTC #Crypto #NhatKyTrade #TradeCoin",
     ]
     return "\n".join(lines)
 
