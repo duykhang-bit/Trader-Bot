@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import sys
+import time
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -27,6 +28,9 @@ GRAPH = "https://graph.facebook.com/v21.0"
 BINANCE = "https://data-api.binance.vision/api/v3"  # api.binance.com bị chặn ở VN
 GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3.8-flash", "gemini-flash-latest"]
 WATCH = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]
+NEWS_FEEDS_VI = [
+    "https://news.google.com/rss/search?q=bitcoin+OR+crypto+OR+ti%E1%BB%81n+%C4%91i%E1%BB%87n+t%E1%BB%AD+when:1d&hl=vi&gl=VN&ceid=VN:vi",
+]
 NEWS_FEEDS = [
     "https://news.google.com/rss/search?q=bitcoin+OR+crypto+when:1d&hl=en-US&gl=US&ceid=US:en",
     "https://decrypt.co/feed",
@@ -85,10 +89,10 @@ def fear_greed() -> dict:
         return {}
 
 
-def news(limit: int = 8) -> list[dict]:
+def news(limit: int = 8, feeds: list[str] | None = None) -> list[dict]:
     items, seen = [], set()
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=30)
-    for url in NEWS_FEEDS:
+    for url in feeds or NEWS_FEEDS:
         try:
             root = ET.fromstring(requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0"}).content)
         except Exception as e:
@@ -104,7 +108,10 @@ def news(limit: int = 8) -> list[dict]:
             if not title or key in seen or (when and when < cutoff):
                 continue
             seen.add(key)
-            items.append({"title": title, "source": (it.findtext("source") or url.split("/")[2]).strip()})
+            source = (it.findtext("source") or url.split("/")[2]).strip()
+            if title.endswith(" - " + source):
+                title = title[: -len(source) - 3].strip()
+            items.append({"title": title, "source": source})
     return items[:limit]
 
 
@@ -260,7 +267,7 @@ KHÔNG viết dòng ngày tháng ở đầu bài (hệ thống tự chèn). Bắ
 Bố cục bắt buộc (giữa các mục có 1 dòng "{line}"):
 1. 1-2 câu hook ngắn về thị trường hôm nay, có emoji (🔥 🚀 📉 😱 👀 ...). Nếu có chỉ số Fear & Greed thì nhắc kèm: 😱 sợ hãi / 😐 trung lập / 🤑 tham lam.
 2. "💰 GIÁ HÔM NAY": mỗi coin 1 dòng theo dạng: 🟢 BTC: $59,637 (+0.15%) — dùng 🟢 khi tăng, 🔴 khi giảm. Thêm icon riêng cho coin nếu hợp (₿ cho BTC, Ξ cho ETH...).
-3. "📰 TIN NÓNG 24H": 3-4 tin, mỗi tin bắt đầu bằng 1 emoji hợp nội dung (🏛️ chính sách, 🏦 tổ chức/quỹ, ⚠️ rủi ro/hack, 🚀 tin tốt, 📉 tin xấu...), tự viết lại bằng tiếng Việt + 1 ý nhận định ngắn sau dấu 👉. Không dịch nguyên văn, không bịa thêm chi tiết ngoài tiêu đề.
+3. "📰 TIN NÓNG 24H": 3-4 tin (lấy từ news và news_vi, viết HOÀN TOÀN bằng tiếng Việt, không để nguyên tiêu đề tiếng Anh), mỗi tin bắt đầu bằng 1 emoji hợp nội dung (🏛️ chính sách, 🏦 tổ chức/quỹ, ⚠️ rủi ro/hack, 🚀 tin tốt, 📉 tin xấu...), tự viết lại bằng tiếng Việt + 1 ý nhận định ngắn sau dấu 👉. Không dịch nguyên văn, không bịa thêm chi tiết ngoài tiêu đề.
 4. "🎯 KẾ HOẠCH BTC (KHUNG 4H)": dòng "📈 Xu hướng: ... | 📊 RSI: ...", rồi kịch bản chính và kịch bản phụ, mỗi kịch bản viết dạng:
    🟢 LONG (Mua) hoặc 🔴 SHORT (Bán) — kịch bản chính/phụ
    🎯 Entry: ... – ...
@@ -287,13 +294,16 @@ def write_llm(cfg: dict, data: dict) -> str | None:
     if not key:
         return None
     prompt = PROMPT.format(page=PAGE_NAME, date=dt.date.today().strftime("%d/%m/%Y"), line=LINE, data=json.dumps(data, ensure_ascii=False, indent=1))
-    for model in GEMINI_MODELS:
+    for i, model in enumerate(GEMINI_MODELS * 2):
+        if i == len(GEMINI_MODELS):
+            log.info("Gemini quá tải, đợi 20s thử lại vòng 2")
+            time.sleep(20)
         try:
             r = requests.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                 params={"key": key},
                 json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.8}},
-                timeout=90,
+                timeout=60,
             )
             if r.status_code != 200:
                 log.warning("Gemini %s lỗi %s", model, r.status_code)
@@ -319,8 +329,9 @@ def write_template(data: dict) -> str:
     if fg:
         face = "😱" if fg["value"] < 40 else "🤑" if fg["value"] > 60 else "😐"
         lines.append(f"{face} Fear & Greed: {fg['value']} ({fg['label']})")
-    if data["news"]:
-        lines += [LINE, "📰 TIN NÓNG 24H"] + [f"🔹 {n['title']}" for n in data["news"][:4]]
+    vi = data.get("news_vi") or []
+    if vi:
+        lines += [LINE, "📰 TIN NÓNG 24H"] + [f"🔹 {n['title']} ({n['source']})" for n in vi[:4]]
 
     def plan(x: dict, kind: str) -> list[str]:
         return [
@@ -406,6 +417,7 @@ def generate(cfg: dict) -> Path:
         "prices": tickers(),
         "fear_greed": fear_greed(),
         "news": news(),
+        "news_vi": news(6, NEWS_FEEDS_VI),
         "btc": {k: v for k, v in btc.items() if k != "df"},
     }
     (day / "data.json").write_text(json.dumps(data, ensure_ascii=False, indent=1))
