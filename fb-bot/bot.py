@@ -241,7 +241,8 @@ LINE = "━━━━━━━━━━━━━━━"
 
 def date_header() -> str:
     now = dt.datetime.now()
-    return f"📅 {WEEKDAYS[now.weekday()]}, {now:%d/%m/%Y}  ·  ☀️ BẢN TIN CRYPTO SÁNG"
+    buoi = "☀️ BẢN TIN CRYPTO SÁNG" if now.hour < 11 else "🌤️ BẢN TIN CRYPTO TRƯA" if now.hour < 14 else "🌇 BẢN TIN CRYPTO CHIỀU" if now.hour < 18 else "🌙 BẢN TIN CRYPTO TỐI"
+    return f"📅 {WEEKDAYS[now.weekday()]}, {now:%d/%m/%Y} · {now:%H:%M}  ·  {buoi}"
 
 
 def dot(pct: float) -> str:
