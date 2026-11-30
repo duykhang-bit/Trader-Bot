@@ -467,10 +467,12 @@ def run_macro(cfg: dict, dry: bool) -> None:
     vn = t0.astimezone(dt.timezone(dt.timedelta(hours=7)))
     rows = []
     for _, e in sorted(fresh, key=lambda x: x[0]):
-        sd = e.get("surprise_direction")
-        sc = (e.get("scenarios") or {}).get(sd) if sd in ("higher", "lower") else None
+        sv = e.get("surprise")
+        sd = ("higher" if sv > 0 else "lower" if sv < 0 else None) if isinstance(sv, (int, float)) else None
+        sc = (e.get("scenarios") or {}).get(sd) if sd else None
         rows.append({"name": e.get("short_title") or e["title"], "actual": e["actual"], "forecast": e.get("forecast"),
-                     "previous": e.get("previous"), "surprise": sd, "btc_effect": (sc or {}).get("btc_direction"),
+                     "previous": e.get("previous"), "surprise": sd,
+                     "btc_effect": e.get("surprise_direction") or (sc or {}).get("btc_direction"),
                      "why": (sc or {}).get("rationale")})
     lines = [f"🚨 TIN VĨ MÔ MỸ VỪA RA · {vn:%H:%M} {vn:%d/%m}", ""]
     for r in rows:
