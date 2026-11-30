@@ -39,9 +39,7 @@ NEWS_FEEDS = [
 ]
 PAGE_NAME = "Nhật ký Trade crypto"
 TRADING_BOT_DIR = Path(__file__).resolve().parent.parent / "trading-bot"
-# Giống Auto Liq Zone trong trading-bot (auto_liq_zone_orders.py)
-LIQ_THRESHOLD = 0.27
-LIQ_FRAME_MARGIN = 0.04
+
 
 log = logging.getLogger("bot")
 
@@ -266,35 +264,51 @@ def analyze(df: pd.DataFrame) -> dict:
     }
 
 
-def liq_plan(trend: str) -> dict | None:
-    """Entry theo vùng thanh lý, cùng cách tính với Auto Liq Zone:
-    - vùng thanh lý ước tính từ OI Binance 12h (5m x 144)
-    - chỉ lấy vùng trong khung 12h (high/low, tối thiểu ±4% quanh giá), >= 27% vùng mạnh nhất mỗi phía
-    - LONG = vùng thấp nhất dưới giá, SHORT = vùng cao nhất trên giá
-    - SL = entry ∓ max(2 x ATR15m, 2%), TP = entry ± 8 x ATR15m (TP1 = nửa đường)"""
+class _PublicFutures:
+    """Bản chỉ-đọc của exchange cho Auto Liq Zone: lấy nến/giá Binance Futures public, không đặt lệnh."""
+
+    def get_klines(self, symbol: str, interval: str, limit: int = 200) -> list:
+        r = requests.get("https://fapi.binance.com/fapi/v1/klines", params={"symbol": symbol, "interval": interval, "limit": limit}, timeout=20)
+        r.raise_for_status()
+        return r.json()
+
+    def get_mark_price(self, symbol: str) -> float:
+        r = requests.get("https://fapi.binance.com/fapi/v1/premiumIndex", params={"symbol": symbol}, timeout=20)
+        r.raise_for_status()
+        return float(r.json()["markPrice"])
+
+
+def liq_plan(trend: str, symbol: str = "BTCUSDT") -> dict | None:
+    """Entry/SL/TP lấy THẲNG từ code Auto Liq Zone của trading-bot (auto_liq_zone_orders.py + config.py),
+    nên trading-bot đổi thông số/cách tính SL-TP thì bài đăng tự đổi theo. Dữ liệu lấy mới mỗi lần chạy.
+    Phần chọn vùng giống AutoLiqZoneOrderService._calculate_and_reprice:
+    LONG = vùng thấp nhất dưới giá, SHORT = vùng cao nhất trên giá, sau khi lọc theo LIQUIDITY_THRESHOLD."""
     try:
         if str(TRADING_BOT_DIR) not in sys.path:
             sys.path.insert(0, str(TRADING_BOT_DIR))
-        from liq_heatmap_api import calc_liq_zones_from_oi, fetch_mark_price
+        import auto_liq_zone_orders as alz
+        import config as tb_config
+        from types import SimpleNamespace
 
-        zones = calc_liq_zones_from_oi("BTCUSDT", period="5m", lookback=144)
-        mark = float(fetch_mark_price("BTCUSDT"))
-        k5 = klines("BTCUSDT", "5m", 144)
-        low = min(float(k5["low"].min()), mark * (1 - LIQ_FRAME_MARGIN))
-        high = max(float(k5["high"].max()), mark * (1 + LIQ_FRAME_MARGIN))
-        a15 = float(atr(klines("BTCUSDT", "15m", 20)).iloc[-1])
+        svc = SimpleNamespace(exchange=_PublicFutures(), config=tb_config)
+        mark = float(svc.exchange.get_mark_price(symbol))
+        zones = alz.calc_liq_zones_from_oi(symbol, period="5m", lookback=144)
+        low, high = alz.AutoLiqZoneOrderService._chart_frame(svc, symbol, mark)
+        threshold = alz.LIQUIDITY_THRESHOLD
+        sl_tp = lambda side, e: alz.AutoLiqZoneOrderService._calculate_sl_tp(svc, symbol, side.upper(), e)  # noqa: E731
+        a15 = float(alz.calculate_atr(*[alz._klines_to_df(svc.exchange.get_klines(symbol, "15m", 20))[c] for c in ("high", "low", "close")], 14).iloc[-1])
     except Exception as e:
         log.warning("Tính vùng thanh lý lỗi, dùng EMA/hỗ trợ: %s", e)
         return None
     above = [(float(p), float(u)) for p, u in zones.items() if mark < float(p) <= high and u > 0]
     below = [(float(p), float(u)) for p, u in zones.items() if low <= float(p) < mark and u > 0]
     if above:
-        cut = max(u for _, u in above) * LIQ_THRESHOLD
+        cut = max(u for _, u in above) * threshold
         above = [z for z in above if z[1] >= cut]
     if below:
-        cut = max(u for _, u in below) * LIQ_THRESHOLD
+        cut = max(u for _, u in below) * threshold
         below = [z for z in below if z[1] >= cut]
-    if not above or not below or a15 <= 0:
+    if not above or not below:
         log.warning("Không đủ vùng thanh lý 2 phía, dùng EMA/hỗ trợ")
         return None
     short_z = max(above, key=lambda z: z[0])
@@ -302,18 +316,16 @@ def liq_plan(trend: str) -> dict | None:
 
     def plan(side: str, z: tuple[float, float]) -> dict:
         e = z[0]
-        if side == "long":
-            sl, tp = e - max(2 * a15, 0.02 * e), e + 8 * a15
-        else:
-            sl, tp = e + max(2 * a15, 0.02 * e), e - 8 * a15
+        sl, tp = sl_tp(side, e)
+        tp1 = (e + tp) / 2  # TP1 chỉ dùng cho bài đăng (chốt bớt); TP2 = TP của bot
         return {
             "side": side,
             "entry_from": round(e),
             "entry_to": round(e),
             "stop_loss": round(sl),
-            "tp1": round((e + tp) / 2),
+            "tp1": round(tp1),
             "tp2": round(tp),
-            "rr_tp1": round(abs((e + tp) / 2 - e) / abs(e - sl), 2),
+            "rr_tp1": round(abs(tp1 - e) / abs(e - sl), 2),
             "liq_usd_m": round(z[1] / 1e6, 1),
             "distance_pct": round(abs(e - mark) / mark * 100, 2),
         }
