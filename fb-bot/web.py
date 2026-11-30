@@ -56,7 +56,7 @@ button{{border:0;border-radius:8px;padding:12px 20px;font-size:16px;font-weight:
 a{{color:#4599ff}} small{{color:#b0b3b8}}
 </style></head><body>
 <h1>🤖 Bot Nhật ký Trade crypto</h1>
-<small>Tự động đăng lúc 7:00 sáng mỗi ngày (giờ VN). Bài ngày {day}.</small>
+<small>Lịch tự động (giờ VN): 7:00 bản tin + kèo · 7:20 Reels · 12:00 T2/T4/T6 bài kiến thức · 21:00 chấm kèo (CN kèm tổng kết tuần) · tin vĩ mô HIGH đăng ngay khi ra · bình luận mới báo Telegram. Bài ngày {day}.</small>
 {msg}
 <form method="post" class="card">
 <div class="row" style="margin-bottom:12px">
