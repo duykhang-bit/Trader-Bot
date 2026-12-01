@@ -1176,6 +1176,11 @@ async function toggleProfitLock(enabled) {
     if (r && r.msg) toast(r.msg, r.ok !== false);
     refresh();
 }
+async function togglePumpProfitLock(enabled) {
+    const r = await apiPost('/api/profit_lock', {apply_pump: enabled});
+    if (r && r.msg) toast(r.msg, r.ok !== false);
+    refresh();
+}
 async function setProfitLock() {
     const minEl = document.getElementById('profit-lock-min');
     const highEl = document.getElementById('profit-lock-high');
@@ -2573,6 +2578,7 @@ function renderDashboard(d) {
         <div class="control-row">
             <span>&#x1F4B0; Profit Lock:</span>            ${(() => {
                 const en = d.profit_lock_enabled !== false;
+                const pumpEn = d.profit_lock_apply_pump === true;
                 const minPct = (d.profit_lock_min_pct || 2.0).toFixed(1);
                 const highPct = (d.profit_lock_high_pct || 15.0).toFixed(1);
                 const speedPct = (d.profit_lock_speed_pct || 1.5).toFixed(1);
@@ -2581,6 +2587,11 @@ function renderDashboard(d) {
                         style="${en ? '' : 'background:#21262d;color:#8b949e'}">&#x2705; Bật</button>
                 <button class="btn btn-sm ${!en ? 'btn-red' : ''}" onclick="toggleProfitLock(false)"
                         style="${!en ? '' : 'background:#21262d;color:#8b949e'}">&#x23F8; Tắt</button>
+                <label style="display:inline-flex;align-items:center;gap:4px;margin-left:8px;font-size:11px;color:${pumpEn?'#f0883e':'#8b949e'};cursor:pointer"
+                       title="Bật riêng Auto Profit Lock cho lệnh pump. Tắt để pump chỉ dùng SL/TP riêng.">
+                  <input type="checkbox" ${pumpEn?'checked':''} onchange="togglePumpProfitLock(this.checked)">
+                  Pump
+                </label>
                 <span style="font-size:11px;color:#484f58;margin-left:6px">Min</span>
                 <input id="profit-lock-min" type="number" min="0.5" max="50" step="0.5" value="${minPct}"
                        style="width:44px;font-size:11px;background:#060d14;border:1px solid #1a2a3d;border-radius:4px;padding:2px 4px;color:#58a6ff;text-align:center"
@@ -3515,9 +3526,10 @@ function renderDashboard(d) {
                 <input type="checkbox" id="pp-apply-scan" style="width:14px;height:14px">
                 <span style="color:#c9d1d9">Scan</span>
               </label>
-              <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer"
+                     title="Bật riêng Profit Protection + Trailing SL cho lệnh pump">
                 <input type="checkbox" id="pp-apply-pump" style="width:14px;height:14px">
-                <span style="color:#c9d1d9">Pump</span>
+                <span style="color:#f0883e">Pump (bật riêng)</span>
               </label>
             </div>
           </div>
@@ -6107,6 +6119,7 @@ def api_state():
         "breakeven_scan_pnl_floor":   getattr(_config, "BREAKEVEN_SCAN_PNL_FLOOR", 0.7),
         "breakeven_reversal_confirm": getattr(_config, "BREAKEVEN_REVERSAL_CONFIRM", 2),
         "profit_lock_enabled":        getattr(_config, "PROFIT_LOCK_ENABLED", True),
+        "profit_lock_apply_pump":     getattr(_config, "PROFIT_LOCK_APPLY_PUMP", False),
         "profit_lock_min_pct":        getattr(_config, "PROFIT_LOCK_MIN_PCT", 15.0),
         "profit_lock_high_pct":       getattr(_config, "PROFIT_LOCK_HIGH_PCT", 30.0),
         "profit_lock_speed_pct":      getattr(_config, "PROFIT_LOCK_SPEED_PCT", 1.5),
@@ -7741,6 +7754,8 @@ def api_profit_lock():
     try:
         if "enabled" in data:
             _config.PROFIT_LOCK_ENABLED = bool(data["enabled"])
+        if "apply_pump" in data:
+            _config.PROFIT_LOCK_APPLY_PUMP = bool(data["apply_pump"])
         if "min_pct" in data:
             _config.PROFIT_LOCK_MIN_PCT = max(0.5, min(50.0, float(data["min_pct"])))
         if "high_pct" in data:
@@ -7755,8 +7770,9 @@ def api_profit_lock():
             with open(config_path, "r", encoding="utf-8") as f:
                 content = f.read()
             for key, val_str in [
-                ("PROFIT_LOCK_ENABLED",   str(_config.PROFIT_LOCK_ENABLED)),
-                ("PROFIT_LOCK_MIN_PCT",   str(round(_config.PROFIT_LOCK_MIN_PCT, 1))),
+                ("PROFIT_LOCK_ENABLED",    str(_config.PROFIT_LOCK_ENABLED)),
+                ("PROFIT_LOCK_APPLY_PUMP", str(_config.PROFIT_LOCK_APPLY_PUMP)),
+                ("PROFIT_LOCK_MIN_PCT",    str(round(_config.PROFIT_LOCK_MIN_PCT, 1))),
                 ("PROFIT_LOCK_HIGH_PCT",  str(round(_config.PROFIT_LOCK_HIGH_PCT, 1))),
                 ("PROFIT_LOCK_SPEED_PCT", str(round(_config.PROFIT_LOCK_SPEED_PCT, 1))),
             ]:
@@ -7768,12 +7784,14 @@ def api_profit_lock():
             logger.warning(f"[ProfitLock] Cannot persist config: {ex}")
         
         enabled = getattr(_config, "PROFIT_LOCK_ENABLED", True)
+        apply_pump = getattr(_config, "PROFIT_LOCK_APPLY_PUMP", False)
         min_pct = getattr(_config, "PROFIT_LOCK_MIN_PCT", 15.0)
         high_pct = getattr(_config, "PROFIT_LOCK_HIGH_PCT", 30.0)
         speed_pct = getattr(_config, "PROFIT_LOCK_SPEED_PCT", 1.5)
         status = f"bật Min:{min_pct:.1f}% High:{high_pct:.1f}% Speed:{speed_pct:.1f}%/s" if enabled else "tắt"
         return jsonify({"ok": True, "msg": f"Profit Lock: {status}", "enabled": enabled,
-                        "min_pct": min_pct, "high_pct": high_pct, "speed_pct": speed_pct})
+                        "apply_pump": apply_pump, "min_pct": min_pct,
+                        "high_pct": high_pct, "speed_pct": speed_pct})
     except Exception as e:
         return jsonify({"ok": False, "msg": str(e)})
 
@@ -8106,7 +8124,7 @@ def api_pp_settings_get():
             "tier5_timer_secs":      getattr(_cfg, "PP_TIER5_TIMER_SECS",        3),
             "tier5_trail_dist_pct":  getattr(_cfg, "PP_TIER5_TRAIL_DIST_PCT",   0.15),
             "apply_scan":            getattr(_cfg, "PP_APPLY_SCAN",              True),
-            "apply_pump":            getattr(_cfg, "PP_APPLY_PUMP",              True),
+            "apply_pump":            getattr(_cfg, "PP_APPLY_PUMP",              False),
         }})
     except Exception as e:
         return jsonify({"ok": False, "msg": str(e)})

@@ -647,5 +647,212 @@ class PumpDetectorReversalGateTests(unittest.TestCase):
         self.assertFalse(signal.is_pump_top)
 
 
+class PumpRealtimeTierTests(unittest.TestCase):
+    def setUp(self):
+        import bot
+        self.bot = bot
+        self.bot._pump_spike_tracker.clear()
+        with self.bot.lock:
+            self.old_nhe = list(self.bot.state.get("pump_nhe_coins", []))
+            self.old_strong = list(self.bot.state.get("pump_watch_coins", []))
+            self.old_positions = list(self.bot.state.get("open_positions", []))
+            self.bot.state["pump_nhe_coins"] = ["AKEUSDT"]
+            self.bot.state["pump_watch_coins"] = []
+            self.bot.state["open_positions"] = []
+
+    def tearDown(self):
+        with self.bot.lock:
+            self.bot.state["pump_nhe_coins"] = self.old_nhe
+            self.bot.state["pump_watch_coins"] = self.old_strong
+            self.bot.state["open_positions"] = self.old_positions
+        self.bot._pump_spike_tracker.clear()
+
+    def test_stair_step_pump_keeps_low_and_upgrades_light_to_strong(self):
+        """AKE-like legs remain one cumulative move after a deep pullback."""
+        from unittest.mock import patch
+
+        analyses = []
+
+        class ImmediateThread:
+            def __init__(self, target, args, daemon):
+                self.target = target
+                self.args = args
+
+            def start(self):
+                analyses.append(self.args)
+
+        ticks = [(100.0, 100.0), (101.0, 100.0), (102.0, 112.0),
+                 (112.0, 108.0), (113.0, 110.0), (120.0, 131.0)]
+        with patch("threading.Thread", ImmediateThread), \
+             patch.object(self.bot.config, "PUMP_NHE_AUTO_SHORT", False):
+            for timestamp, price in ticks:
+                with patch("time.time", return_value=timestamp):
+                    self.bot._ws_pump_spike_check(
+                        "AKEUSDT", price, object(), object()
+                    )
+
+        tracker = self.bot._pump_spike_tracker["AKEUSDT"]
+        self.assertEqual(len(analyses), 2)
+        self.assertAlmostEqual(analyses[0][2], 12.0)
+        self.assertAlmostEqual(analyses[1][2], 31.0)
+        self.assertEqual(tracker["last_analysis_tier"], "strong")
+        self.assertEqual(tracker["pump_low"], 100.0)
+        self.assertEqual(tracker["ws_high"], 131.0)
+        self.assertEqual(tracker["invalidated_high"], 0.0)
+        self.assertTrue(tracker["active"])
+
+    def test_twelve_percent_move_remains_light(self):
+        """A normal light pump is analyzed without being promoted."""
+        from unittest.mock import patch
+
+        analyses = []
+
+        class ImmediateThread:
+            def __init__(self, target, args, daemon):
+                self.args = args
+
+            def start(self):
+                analyses.append(self.args)
+
+        with patch("threading.Thread", ImmediateThread), \
+             patch.object(self.bot.config, "PUMP_NHE_AUTO_SHORT", False):
+            for timestamp, price in [(100.0, 100.0), (101.0, 100.0),
+                                     (102.0, 112.0)]:
+                with patch("time.time", return_value=timestamp):
+                    self.bot._ws_pump_spike_check(
+                        "AKEUSDT", price, object(), object()
+                    )
+
+        tracker = self.bot._pump_spike_tracker["AKEUSDT"]
+        self.assertEqual(len(analyses), 1)
+        self.assertAlmostEqual(analyses[0][2], 12.0)
+        self.assertEqual(tracker["last_analysis_tier"], "light")
+
+    def test_exact_kline_wick_replaces_one_second_mark_high(self):
+        """A sub-second AKE-like wick becomes the authoritative cycle peak."""
+        from unittest.mock import patch
+
+        analyses = []
+
+        class ImmediateThread:
+            def __init__(self, target, args, daemon):
+                self.args = args
+
+            def start(self):
+                analyses.append(self.args)
+
+        with patch("threading.Thread", ImmediateThread), \
+             patch.object(self.bot.config, "PUMP_NHE_AUTO_SHORT", False):
+            for timestamp, price in [(100.0, 0.100000), (101.0, 0.100000),
+                                     (102.0, 0.112000)]:
+                with patch("time.time", return_value=timestamp):
+                    self.bot._ws_pump_spike_check(
+                        "AKEUSDT", price, object(), object()
+                    )
+            changed = self.bot._ws_apply_exact_pump_high(
+                "AKEUSDT", 0.164696, 102.25, object(), object()
+            )
+
+        tracker = self.bot._pump_spike_tracker["AKEUSDT"]
+        self.assertTrue(changed)
+        self.assertEqual(tracker["ws_high"], 0.164696)
+        self.assertAlmostEqual(tracker["pump_pct"], 64.696)
+        self.assertEqual(tracker["last_analysis_tier"], "strong")
+        self.assertEqual(len(analyses), 2)
+        self.assertEqual(analyses[-1][1], 0.164696)
+        self.assertEqual(
+            self.bot._fresh_pump_cycle_high("AKEUSDT", now=103.0),
+            0.164696,
+        )
+        self.assertEqual(
+            self.bot._fresh_pump_cycle_high("AKEUSDT", now=2000.0),
+            0.0,
+        )
+
+    def test_price_streams_add_exact_kline_only_for_pump_coins(self):
+        streams = self.bot._build_price_ws_streams(
+            ["BTCUSDT", "AKEUSDT", "PORTALUSDT"],
+            ["AKEUSDT", "PORTALUSDT"],
+        ).split("/")
+        self.assertIn("btcusdt@markPrice@1s", streams)
+        self.assertIn("akeusdt@markPrice@1s", streams)
+        self.assertIn("akeusdt@kline_1m", streams)
+        self.assertIn("portalusdt@kline_1m", streams)
+        self.assertNotIn("btcusdt@kline_1m", streams)
+
+    def test_pump_profit_lock_has_independent_opt_in(self):
+        from unittest.mock import patch
+
+        pump_symbols = {"AKEUSDT"}
+        with patch.object(self.bot.config, "PROFIT_LOCK_APPLY_PUMP", False):
+            self.assertFalse(
+                self.bot._profit_lock_applies_to_symbol(
+                    "AKEUSDT", pump_symbols
+                )
+            )
+            self.assertTrue(
+                self.bot._profit_lock_applies_to_symbol(
+                    "BTCUSDT", pump_symbols
+                )
+            )
+        with patch.object(self.bot.config, "PROFIT_LOCK_APPLY_PUMP", True):
+            self.assertTrue(
+                self.bot._profit_lock_applies_to_symbol(
+                    "AKEUSDT", pump_symbols
+                )
+            )
+
+    def test_pump_profit_protection_has_independent_opt_in(self):
+        from unittest.mock import patch
+
+        pump_symbols = {"AKEUSDT"}
+        with patch.object(self.bot.config, "PP_APPLY_PUMP", False), \
+             patch.object(self.bot.config, "PP_APPLY_SCAN", True):
+            self.assertFalse(
+                self.bot._profit_protection_applies_to_symbol(
+                    "AKEUSDT", pump_symbols
+                )
+            )
+            self.assertTrue(
+                self.bot._profit_protection_applies_to_symbol(
+                    "BTCUSDT", pump_symbols
+                )
+            )
+        with patch.object(self.bot.config, "PP_APPLY_PUMP", True):
+            self.assertTrue(
+                self.bot._profit_protection_applies_to_symbol(
+                    "AKEUSDT", pump_symbols
+                )
+            )
+
+    def test_rejected_peak_does_not_rearm_without_new_high(self):
+        """Preserved history must not repeatedly analyze one stale peak."""
+        from unittest.mock import patch
+
+        analyses = []
+
+        class ImmediateThread:
+            def __init__(self, target, args, daemon):
+                self.args = args
+
+            def start(self):
+                analyses.append(self.args)
+
+        ticks = [(100.0, 100.0), (101.0, 100.0), (102.0, 112.0),
+                 (112.0, 108.0), (113.0, 111.5), (114.0, 112.0)]
+        with patch("threading.Thread", ImmediateThread), \
+             patch.object(self.bot.config, "PUMP_NHE_AUTO_SHORT", False):
+            for timestamp, price in ticks:
+                with patch("time.time", return_value=timestamp):
+                    self.bot._ws_pump_spike_check(
+                        "AKEUSDT", price, object(), object()
+                    )
+
+        tracker = self.bot._pump_spike_tracker["AKEUSDT"]
+        self.assertEqual(len(analyses), 1)
+        self.assertFalse(tracker["active"])
+        self.assertEqual(tracker["invalidated_high"], 112.0)
+
+
 if __name__ == "__main__":
     unittest.main()

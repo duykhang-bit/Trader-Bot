@@ -260,6 +260,32 @@ def _is_profit_protection_excluded(symbol: str) -> bool:
         return symbol in state.get("profit_protection_excluded_symbols", set())
 
 
+def _profit_lock_applies_to_symbol(symbol: str,
+                                   pump_symbols=None) -> bool:
+    """Apply global Profit Lock, with an independent pump opt-in."""
+    symbol = str(symbol or "").strip().upper()
+    if pump_symbols is None:
+        with lock:
+            pump_symbols = set(state.get("pump_trade_symbols", set()))
+    normalized_pumps = {str(item).strip().upper() for item in pump_symbols}
+    if symbol in normalized_pumps:
+        return bool(getattr(config, "PROFIT_LOCK_APPLY_PUMP", False))
+    return True
+
+
+def _profit_protection_applies_to_symbol(symbol: str,
+                                         pump_symbols=None) -> bool:
+    """Select the independent scan or pump Profit Protection switch."""
+    symbol = str(symbol or "").strip().upper()
+    if pump_symbols is None:
+        with lock:
+            pump_symbols = set(state.get("pump_trade_symbols", set()))
+    normalized_pumps = {str(item).strip().upper() for item in pump_symbols}
+    if symbol in normalized_pumps:
+        return bool(getattr(config, "PP_APPLY_PUMP", False))
+    return bool(getattr(config, "PP_APPLY_SCAN", True))
+
+
 def _is_protected_pending_symbol(symbol: str) -> bool:
     """Whether automatic/bulk cleanup must preserve every order on symbol."""
     symbol = str(symbol or "").strip().upper()
@@ -1055,6 +1081,72 @@ _DUMP_COOLDOWN_SEC  = 120   # 2 phút cooldown
 _dump_tracker: dict = {}    # {symbol: {"alert_ts": float, "ws_low": float}}
 
 
+def _ws_apply_exact_pump_high(sym: str, high_price: float, now: float,
+                              exchange_ref, notifier_ref) -> bool:
+    """Merge a live 1m-kline high into an already armed pump cycle.
+
+    Binance updates kline highs about four times per second, which captures
+    sub-second trade wicks that the 1-second mark-price stream can miss. This
+    function never confirms a pullback or starts an entry by itself.
+    """
+    tracker = _pump_spike_tracker.get(sym)
+    if not tracker or not tracker.get("active") or high_price <= 0:
+        return False
+    old_high = float(tracker.get("ws_high", 0.0))
+    if high_price <= old_high:
+        return False
+    with lock:
+        strong_symbols = set(state.get("pump_watch_coins", []))
+    strong_threshold = getattr(config, "PUMP_WS_STRONG_RISE_PCT", 30.0)
+    was_strong = sym in strong_symbols or float(
+        tracker.get("pump_pct", 0.0)
+    ) >= strong_threshold
+    tracker["ws_high"] = high_price
+    tracker["ws_high_ts"] = now
+    tracker["below_peak_ticks"] = 0
+    pump_low = float(tracker.get("pump_low", high_price))
+    if pump_low > 0:
+        tracker["pump_pct"] = (high_price - pump_low) / pump_low * 100
+    is_strong_now = sym in strong_symbols or float(
+        tracker.get("pump_pct", 0.0)
+    ) >= strong_threshold
+    if is_strong_now and not was_strong:
+        tracker["analysis_ts"] = now
+        tracker["last_analysis_tier"] = "strong"
+        logger.info(
+            f"[WS-Pump] {sym}: upgraded light→strong from exact kline high "
+            f"+{tracker['pump_pct']:.1f}% high=${high_price:.8g}"
+        )
+        import threading as _th
+        _th.Thread(
+            target=_ws_spike_full_analysis,
+            args=(sym, high_price, tracker["pump_pct"], exchange_ref, notifier_ref),
+            daemon=True,
+        ).start()
+    return True
+
+
+def _build_price_ws_streams(all_symbols, pump_symbols) -> str:
+    """Build mark-price streams plus exact 1m highs for pump symbols."""
+    all_syms = list(dict.fromkeys(str(s).lower() for s in all_symbols if s))
+    pump_syms = list(dict.fromkeys(str(s).lower() for s in pump_symbols if s))
+    streams = [f"{symbol}@markPrice@1s" for symbol in all_syms]
+    streams.extend(f"{symbol}@kline_1m" for symbol in pump_syms)
+    return "/".join(streams)
+
+
+def _fresh_pump_cycle_high(symbol: str, now: float | None = None) -> float:
+    """Return a cycle high only while it remains inside the WS lookback."""
+    tracker = _pump_spike_tracker.get(symbol, {})
+    high = float(tracker.get("ws_high", 0.0))
+    high_ts = float(tracker.get("ws_high_ts", 0.0))
+    if high <= 0 or high_ts <= 0:
+        return 0.0
+    current_time = time.time() if now is None else float(now)
+    max_age = getattr(config, "PUMP_WS_LOOKBACK_SECONDS", 1200)
+    return high if 0 <= current_time - high_ts <= max_age else 0.0
+
+
 def _ws_pump_spike_check(sym: str, price: float, exchange_ref, notifier_ref):
     """Track pump cycles and trigger a realtime SHORT after a fresh pullback.
 
@@ -1092,6 +1184,10 @@ def _ws_pump_spike_check(sym: str, price: float, exchange_ref, notifier_ref):
             "rearm_high": 0.0,
             "last_short_ts": 0.0,
             "last_price": price,
+            # Keep the rolling move across a rejected pullback. A stair-step
+            # pump must not be split into several unrelated light pumps.
+            "invalidated_high": 0.0,
+            "last_analysis_tier": "",
         }
         _pump_spike_tracker[sym] = tracker
 
@@ -1149,6 +1245,14 @@ def _ws_pump_spike_check(sym: str, price: float, exchange_ref, notifier_ref):
         window_high = max(p for _, p in prices)
         if window_low <= 0:
             return
+
+        # Preserve the rolling low after an invalid pullback, but only re-arm
+        # after a genuinely new high. This keeps stair-step pumps together
+        # without repeatedly processing the same stale peak.
+        invalidated_high = float(tracker.get("invalidated_high", 0.0))
+        if invalidated_high > 0 and window_high <= invalidated_high:
+            return
+
         pump_pct = (window_high - window_low) / window_low * 100
         rise_threshold = (
             getattr(config, "PUMP_PRICE_RISE_PCT", 15.0)
@@ -1160,6 +1264,10 @@ def _ws_pump_spike_check(sym: str, price: float, exchange_ref, notifier_ref):
             return
 
         high_ts = max(prices, key=lambda item: item[1])[0]
+        is_strong_arm = sym in strong_symbols or pump_pct >= getattr(
+            config, "PUMP_WS_STRONG_RISE_PCT", 30.0
+        )
+        arm_tier = "strong" if is_strong_arm else "light"
         tracker.update({
             "active": True,
             "pump_low": window_low,
@@ -1167,16 +1275,25 @@ def _ws_pump_spike_check(sym: str, price: float, exchange_ref, notifier_ref):
             "ws_high": window_high,
             "ws_high_ts": high_ts,
             "below_peak_ticks": 1 if price < window_high else 0,
+            "invalidated_high": 0.0,
         })
         logger.info(
-            f"[WS-Pump] {sym}: armed +{pump_pct:.1f}% "
+            f"[WS-Pump] {sym}: armed {arm_tier} +{pump_pct:.1f}% "
             f"low=${window_low:.6g} high=${window_high:.6g}"
         )
 
-        # Keep candle/order-book analysis for observability, but it must not
-        # place an early trade before realtime pullback confirmation.
-        if now - tracker.get("analysis_ts", 0.0) >= 60:
+        # Re-analyze immediately when one cumulative move upgrades from light
+        # to strong, even if its light analysis ran less than 60 seconds ago.
+        analysis_due = (
+            now - tracker.get("analysis_ts", 0.0) >= 60
+            or (
+                arm_tier == "strong"
+                and tracker.get("last_analysis_tier") != "strong"
+            )
+        )
+        if analysis_due:
             tracker["analysis_ts"] = now
+            tracker["last_analysis_tier"] = arm_tier
             import threading as _th
             _th.Thread(
                 target=_ws_spike_full_analysis,
@@ -1187,12 +1304,33 @@ def _ws_pump_spike_check(sym: str, price: float, exchange_ref, notifier_ref):
 
     # Active cycle: every new high resets pullback confirmation.
     if price >= tracker.get("ws_high", price):
+        strong_threshold = getattr(config, "PUMP_WS_STRONG_RISE_PCT", 30.0)
+        was_strong = sym in strong_symbols or float(
+            tracker.get("pump_pct", 0.0)
+        ) >= strong_threshold
         tracker["ws_high"] = price
         tracker["ws_high_ts"] = now
         tracker["below_peak_ticks"] = 0
         pump_low = float(tracker.get("pump_low", price))
         if pump_low > 0:
             tracker["pump_pct"] = (price - pump_low) / pump_low * 100
+
+        is_strong_now = sym in strong_symbols or float(
+            tracker.get("pump_pct", 0.0)
+        ) >= strong_threshold
+        if is_strong_now and not was_strong:
+            tracker["analysis_ts"] = now
+            tracker["last_analysis_tier"] = "strong"
+            logger.info(
+                f"[WS-Pump] {sym}: upgraded light→strong "
+                f"+{tracker['pump_pct']:.1f}%"
+            )
+            import threading as _th
+            _th.Thread(
+                target=_ws_spike_full_analysis,
+                args=(sym, price, tracker["pump_pct"], exchange_ref, notifier_ref),
+                daemon=True,
+            ).start()
         return
 
     ws_high = float(tracker.get("ws_high", price))
@@ -1229,8 +1367,9 @@ def _ws_pump_spike_check(sym: str, price: float, exchange_ref, notifier_ref):
         )
         tracker["active"] = False
         tracker["below_peak_ticks"] = 0
-        prices.clear()
-        prices.append((now, price))
+        tracker["invalidated_high"] = ws_high
+        # Keep the 20-minute price history. A later new high may turn this
+        # rejected light leg into one cumulative strong stair-step pump.
         return
 
     auto_short = (
@@ -1934,7 +2073,11 @@ def price_ws_streamer():
     ))
     symbols = [s.lower() for s in initial_symbols]
     subscribed_syms = set(symbols)
-    streams = "/".join([f"{s}@markPrice@1s" for s in symbols])
+    initial_pump_symbols = list(dict.fromkeys(
+        list(getattr(config, "PUMP_WATCH_COINS", []))
+        + list(getattr(config, "PUMP_NHE_COINS", []))
+    ))
+    streams = _build_price_ws_streams(symbols, initial_pump_symbols)
 
     # Binance retired legacy USD-M WebSocket URLs on 2026-04-23. markPrice is a
     # /market stream; the legacy root connects but never delivers it.
@@ -1960,6 +2103,22 @@ def price_ws_streamer():
             data    = _json.loads(message)
             payload = data.get("data", {})
             sym     = payload.get("s", "")
+            event_type = payload.get("e", "")
+
+            # The 1m-kline stream carries the exact traded high and updates
+            # about every 250ms. It only advances the pump peak; mark-price
+            # ticks remain authoritative for pullback confirmation and entry.
+            if event_type == "kline":
+                kline = payload.get("k", {})
+                high = float(kline.get("h", 0) or 0)
+                exc = _ws_exchange_ref[0]
+                noti = _ws_notifier_ref[0]
+                if sym and high > 0 and exc and noti:
+                    _ws_apply_exact_pump_high(
+                        sym, high, time.time(), exc, noti
+                    )
+                return
+
             mark    = float(payload.get("p", 0))
             if sym and mark > 0:
                 with lock:
@@ -2144,7 +2303,11 @@ def price_ws_streamer():
                 + [s.lower() for s in pump_nhe_watch]
             ))
             subscribed_syms = set(all_syms)
-            streams = "/".join([f"{s}@markPrice@1s" for s in all_syms])
+            pump_stream_syms = list(dict.fromkeys(
+                [s.lower() for s in pump_watch]
+                + [s.lower() for s in pump_nhe_watch]
+            ))
+            streams = _build_price_ws_streams(all_syms, pump_stream_syms)
             url = f"{base_ws}/stream?streams={streams}"
 
             wsapp = ws_lib.WebSocketApp(
@@ -3280,11 +3443,13 @@ def auto_profit_lock(exchange, notifier):
 
             with lock:
                 open_positions = list(state.get("open_positions", []))
+                pump_symbols = set(state.get("pump_trade_symbols", set()))
 
             for pos in open_positions:
                 sym     = pos.get("symbol", "")
                 amt     = float(pos.get("positionAmt", 0))
-                if amt == 0 or _is_grid_symbol(sym):
+                if (amt == 0 or _is_grid_symbol(sym)
+                        or not _profit_lock_applies_to_symbol(sym, pump_symbols)):
                     continue
 
                 entry      = float(pos.get("entryPrice", 0))
@@ -4966,7 +5131,11 @@ def pump_scan_engine(exchange, notifier):
                         if ws_price > last_high:
                             df_1m.iloc[-1, df_1m.columns.get_loc("high")] = ws_price
 
-                    sig = detector.analyze(symbol, df_1m, df_15m, ob_tracker=ob_tracker)
+                    _cycle_high = _fresh_pump_cycle_high(symbol)
+                    sig = detector.analyze(
+                        symbol, df_1m, df_15m, ob_tracker=ob_tracker,
+                        ws_high_override=_cycle_high,
+                    )
 
                     # ── Tự clear signal cũ nếu coin không còn pump ───────
                     # Nếu pump_pct < 40% ngưỡng → coin đã về bình thường
@@ -5147,8 +5316,11 @@ def pump_scan_engine(exchange, notifier):
                         # FIX: truyền ob_tracker như luồng pump mạnh (dòng ~3819).
                         # Cũ thiếu tham số này → ob_score luôn 0 → pump nhẹ mất
                         # 20đ bonus xác nhận ask wall đè, khó chạm ngưỡng.
-                        sig = nhe_detector.analyze(symbol, df_1m, df_15m,
-                                                   ob_tracker=ob_tracker)
+                        _cycle_high_nhe = _fresh_pump_cycle_high(symbol)
+                        sig = nhe_detector.analyze(
+                            symbol, df_1m, df_15m, ob_tracker=ob_tracker,
+                            ws_high_override=_cycle_high_nhe,
+                        )
                         if sig is None:
                             continue
 
@@ -6503,8 +6675,6 @@ def profit_protection_monitor(exchange, notifier):
             trail_trigger = getattr(config, "PP_TRAILING_TRIGGER_PCT",  1.0)
             trail_timer   = getattr(config, "PP_TRAILING_TIMER_SECS",   7)
             trail_dist    = getattr(config, "PP_TRAILING_DISTANCE_PCT", 0.5) / 100
-            apply_scan    = getattr(config, "PP_APPLY_SCAN",            True)
-            apply_pump    = getattr(config, "PP_APPLY_PUMP",            True)
 
             if loop_count <= 3:
                 logger.info(f"[PP] config loaded: trigger={pp_trigger}%, timer={pp_timer}s, trail={trail_trigger}%")
@@ -6558,12 +6728,8 @@ def profit_protection_monitor(exchange, notifier):
                 if entry <= 0:
                     continue
                 is_long = (amt > 0)
-                is_pump = sym in pump_syms
 
-                # Check apply
-                if is_pump and not apply_pump:
-                    continue
-                if not is_pump and not apply_scan:
+                if not _profit_protection_applies_to_symbol(sym, pump_syms):
                     continue
 
                 # Lấy mark price từ WS (realtime)

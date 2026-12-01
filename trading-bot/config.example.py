@@ -129,3 +129,6 @@ PUMP_ENTRY_COOLDOWN_SEC = 7
 PUMP_MARKET_ENTRY_PROXIMITY_PCT = 0.20
 PUMP_MAX_ABOVE_ENTRY_PCT = 0.75
 PUMP_MAX_RETEST_DISTANCE_PCT = 5.0
+# Pump exits are opt-in so global profit monitors do not close them early.
+PROFIT_LOCK_APPLY_PUMP = False
+PP_APPLY_PUMP = False
