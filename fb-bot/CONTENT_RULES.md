@@ -39,6 +39,13 @@ File này được bot nạp vào MỌI lần nhờ AI viết bài hoặc làm v
 - Bố cục: Chuyện gì vừa xảy ra → Vì sao quan trọng với crypto → BTC lúc này → Anh em nên làm gì → Nguồn.
 - Mỗi tin nóng đi kèm 1 video Reels riêng.
 
-## 7. Hình thức
+## 7. Mỗi bài, mỗi video phải KHÁC NHAU, MỚI MẺ, SINH ĐỘNG
+- Không bài nào, video nào giống bài/video trước: đổi câu mở đầu, đổi góc kể (kể chuyện, hỏi đáp, con số gây sốc, so sánh, cảnh báo, "điều ít ai để ý"...), đổi cách dẫn dắt và emoji.
+- Không dùng lại câu mở đầu / hook đã dùng gần đây (bot đưa danh sách vào yêu cầu). Không lặp lại mẫu câu quen thuộc kiểu "Chào anh em, cùng điểm qua...".
+- Viết có cảm xúc, có nhịp, câu ngắn xen câu dài, có chi tiết cụ thể làm người đọc muốn đọc tiếp. Không viết khô như báo cáo.
+- Vẫn phải đúng luật chính xác ở mục 2: sáng tạo cách kể, KHÔNG sáng tạo số liệu.
+
+## 8. Hình thức
+- MỌI bài viết, video và caption phải ghi ngày đầy đủ: thứ, ngày/tháng/năm và giờ Việt Nam (ví dụ "Thứ Hai, 01/12/2026 · 09:22").
 - Tiếng Việt 100% (tên riêng giữ nguyên). Nhiều emoji màu sắc, dễ đọc lướt trên điện thoại.
 - Không dùng markdown (**, #tiêu đề).

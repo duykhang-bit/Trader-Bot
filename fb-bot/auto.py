@@ -165,7 +165,7 @@ def run_results(cfg: dict, dry: bool) -> None:
             out.append(f"💹 Kết quả theo giá: {e['pnl_pct']:+.2f}%" + (" (tạm tính)" if e["result"] in ("RUNNING", "TP1_RUNNING") else ""))
         return out
 
-    lines = [f"📅 {bot.WEEKDAYS[dt.date.today().weekday()]}, {dt.date.today():%d/%m/%Y}  ·  🌙 CHẤM KÈO SÁNG NAY",
+    lines = [f"📅 {bot.full_date()}  ·  🌙 CHẤM KÈO SÁNG NAY",
              "", f"Kèo BTC đăng lúc {start:%H:%M} hôm nay chạy thế nào rồi anh em? Giá hiện tại ${evals[0]['last']:,}.", LINE]
     lines += block(plan["main_plan"], evals[0], "kèo sáng nay")
     comment = bot.gemini(cfg, "Bạn là admin Page crypto tiếng Việt, xưng mình, gọi anh em. Viết 2 câu ngắn, có emoji, nhận xét thật thà "
@@ -206,7 +206,8 @@ def morning_story(cfg: dict, day: Path, state: dict) -> dict:
              "fear_greed": data.get("fear_greed"), "keo": {"huong": side, "entry_doc": video.vn_num(p["entry_from"]),
              "sl_doc": video.vn_num(p["stop_loss"]), "tp2_doc": video.vn_num(p["tp2"]), "cach_gia_pct": p.get("distance_pct")},
              "tin_vn": news, "vi_mo": macro}
-    raw = bot.gemini(cfg, f"""Viết kịch bản video Reels BẢN TIN SÁNG dọc 35-55 giây, tiếng Việt, cuốn hút, giúp ích người xem.
+    fresh, angle = bot.freshness("reel")
+    raw = bot.gemini(cfg, fresh + f"""Viết kịch bản video Reels BẢN TIN SÁNG dọc 35-55 giây, tiếng Việt, sinh động, mới mẻ, khác video hôm trước, giúp ích người xem.
 Câu hook phải KHÁC HẲN các hook đã dùng:
 {hooks}
 Trả về JSON đúng dạng:
@@ -220,6 +221,8 @@ Lời đọc: câu ngắn, như đang kể chuyện, không emoji.
 DỮ LIỆU: {json.dumps(facts, ensure_ascii=False)}""", temperature=0.9, json_mode=True,
                      check=lambda t: video.vn_num(p["entry_from"]) in t)
     j = bot.extract_json(raw) or {}
+    if j.get("hook"):
+        bot.remember_fresh("reel", angle, j["hook"])
     need = ("hook", "hook_say", "price_say", "news", "news_say", "plan_say", "tip", "tip_say", "cta", "cta_say")
     if not all(j.get(k) for k in need):
         log.warning("AI không viết được kịch bản video, dùng kịch bản mẫu")
@@ -283,7 +286,7 @@ def run_reel(cfg: dict, dry: bool) -> None:
     secs = video.make_video(cfg, story, look, out)
     log.info("Đã tạo Reels %s (%.0fs, kiểu %s/%s)", out, secs, look["style"], look["layout"])
     p = story["plan"]
-    caption = (f"{story['hook']}\n\n⚡ Kèo BTC {dt.date.today():%d/%m}: {story['side']} {p['entry_from']:,} | SL {p['stop_loss']:,} | TP {p['tp2']:,}\n"
+    caption = (f"{story['hook']}\n📅 {bot.full_date()}\n\n⚡ Kèo BTC {dt.date.today():%d/%m/%Y}: {story['side']} {p['entry_from']:,} | SL {p['stop_loss']:,} | TP {p['tp2']:,}\n"
                f"🌙 21h tối nay chấm kèo, follow Page để xem kết quả!\n\n{DISCLAIMER}\n#Bitcoin #BTC #Crypto #NhatKyTrade #Reels")
     if dry:
         print(caption)
@@ -328,6 +331,7 @@ def edu_card(title: str, n: int) -> bytes:
     ax.axis("off")
     ax.add_patch(plt.Rectangle((40, 40), 1000, 1000, fill=False, ec=ORANGE, lw=6))
     ax.text(540, 900, f"GÓC KIẾN THỨC #{n}", ha="center", color=ORANGE, fontsize=34, fontweight="bold")
+    ax.text(540, 830, bot.full_date(time=False), ha="center", color=GREY, fontsize=22)
     words, lines, cur = title.split(), [], ""
     for w in words:
         if len(cur) + len(w) > 26:
@@ -350,7 +354,8 @@ def run_edu(cfg: dict, dry: bool) -> None:
     st = load_state()
     n = st.get("edu_index", 0)
     topic = EDU_TOPICS[n % len(EDU_TOPICS)]
-    text = bot.gemini(cfg, f"""Bạn là admin Facebook Page "{PAGE_NAME}" (chia sẻ tin crypto và nhật ký trade), xưng "mình", gọi "anh em".
+    fresh, angle = bot.freshness("edu")
+    text = bot.gemini(cfg, fresh + f"""Bạn là admin Facebook Page "{PAGE_NAME}" (chia sẻ tin crypto và nhật ký trade), xưng "mình", gọi "anh em".
 Viết 1 bài KIẾN THỨC cho người mới về chủ đề: "{topic}".
 - Câu đầu tiên là hook gây chú ý, đúng với nội dung (không giật tít sai).
 - Giải thích dễ hiểu, có 1 ví dụ con số cụ thể. Chia 3-5 ý, mỗi ý mở đầu bằng 1 emoji phù hợp (1️⃣ 2️⃣ 3️⃣ hoặc 💡 ⚠️ 📌 ...).
@@ -367,7 +372,10 @@ Viết 1 bài KIẾN THỨC cho người mới về chủ đề: "{topic}".
         print(text)
         (bot.today_dir() / "edu.png").write_bytes(img)
         return
+    bot.remember_fresh("edu", angle, text)
+    text = f"📅 {bot.full_date()}  ·  📚 GÓC KIẾN THỨC #{n + 1}\n\n{text}"
     bot.publish_free(cfg, text, [("edu.png", img)], kind="edu")
+    st = load_state()
     st["edu_index"] = n + 1
     save_state(st)
 
@@ -409,7 +417,7 @@ def run_macro(cfg: dict, dry: bool) -> None:
                      "previous": e.get("previous"), "surprise": sd,
                      "btc_effect": e.get("surprise_direction") or (sc or {}).get("btc_direction"),
                      "why": (sc or {}).get("rationale")})
-    lines = [f"🚨 TIN VĨ MÔ MỸ VỪA RA · {vn:%H:%M} {vn:%d/%m}", ""]
+    lines = [f"🚨 TIN VĨ MÔ MỸ VỪA RA · {bot.full_date(vn.replace(tzinfo=None))}", ""]
     for r in rows:
         tag = {"higher": "🔺 cao hơn dự báo", "lower": "🔻 thấp hơn dự báo"}.get(r["surprise"], "⚖️ sát dự báo")
         lines += [f"📊 {r['name']}: {r['actual']} (dự báo {r['forecast'] or '-'}, kỳ trước {r['previous'] or '-'}) · {tag}"]

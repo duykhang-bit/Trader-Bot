@@ -399,6 +399,55 @@ WEEKDAYS = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "T
 LINE = "━━━━━━━━━━━━━━━"
 
 
+ANGLES = [
+    "kể như một câu chuyện có nhân vật (cá voi, Fed, trader nhỏ lẻ...)",
+    "mở bằng 1 câu hỏi khiến người đọc phải dừng lại",
+    "mở bằng 1 con số gây bất ngờ trong dữ liệu",
+    "so sánh với một chuyện đời thường dễ hiểu",
+    "cảnh báo thẳng thắn điều anh em dễ làm sai hôm nay",
+    "kiểu 'điều ít ai để ý' trong tin hôm nay",
+    "giọng nhật ký trade: hôm nay mình nhìn thị trường thế này",
+    "đối lập 2 phe: phe mua nghĩ gì, phe bán nghĩ gì",
+    "3 điều cần biết, đi thẳng vào trọng tâm",
+    "mở bằng phản ứng cảm xúc của thị trường (sợ hãi / hưng phấn) rồi giải thích",
+]
+STATE_FILE = OUT / "state.json"
+
+
+def _state() -> dict:
+    return json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+
+
+def freshness(kind: str) -> tuple[str, str]:
+    """Đoạn yêu cầu thêm vào prompt: chọn góc kể chưa dùng gần đây + danh sách câu mở đầu cần tránh."""
+    st = _state().get("fresh", {}).get(kind, {})
+    used = st.get("angles", [])[-5:]
+    import random
+
+    angle = random.choice([a for a in ANGLES if a not in used] or ANGLES)
+    opens = "\n".join("- " + o for o in st.get("openings", [])[-12:]) or "(chưa có)"
+    return (f"\nYÊU CẦU MỚI MẺ (bắt buộc): bài này viết theo góc: {angle}. "
+            f"Câu mở đầu phải KHÁC HẲN các câu đã dùng gần đây:\n{opens}\n"), angle
+
+
+def remember_fresh(kind: str, angle: str, text: str) -> None:
+    st = _state()
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith(("📅", "🚨"))]
+    f = st.setdefault("fresh", {}).setdefault(kind, {})
+    f.setdefault("angles", []).append(angle)
+    f["angles"] = f["angles"][-20:]
+    if lines:
+        f.setdefault("openings", []).append(lines[0][:140])
+        f["openings"] = f["openings"][-30:]
+    STATE_FILE.write_text(json.dumps(st, ensure_ascii=False, indent=1))
+
+
+def full_date(when: dt.datetime | None = None, time: bool = True) -> str:
+    """'Thứ Hai, 01/12/2026 · 09:22' (giờ VN)."""
+    w = when or dt.datetime.now()
+    return f"{WEEKDAYS[w.weekday()]}, {w:%d/%m/%Y}" + (f" · {w:%H:%M}" if time else "")
+
+
 def date_header() -> str:
     now = dt.datetime.now()
     buoi = "☀️ BẢN TIN CRYPTO SÁNG" if now.hour < 11 else "🌤️ BẢN TIN CRYPTO TRƯA" if now.hour < 14 else "🌇 BẢN TIN CRYPTO CHIỀU" if now.hour < 18 else "🌙 BẢN TIN CRYPTO TỐI"
@@ -523,16 +572,36 @@ def extract_json(text: str | None) -> dict | None:
 
 def write_llm(cfg: dict, data: dict) -> str | None:
     data = {**data, "btc": {k: v for k, v in data["btc"].items() if k != "alt_plan"}}
-    prompt = PROMPT.format(page=PAGE_NAME, date=dt.date.today().strftime("%d/%m/%Y"), line=LINE, data=json.dumps(data, ensure_ascii=False, indent=1))
+    fresh, angle = freshness("daily")
+    prompt = PROMPT.format(page=PAGE_NAME, date=dt.date.today().strftime("%d/%m/%Y"), line=LINE, data=json.dumps(data, ensure_ascii=False, indent=1)) + fresh
     sl = str(data["btc"]["main_plan"]["stop_loss"])
-    text = gemini(cfg, prompt, check=lambda t: sl in t.replace(",", "").replace(".", ""))
-    return f"{date_header()}\n\n{text}" if text else None
+    text = gemini(cfg, prompt, temperature=0.95, check=lambda t: sl in t.replace(",", "").replace(".", ""))
+    if not text:
+        return None
+    remember_fresh("daily", angle, text)
+    return f"{date_header()}\n\n{text}"
 
 
 def write_template(data: dict) -> str:
     b, p = data["btc"], data["btc"]["main_plan"]
     icon = {"BTC": "₿", "ETH": "Ξ", "SOL": "◎", "BNB": "🔶"}
-    lines = [date_header(), "", f"🔥 Chào anh em, cùng điểm qua thị trường crypto sáng nay nhé! 👀", LINE, "💰 GIÁ HÔM NAY"]
+    import random
+
+    btc0 = next((t for t in data["prices"] if t["symbol"] == "BTC"), data["prices"][0])
+    hooks = [
+        f"👀 BTC đang ở ${btc0['price']:,.0f}, hôm nay phe nào sẽ thắng?",
+        f"⚡ {btc0['change_24h']:+.2f}% trong 24 giờ, đây là những gì anh em cần nắm trước khi vào lệnh.",
+        f"🧭 Xu hướng 4H đang {b['trend_4h']}, và đây là kế hoạch của mình.",
+        "📌 3 điều quan trọng nhất của thị trường sáng nay, đọc 1 phút là đủ.",
+        "☕ Cà phê sáng cùng thị trường: tin nào đáng để ý, kèo nào đáng chờ?",
+        f"🎯 Hôm nay mình chỉ chờ đúng 1 vùng giá: {p['entry_from']:,}.",
+    ]
+    used = _state().get("fresh", {}).get("daily_template", [])
+    hook = random.choice([h for h in hooks if h not in used[-3:]] or hooks)
+    st0 = _state()
+    st0.setdefault("fresh", {})["daily_template"] = (used + [hook])[-10:]
+    STATE_FILE.write_text(json.dumps(st0, ensure_ascii=False, indent=1))
+    lines = [date_header(), "", hook, LINE, "💰 GIÁ HÔM NAY"]
     lines += [f"{dot(t['change_24h'])} {icon.get(t['symbol'], '🪙')} {t['symbol']}: ${t['price']:,.2f} ({t['change_24h']:+}%)" for t in data["prices"]]
     fg = data.get("fear_greed")
     if fg:

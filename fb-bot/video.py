@@ -93,11 +93,13 @@ def _bg(ax, st: dict, seed: int, scene_i: int) -> None:
         ax.fill_between(x, 0, y, color=acc, alpha=0.06, zorder=1)
 
 
-def _label(ax, st: dict, layout: str) -> None:
+def _label(ax, st: dict, layout: str, date: str = "") -> None:
     x = 40 if layout == "left" else W / 2
     ha = "left" if layout == "left" else "center"
     ax.text(x, H - 95, f"  {st['label']}  ", ha=ha, va="center", color=st["bg"], fontsize=17, fontweight="bold",
             bbox={"boxstyle": "round,pad=0.45", "fc": st["accent"], "ec": "none"}, zorder=5)
+    if date:
+        ax.text(x, H - 140, date, ha=ha, va="center", color=st["text"], fontsize=17, fontweight="bold", alpha=0.9, zorder=5)
     ax.text(W / 2, 45, PAGE_NAME, ha="center", va="center", color=st["text"], alpha=0.55, fontsize=15, zorder=5)
 
 
@@ -137,6 +139,8 @@ def render_scene(scene: dict, look: dict, i: int, size: tuple[int, int] = (W, H)
         ax.text(x0, y, _wrap(txt.upper(), 20), ha=ha, va="top", color=st["accent"], fontsize=34, fontweight="bold", zorder=4)
 
     if t == "hook":
+        if look.get("date"):
+            ax.text(x0, H * 0.80, look["date"], ha=ha, va="center", color=st["hi"], fontsize=26, fontweight="bold", zorder=4)
         ax.add_patch(plt.Rectangle((0 if not left else 0, H * 0.45), W * p, 10, fc=st["accent"], zorder=3))
         fs = 46 * (1 + 0.35 * (1 - p))
         ax.text(x0, H * 0.62, _wrap(scene["text"].upper(), 13), ha=ha, va="center", color=st["text"], alpha=min(1, 0.2 + p),
@@ -253,7 +257,7 @@ def render_scene(scene: dict, look: dict, i: int, size: tuple[int, int] = (W, H)
         ax.text(W / 2, H * 0.52, PAGE_NAME, ha="center", va="center", color=st["bg"], fontsize=30 * (1 + 0.08 * (1 - p)), fontweight="bold",
                 bbox={"boxstyle": "round,pad=0.6", "fc": st["accent"], "ec": "none"}, zorder=4)
         ax.text(W / 2, H * 0.44, "Góc nhìn cá nhân, không phải lời khuyên đầu tư", ha="center", color="#9ca3af", fontsize=17, zorder=4)
-    _label(ax, st, lay)
+    _label(ax, st, lay, look.get("date", ""))
     f = Path(tempfile.mkstemp(suffix=".png")[1])
     fig.savefig(f, dpi=100)
     plt.close(fig)
@@ -399,6 +403,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 # ---------------- ghép video ----------------
 def make_video(cfg: dict, story: dict, look: dict, out: Path) -> float:
+    look.setdefault("date", bot.full_date())
     scenes = story["scenes"]
     script = " ".join(s["say"] for s in scenes)
     audio = tts(cfg, script)

@@ -163,9 +163,10 @@ def write_post(cfg: dict, pick: dict, btc: dict) -> str | None:
     facts = [pick["item"]] + pick["related_items"]
     data = {"tin": [{"title": f["title"], "source": f["source"], "tóm tắt": f["desc"], "phút_trước": f["age_min"]} for f in facts], "btc": btc}
     now = dt.datetime.now()
-    text = bot.gemini(cfg, f"""Viết 1 bài Facebook TIN NÓNG tiếng Việt cho Page, xưng "mình", gọi "anh em", từ DỮ LIỆU. Bài phải GIÚP ÍCH cho người xem.
+    fresh, angle = bot.freshness("breaking")
+    text = bot.gemini(cfg, fresh + f"""Viết 1 bài Facebook TIN NÓNG tiếng Việt cho Page, xưng "mình", gọi "anh em", từ DỮ LIỆU. Bài phải GIÚP ÍCH cho người xem.
 Bố cục (mỗi mục cách 1 dòng trống):
-- Dòng 1: "🚨 TIN NÓNG · {now:%H:%M} {now:%d/%m}"
+- Dòng 1: "🚨 TIN NÓNG · {bot.full_date(now)}"
 - 1 câu hook mạnh, đúng sự thật.
 - "📰 Chuyện gì vừa xảy ra:" 2-4 dòng, CHỈ dùng sự kiện trong dữ liệu, có tên nguồn.
 - "🌍 Vì sao quan trọng với crypto:" 2-3 ý, giải thích cơ chế dễ hiểu (dòng tiền, USD, lợi suất, khẩu vị rủi ro...).
@@ -180,13 +181,22 @@ DỮ LIỆU:
 {json.dumps(data, ensure_ascii=False, indent=1)}""",
                       check=lambda t: f"{btc['price']:,}" in t and "⚠" in t and 400 < len(t) < 2600 and not any(b in t.lower() for b in BANNED)
                       and numbers_ok(t, json.dumps(data, ensure_ascii=False), btc))
-    return tidy(text) if text else None
+    if not text:
+        return None
+    bot.remember_fresh("breaking", angle, text)
+    lines = tidy(text).splitlines()
+    head = f"🚨 TIN NÓNG · {bot.full_date(now)}"
+    if lines and "TIN NÓNG" in lines[0]:
+        lines[0] = head
+    else:
+        lines = [head, ""] + lines
+    return "\n".join(lines)
 
 
 def video_story(cfg: dict, post: str, btc: dict, state: dict) -> dict | None:
     hooks = "\n".join("- " + h for h in state.get("hooks", [])[-15:]) or "(chưa có)"
     raw = bot.gemini(cfg, f"""Từ BÀI TIN NÓNG dưới đây, viết kịch bản video Reels dọc 30-50 giây, tiếng Việt, cuốn hút, giúp ích người xem.
-Câu hook phải KHÁC HẲN các hook đã dùng:
+Video phải sinh động, mới mẻ, khác video trước. Câu hook phải KHÁC HẲN các hook đã dùng:
 {hooks}
 
 Trả về JSON đúng dạng:
@@ -292,7 +302,7 @@ def run(dry: bool) -> int:
     save_state(st)
     if story:
         caption = post.split("\n\n")[1] if "\n\n" in post else story["hook"]
-        caption = f"🚨 {caption}\n\nĐọc phân tích đầy đủ trên Page {bot.PAGE_NAME}.\n{DISCLAIMER}\n#TinNong #Bitcoin #Crypto #NhatKyTrade"
+        caption = f"🚨 {caption}\n📅 {bot.full_date()}\n\nĐọc phân tích đầy đủ trên Page {bot.PAGE_NAME}.\n{DISCLAIMER}\n#TinNong #Bitcoin #Crypto #NhatKyTrade"
         video.publish_reel(cfg, vfile, caption, kind="breaking_reel")
     return 0
 
