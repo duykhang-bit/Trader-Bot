@@ -14,6 +14,7 @@ from indicators import (
     get_smart_entry_signal, compute_signal_score,
 )
 from pump_detector import PumpDetector, PumpSignal, scan_for_pump_tops
+from opportunity_universe import rank_opportunity_universe
 
 logger = logging.getLogger(__name__)
 
@@ -223,6 +224,41 @@ def get_active_universe(base_url: str = "https://testnet.binancefuture.com",
     except Exception as e:
         logger.warning(f"get_active_universe failed: {e}")
         return _active_universe if _active_universe else get_watchlist(base_url)[:top_n]
+
+
+_opportunity_universe: List[str] = []
+_opportunity_universe_ts = 0.0
+
+
+def get_ranked_opportunity_universe(base_url: str, top_n: int = 15) -> List[str]:
+    """Use two batch requests to choose markets before expensive chart calls."""
+    global _opportunity_universe, _opportunity_universe_ts
+    if time.time() - _opportunity_universe_ts < 180 and _opportunity_universe:
+        return list(_opportunity_universe)
+    try:
+        import config as _cfg
+        allowed = (get_watchlist(base_url)
+                   if getattr(_cfg, "WATCHLIST_MODE", "dynamic") == "fixed"
+                   else None)
+        tickers = requests.get(f"{base_url}/fapi/v1/ticker/24hr", timeout=10)
+        tickers.raise_for_status()
+        books = requests.get(f"{base_url}/fapi/v1/ticker/bookTicker", timeout=10)
+        books.raise_for_status()
+        selected = rank_opportunity_universe(
+            tickers.json(), books.json(), allowed_symbols=allowed,
+            top_n=top_n, cfg=_cfg,
+        )
+        if not selected:
+            raise ValueError("no market passed opportunity filters")
+        _opportunity_universe = selected
+        _opportunity_universe_ts = time.time()
+        logger.info(f"🎯 Opportunity universe ({len(selected)}): {selected}")
+        return list(selected)
+    except Exception as exc:
+        logger.warning(f"Opportunity pre-filter failed: {exc}")
+        if _opportunity_universe:
+            return list(_opportunity_universe)
+        return get_active_universe(base_url, top_n=top_n)
 
 
 # ============================================================
@@ -1149,7 +1185,9 @@ def scan_market(exchange, config, min_score: float = 40.0, notifier=None) -> Opt
     """
     base_url = getattr(config, "LIVE_BASE_URL", "https://demo-fapi.binance.com")
 
-    active = get_active_universe(base_url, top_n=10)
+    active = get_ranked_opportunity_universe(
+        base_url, top_n=int(getattr(config, "ACTIVE_UNIVERSE_SIZE", 15))
+    )
     logger.info(f"🔍 Scanning {len(active)} coins (trend-first)...")
     candidates = []
 

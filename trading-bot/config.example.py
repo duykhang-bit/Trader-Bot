@@ -4,6 +4,14 @@
 # ============================================================
 import os
 
+# --- Opportunity universe pre-filter ---
+ACTIVE_UNIVERSE_SIZE = 15
+UNIVERSE_MIN_QUOTE_VOLUME = 20_000_000
+UNIVERSE_MAX_SPREAD_PCT = 0.08
+UNIVERSE_MIN_RANGE_PCT = 1.0
+UNIVERSE_MAX_RANGE_PCT = 25.0
+UNIVERSE_MAX_ABS_CHANGE_PCT = 20.0
+
 # Pending orders on these symbols are preserved by automatic cleanup.
 # The web dashboard persists runtime changes to a JSON sidecar file.
 PROTECTED_PENDING_ORDER_COINS = [
