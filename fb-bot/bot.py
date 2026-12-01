@@ -60,7 +60,10 @@ def config() -> dict:
     cfg = load_env(ROOT / ".env")
     if not cfg.get("GOOGLE_API_KEY"):
         cfg["GOOGLE_API_KEY"] = load_env(ROOT.parent / "TradingAgents-main" / ".env").get("GOOGLE_API_KEY", "")
-    cfg.update({k: v for k, v in os.environ.items() if k.startswith(("FB_", "GOOGLE_"))})
+    for k in ("GOOGLE_API_KEY", "GROQ_API_KEY"):
+        if not cfg.get(k):
+            cfg[k] = load_env(ROOT.parent / "TradingAgents-main" / ".env").get(k, "")
+    cfg.update({k: v for k, v in os.environ.items() if k.startswith(("FB_", "GOOGLE_", "GROQ_"))})
     return cfg
 
 
@@ -442,64 +445,87 @@ DỮ LIỆU:
 """
 
 
-def gemini(cfg: dict, prompt: str, temperature: float = 0.8, check=None) -> str | None:
-    """Gọi Gemini, thử lần lượt các model, 2 vòng. check(text)->bool để loại bài sai."""
-    key = cfg.get("GOOGLE_API_KEY")
-    if not key:
-        return None
-    for i, model in enumerate(GEMINI_MODELS * 2):
-        if i == len(GEMINI_MODELS):
-            time.sleep(20)
-        try:
-            r = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                params={"key": key},
-                json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": temperature}},
-                timeout=60,
-            )
-            if r.status_code != 200:
-                log.warning("Gemini %s lỗi %s", model, r.status_code)
+GROQ_MODELS = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
+RULES_FILE = ROOT / "CONTENT_RULES.md"
+
+
+def content_rules() -> str:
+    return RULES_FILE.read_text(encoding="utf-8") if RULES_FILE.exists() else ""
+
+
+def _gemini_once(key: str, model: str, prompt: str, temperature: float, json_mode: bool) -> tuple[int, str | None]:
+    cfg_gen = {"temperature": temperature}
+    if json_mode:
+        cfg_gen["responseMimeType"] = "application/json"
+    r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                      params={"key": key}, json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": cfg_gen}, timeout=60)
+    if r.status_code != 200:
+        return r.status_code, None
+    return 200, r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+
+
+def _groq_once(key: str, model: str, prompt: str, temperature: float, json_mode: bool) -> tuple[int, str | None]:
+    body = {"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": temperature, "max_tokens": 6000}
+    if json_mode:
+        body["response_format"] = {"type": "json_object"}
+    r = requests.post("https://api.groq.com/openai/v1/chat/completions", headers={"Authorization": f"Bearer {key}"}, json=body, timeout=90)
+    if r.status_code != 200:
+        return r.status_code, None
+    return 200, (r.json()["choices"][0]["message"].get("content") or "").strip()
+
+
+def gemini(cfg: dict, prompt: str, temperature: float = 0.8, check=None, json_mode: bool = False, rules: bool = True) -> str | None:
+    """Gọi AI viết bài: Gemini trước, hết lượt/quá tải thì sang Groq. Luôn kèm CONTENT_RULES.md.
+    check(text)->bool để loại bài không đạt. Trả None nếu tất cả đều lỗi."""
+    if rules and content_rules():
+        prompt = "QUY TẮC NỘI DUNG BẮT BUỘC CỦA PAGE (phải tuân theo 100%):\n" + content_rules() + "\n\n=== YÊU CẦU ===\n" + prompt
+    providers = []
+    if cfg.get("GOOGLE_API_KEY"):
+        providers += [("gemini", _gemini_once, cfg["GOOGLE_API_KEY"], m) for m in GEMINI_MODELS]
+    if cfg.get("GROQ_API_KEY"):
+        providers += [("groq", _groq_once, cfg["GROQ_API_KEY"], m) for m in GROQ_MODELS]
+    for rnd in range(2):
+        codes = []
+        for name, fn, key, model in providers:
+            try:
+                code, text = fn(key, model, prompt, temperature, json_mode)
+            except Exception as e:
+                log.warning("AI %s/%s lỗi: %s", name, model, e)
+                codes.append(0)
                 continue
-            text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip().replace("**", "")
+            codes.append(code)
+            if text is None:
+                log.warning("AI %s/%s lỗi %s", name, model, code)
+                continue
+            text = text.replace("**", "")
             if check and not check(text):
-                log.warning("Gemini %s trả bài không đạt, bỏ", model)
+                log.warning("AI %s/%s trả bài không đạt, bỏ", name, model)
                 continue
+            log.info("AI viết bởi %s/%s", name, model)
             return text
-        except Exception as e:
-            log.warning("Gemini %s lỗi: %s", model, e)
+        if rnd == 0 and any(c in (0, 500, 503) for c in codes):
+            time.sleep(15)
+        else:
+            break
     return None
+
+
+def extract_json(text: str | None) -> dict | None:
+    if not text:
+        return None
+    try:
+        a, b = text.index("{"), text.rindex("}")
+        return json.loads(text[a : b + 1])
+    except Exception:
+        return None
 
 
 def write_llm(cfg: dict, data: dict) -> str | None:
-    key = cfg.get("GOOGLE_API_KEY")
-    if not key:
-        return None
     data = {**data, "btc": {k: v for k, v in data["btc"].items() if k != "alt_plan"}}
     prompt = PROMPT.format(page=PAGE_NAME, date=dt.date.today().strftime("%d/%m/%Y"), line=LINE, data=json.dumps(data, ensure_ascii=False, indent=1))
-    for i, model in enumerate(GEMINI_MODELS * 2):
-        if i == len(GEMINI_MODELS):
-            log.info("Gemini quá tải, đợi 20s thử lại vòng 2")
-            time.sleep(20)
-        try:
-            r = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                params={"key": key},
-                json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.8}},
-                timeout=60,
-            )
-            if r.status_code != 200:
-                log.warning("Gemini %s lỗi %s", model, r.status_code)
-                continue
-            text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip().replace("**", "")
-            p = data["btc"]["main_plan"]
-            if str(p["stop_loss"]) not in text.replace(",", "").replace(".", ""):
-                log.warning("Gemini %s viết sai số liệu, bỏ", model)
-                continue
-            log.info("Bài viết bởi %s", model)
-            return f"{date_header()}\n\n{text}"
-        except Exception as e:
-            log.warning("Gemini %s lỗi: %s", model, e)
-    return None
+    sl = str(data["btc"]["main_plan"]["stop_loss"])
+    text = gemini(cfg, prompt, check=lambda t: sl in t.replace(",", "").replace(".", ""))
+    return f"{date_header()}\n\n{text}" if text else None
 
 
 def write_template(data: dict) -> str:
