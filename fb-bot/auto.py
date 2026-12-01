@@ -8,14 +8,10 @@
 Thêm --dry để tạo bài nhưng không đăng.
 """
 import argparse
-import base64
 import datetime as dt
 import io
 import json
-import subprocess
 import sys
-import tempfile
-import wave
 from pathlib import Path
 
 import matplotlib
@@ -195,171 +191,101 @@ def run_results(cfg: dict, dry: bool) -> None:
     bot.publish_free(cfg, text, [("results.png", img)], kind="results")
 
 
-# ======================= 2. REELS =======================
-W, H = 720, 1280
+# ======================= 2. REELS SÁNG =======================
+def morning_story(cfg: dict, day: Path, state: dict) -> dict:
+    import video
 
-
-def slide(title: str, rows: list[tuple[str, str]], footer: str = "") -> Path:
-    fig = plt.figure(figsize=(W / 100, H / 100), dpi=100)
-    fig.patch.set_facecolor(BG)
-    ax = fig.add_axes([0, 0, 1, 1])
-    ax.set_xlim(0, W)
-    ax.set_ylim(0, H)
-    ax.axis("off")
-    ax.text(W / 2, H - 120, PAGE_NAME.upper(), ha="center", color=ORANGE, fontsize=20, fontweight="bold")
-    ax.text(W / 2, H - 230, title, ha="center", va="center", color=WHITE, fontsize=34, fontweight="bold", wrap=True)
-    y = H - 400
-    for text, color in rows:
-        ax.text(W / 2, y, text, ha="center", va="center", color={"g": GREEN, "r": RED, "o": ORANGE, "w": WHITE, "s": GREY}[color], fontsize=28)
-        y -= 95
-    if footer:
-        ax.text(W / 2, 140, footer, ha="center", color=GREY, fontsize=16, wrap=True)
-    f = Path(tempfile.mkstemp(suffix=".png")[1])
-    fig.savefig(f, facecolor=BG)
-    plt.close(fig)
-    return f
-
-
-def chart_slide(chart_png: Path) -> Path:
-    img = plt.imread(chart_png)
-    fig = plt.figure(figsize=(W / 100, H / 100), dpi=100)
-    fig.patch.set_facecolor(BG)
-    ax = fig.add_axes([0, 0.3, 1, 0.42])
-    ax.imshow(img)
-    ax.axis("off")
-    fig.text(0.5, 0.85, "CHART BTC 4H", ha="center", color=WHITE, fontsize=34, fontweight="bold")
-    fig.text(0.5, 0.2, "Vùng entry vẽ sẵn trên chart", ha="center", color=GREY, fontsize=20)
-    f = Path(tempfile.mkstemp(suffix=".png")[1])
-    fig.savefig(f, facecolor=BG)
-    plt.close(fig)
-    return f
-
-
-def tts(cfg: dict, text: str) -> Path | None:
-    key = cfg.get("GOOGLE_API_KEY")
-    for model in ("gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview"):
-        try:
-            r = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                params={"key": key},
-                json={"contents": [{"parts": [{"text": "Đọc bằng giọng bản tin, hào hứng, rõ ràng, tốc độ hơi nhanh: " + text}]}],
-                      "generationConfig": {"responseModalities": ["AUDIO"],
-                                           "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Kore"}}}}},
-                timeout=120,
-            )
-            if r.status_code != 200:
-                log.warning("TTS %s lỗi %s", model, r.status_code)
-                continue
-            part = r.json()["candidates"][0]["content"]["parts"][0]["inlineData"]
-            raw = base64.b64decode(part["data"])
-            f = Path(tempfile.mkstemp(suffix=".wav")[1])
-            if raw[:4] == b"RIFF":
-                f.write_bytes(raw)
-            else:  # PCM 16-bit mono 24kHz
-                with wave.open(str(f), "wb") as w:
-                    w.setnchannels(1)
-                    w.setsampwidth(2)
-                    w.setframerate(24000)
-                    w.writeframes(raw)
-            return f
-        except Exception as e:
-            log.warning("TTS %s lỗi: %s", model, e)
-    return None
-
-
-def audio_seconds(f: Path) -> float:
-    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(f)], capture_output=True, text=True)
-    return float(out.stdout.strip())
-
-
-def build_reel(cfg: dict, day: Path) -> tuple[Path, str]:
     data = json.loads((day / "data.json").read_text())
     b, p = data["btc"], data["btc"]["main_plan"]
     btc = next(t for t in data["prices"] if t["symbol"] == "BTC")
-    side_vi = lambda s: "LONG" if s == "long" else "SHORT"  # noqa: E731
-    col = lambda s: "g" if s == "long" else "r"  # noqa: E731
-    pct = btc["change_24h"]
-    slides = [
-        slide(f"BẢN TIN CRYPTO\n{dt.date.today():%d/%m/%Y}", [(f"BTC ${btc['price']:,.0f}", "w"), (f"{pct:+.2f}% 24h", "g" if pct >= 0 else "r")],
-              "Kèo BTC theo vùng thanh lý"),
-        slide("GIÁ HÔM NAY", [(f"{t['symbol']}  ${t['price']:,.2f}  {t['change_24h']:+.2f}%", "g" if t["change_24h"] >= 0 else "r") for t in data["prices"]]),
-        chart_slide(day / "chart.png"),
-        slide(f"KÈO HÔM NAY: {side_vi(p['side'])}", [(f"Entry  {p['entry_from']:,}", col(p["side"])), (f"Stop loss  {p['stop_loss']:,}", "s"),
-                                                (f"TP1  {p['tp1']:,}", "w"), (f"TP2  {p['tp2']:,}", "o")]),
-    ]
+    side = "LONG" if p["side"] == "long" else "SHORT"
     macro = (data.get("macro") or {}).get("upcoming", [])[:3]
+    news = [n["title"] for n in (data.get("news_vi") or [])[:4]]
+    hooks = "\n".join("- " + h for h in state.get("hooks", [])[-15:]) or "(chưa có)"
+    facts = {"btc_price": btc["price"], "btc_24h_pct": btc["change_24h"], "trend_4h": b["trend_4h"], "rsi_4h": b["rsi_4h"],
+             "fear_greed": data.get("fear_greed"), "keo": {"huong": side, "entry_doc": video.vn_num(p["entry_from"]),
+             "sl_doc": video.vn_num(p["stop_loss"]), "tp2_doc": video.vn_num(p["tp2"]), "cach_gia_pct": p.get("distance_pct")},
+             "tin_vn": news, "vi_mo": macro}
+    raw = bot.gemini(cfg, f"""Viết kịch bản video Reels BẢN TIN SÁNG dọc 35-55 giây, tiếng Việt, cuốn hút, giúp ích người xem.
+Câu hook phải KHÁC HẲN các hook đã dùng:
+{hooks}
+Trả về JSON đúng dạng:
+{{"hook": "≤ 9 từ, chữ to trên màn hình, gây tò mò đúng sự thật", "hook_sub": "≤ 7 từ", "hook_say": "1-2 câu",
+ "price_say": "1-2 câu về giá BTC và tâm lý thị trường",
+ "news": ["2-3 tin quan trọng nhất, mỗi tin ≤ 9 từ"], "news_say": "lời đọc tóm tắt các tin đó và ý nghĩa",
+ "plan_sub": "≤ 10 từ: vì sao chọn hướng {side}", "plan_say": "đọc kèo: hướng {side}, entry, stop loss, chốt lời (dùng đúng entry_doc, sl_doc, tp2_doc)",
+ "tip": ["2-3 lời khuyên ngắn ≤ 8 từ cho hôm nay"], "tip_say": "lời đọc",
+ "cta": "≤ 6 từ", "cta_say": "1 câu: tối nay 21 giờ chấm kèo, follow Page"}}
+Lời đọc: câu ngắn, như đang kể chuyện, không emoji.
+DỮ LIỆU: {json.dumps(facts, ensure_ascii=False)}""", temperature=0.9, json_mode=True,
+                     check=lambda t: video.vn_num(p["entry_from"]) in t)
+    j = bot.extract_json(raw) or {}
+    need = ("hook", "hook_say", "price_say", "news", "news_say", "plan_say", "tip", "tip_say", "cta", "cta_say")
+    if not all(j.get(k) for k in need):
+        log.warning("AI không viết được kịch bản video, dùng kịch bản mẫu")
+        import random
+
+        hook = random.choice([h for h in (f"BTC {side} hay đứng ngoài hôm nay?", f"Vùng {video.vn_num(p['entry_from'])} đang chờ giá",
+                                          "3 điều cần biết trước khi vào lệnh", f"Xu hướng {b['trend_4h']}: kèo nào an toàn?")
+                              if h not in state.get("hooks", [])] or [f"Kèo BTC {dt.date.today():%d/%m}"])
+        j = {"hook": hook, "hook_sub": "Bản tin sáng", "hook_say": hook + ". Xem hết để không bỏ lỡ.",
+             "price_say": f"Bitcoin đang ở {video.vn_num(btc['price'])} đô, {btc['change_24h']:+.1f} phần trăm trong 24 giờ.",
+             "news": news[:3] or ["Thị trường chờ tin vĩ mô"], "news_say": "Đây là những tin anh em cần nắm sáng nay.",
+             "plan_sub": f"Xu hướng 4H đang {b['trend_4h']}",
+             "plan_say": f"Kèo hôm nay {side}. Entry {video.vn_num(p['entry_from'])}, stop loss {video.vn_num(p['stop_loss'])}, chốt lời {video.vn_num(p['tp2'])}.",
+             "tip": ["Mỗi lệnh 1-2% tài khoản", "Luôn đặt stop loss", "Chờ giá về vùng entry"], "tip_say": "Nhớ quản lý vốn, luôn đặt stop loss.",
+             "cta": "Tối nay 21h chấm kèo", "cta_say": "Tối nay 21 giờ mình chấm kèo, follow Page để xem kết quả nhé."}
+    col = "g" if btc["change_24h"] >= 0 else "r"
+    scenes = [
+        {"type": "hook", "text": j["hook"], "sub": j.get("hook_sub", ""), "say": j["hook_say"]},
+        {"type": "number", "title": "Bitcoin sáng nay", "value": f"${btc['price']:,.0f}", "sub": f"{btc['change_24h']:+.2f}% 24 giờ · xu hướng 4H {b['trend_4h']}",
+         "color": col, "say": j["price_say"]},
+        {"type": "bullets", "title": "Tin cần biết", "items": [[x, "a"] for x in j["news"][:3]], "say": j["news_say"]},
+        {"type": "chart", "title": "Chart BTC 4H", "image": str(day / "chart.png"), "sub": f"RSI {b['rsi_4h']} · vùng thanh lý đã vẽ sẵn", "say": ""},
+        {"type": "plan", "side": p["side"], "entry": p["entry_from"], "sl": p["stop_loss"], "tp1": p["tp1"], "tp2": p["tp2"],
+         "sub": j.get("plan_sub", ""), "say": j["plan_say"]},
+    ]
     if macro:
-        slides.append(slide("LỊCH VĨ MÔ MỸ", [(f"{e['time_vn']}  {e['name']}", "r" if e["impact"] == "HIGH" else "o") for e in macro], "Giờ Việt Nam"))
-    slides.append(slide("QUẢN LÝ VỐN", [("Mỗi lệnh 1-2% tài khoản", "w"), ("Luôn đặt stop loss", "o"), ("Tối nay 21h chấm kèo", "g")],
-                        "Góc nhìn cá nhân, không phải lời khuyên đầu tư"))
-
-    script = bot.gemini(cfg, "Viết lời đọc tiếng Việt cho video Reels 40-50 giây (khoảng 110-130 từ), giọng bản tin crypto gần gũi, gọi 'anh em'. "
-                        "Câu đầu phải gây chú ý ngay (3 giây đầu). Đọc giá BTC, xu hướng, 1 kèo duy nhất theo xu hướng (LONG hoặc SHORT, entry, stop loss, TP2; không nói kèo ngược chiều), lịch vĩ mô quan trọng nếu có, "
-                        "nhắc quản lý vốn, cuối cùng nói 'tối nay 21 giờ mình chấm kèo, follow Page để xem'. Số đọc tự nhiên (61 nghìn 6 trăm 62). "
-                        "Không emoji, không markdown, chỉ trả lời đọc. Dữ liệu: " + json.dumps({"btc": btc, "trend_4h": b["trend_4h"], "rsi_4h": b["rsi_4h"], "plan": p, "macro": macro}, ensure_ascii=False),
-                        temperature=0.7)
-    if not script:
-        script = (f"Chào anh em, bản tin crypto ngày {dt.date.today():%d/%m}. Bitcoin đang ở {btc['price']:,.0f} đô. "
-                  f"Xu hướng {b['trend_4h']}, kèo hôm nay {side_vi(p['side'])} ở {p['entry_from']:,}, stop loss {p['stop_loss']:,}, chốt lời {p['tp2']:,}. "
-                  f"Nhớ quản lý vốn. Tối nay 21 giờ mình chấm kèo, follow Page để xem nhé.")
-    audio = tts(cfg, script)
-    total = audio_seconds(audio) + 0.8 if audio else 36.0
-    total = min(max(total, 15.0), 88.0)
-    per = total / len(slides)
-    lst = Path(tempfile.mkstemp(suffix=".txt")[1])
-    lst.write_text("".join(f"file '{s}'\nduration {per:.3f}\n" for s in slides) + f"file '{slides[-1]}'\n")
-    out = day / "reel.mp4"
-    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(lst)]
-    if audio:
-        cmd += ["-i", str(audio)]
-    else:
-        cmd += ["-f", "lavfi", "-t", f"{total:.2f}", "-i", "anullsrc=r=44100:cl=stereo"]
-    cmd += ["-vf", f"scale={W}:{H},format=yuv420p,fps=30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-            "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-t", f"{total:.2f}", "-movflags", "+faststart", str(out)]
-    subprocess.run(cmd, check=True)
-    for f in slides + [lst] + ([audio] if audio else []):
-        f.unlink(missing_ok=True)
-    caption = (f"⚡ Kèo BTC {dt.date.today():%d/%m}: {side_vi(p['side'])} {p['entry_from']:,} | SL {p['stop_loss']:,} | TP {p['tp2']:,}\n"
-               f"🌙 21h tối nay chấm kèo, follow Page để xem kết quả!\n\n{DISCLAIMER}\n#Bitcoin #BTC #Crypto #NhatKyTrade #Reels")
-    return out, caption
-
-
-def publish_reel(cfg: dict, video: Path, caption: str) -> str:
-    page, token = cfg["FB_PAGE_ID"], cfg["FB_PAGE_TOKEN"]
-    start = requests.post(f"{bot.GRAPH}/{page}/video_reels", data={"upload_phase": "start", "access_token": token}, timeout=60).json()
-    if "video_id" not in start:
-        raise RuntimeError(f"Reels start lỗi: {start}")
-    vid = start["video_id"]
-    data = video.read_bytes()
-    up = requests.post(start.get("upload_url") or f"https://rupload.facebook.com/video-upload/v21.0/{vid}",
-                       headers={"Authorization": f"OAuth {token}", "offset": "0", "file_size": str(len(data))}, data=data, timeout=300).json()
-    if not up.get("success"):
-        raise RuntimeError(f"Reels upload lỗi: {up}")
-    fin = requests.post(f"{bot.GRAPH}/{page}/video_reels", data={"upload_phase": "finish", "video_id": vid, "video_state": "PUBLISHED",
-                                                                  "description": caption, "access_token": token}, timeout=60).json()
-    if not fin.get("success"):
-        raise RuntimeError(f"Reels finish lỗi: {fin}")
-    bot.log_post(vid, "reel")
-    log.info("Đã đăng Reels: video %s", vid)
-    return vid
+        scenes.append({"type": "bullets", "title": "Lịch vĩ mô (giờ VN)", "items": [[f"{e['time_vn']} {e['name']}", "r" if e["impact"] == "HIGH" else "h"] for e in macro],
+                       "say": "Lịch tin vĩ mô cần canh: " + ", ".join(f"{e['name']} lúc {e['time_vn'].split()[-1]}" for e in macro) + "."})
+    scenes += [{"type": "bullets", "title": "Lời khuyên hôm nay", "items": [[x, "g"] for x in j["tip"][:3]], "say": j["tip_say"]},
+               {"type": "cta", "text": j["cta"], "say": j["cta_say"]}]
+    # cảnh chart không có lời: ghép lời giá vào để cảnh vẫn có thời lượng
+    scenes[3]["say"] = "Nhìn chart khung 4 giờ, xu hướng đang " + b["trend_4h"] + "."
+    return {"hook": j["hook"], "scenes": scenes, "side": side, "plan": p}
 
 
 def run_reel(cfg: dict, dry: bool) -> None:
+    import time
+
+    import video
+
     day = bot.today_dir()
     if bot.has_posted("reel"):
         log.info("Hôm nay đã đăng Reels")
         return
-    import time
     for _ in range(30):  # đợi bài 7:00 đăng xong để Reels dùng đúng kèo đó (tối đa 15 phút)
-        if bot.has_posted("daily"):
+        if bot.has_posted("daily") or dry:
             break
         time.sleep(30)
     if not (day / "data.json").exists():
         bot.generate(cfg)
-    video, caption = build_reel(cfg, day)
-    log.info("Đã tạo Reels %s (%.0fs)", video, audio_seconds(video))
-    if not dry:
-        publish_reel(cfg, video, caption)
+    st = load_state()
+    story = morning_story(cfg, day, st)
+    look = video.pick_look(st)
+    out = day / "reel.mp4"
+    secs = video.make_video(cfg, story, look, out)
+    log.info("Đã tạo Reels %s (%.0fs, kiểu %s/%s)", out, secs, look["style"], look["layout"])
+    p = story["plan"]
+    caption = (f"{story['hook']}\n\n⚡ Kèo BTC {dt.date.today():%d/%m}: {story['side']} {p['entry_from']:,} | SL {p['stop_loss']:,} | TP {p['tp2']:,}\n"
+               f"🌙 21h tối nay chấm kèo, follow Page để xem kết quả!\n\n{DISCLAIMER}\n#Bitcoin #BTC #Crypto #NhatKyTrade #Reels")
+    if dry:
+        print(caption)
+        return
+    video.publish_reel(cfg, out, caption)
+    st = load_state()
+    video.remember_look(st, look, story["hook"])
+    save_state(st)
 
 
 # ======================= 3. BÀI KIẾN THỨC =======================
