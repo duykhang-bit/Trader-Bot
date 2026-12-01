@@ -338,10 +338,16 @@ def publish_reel(cfg: dict, video: Path, caption: str, kind: str = "reel") -> st
 def vn_num(x: float) -> str:
     """61690 -> '61 nghìn 690' để giọng đọc tự nhiên."""
     x = int(round(x))
-    if x >= 1000:
-        k, r = divmod(x, 1000)
-        return f"{k} nghìn {r}" if r else f"{k} nghìn"
-    return str(x)
+    if x < 1000:
+        return str(x)
+    k, r = divmod(x, 1000)
+    if r == 0:
+        return f"{k} nghìn"
+    if r < 10:
+        return f"{k} nghìn không trăm lẻ {r}"
+    if r < 100:
+        return f"{k} nghìn không trăm {r}"
+    return f"{k} nghìn {r}"
 
 
 def story_json_ok(story: dict | None, n_min: int = 4) -> bool:

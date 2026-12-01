@@ -74,6 +74,7 @@ a{{color:#4599ff}} small{{color:#b0b3b8}}
 <button class="post" onclick="return confirm('Đăng bài tự viết lên Page?')">📤 Đăng bài tự viết</button>
 </form>
 <div class="card"><b>Đã đăng hôm nay</b><br>{posted}</div>
+<div class="card"><b>🎬 Video hôm nay</b><br>{videos}</div>
 <div class="card"><b>🖼️ Ảnh cho Page</b><br>
 <a href="/branding/avatar.png">⬇️ Tải ảnh đại diện</a> · <a href="/branding/cover.png">⬇️ Tải ảnh bìa</a></div>
 </body></html>"""
@@ -94,7 +95,9 @@ def home():
     ) or "Chưa đăng bài nào"
     msg = f'<div class="msg {"ok" if state["ok"] else "err"}">{state["msg"]}</div>' if state["msg"] else ""
     state["msg"] = ""
-    return PAGE.format(day=day.name, msg=msg, text=esc(text), img=img, posted=posted)
+    vids = sorted(day.glob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True)
+    videos = "".join(f'<div style="margin:8px 0"><small>{v.name}</small><br><video src="/video/{v.name}" controls playsinline style="width:260px;border-radius:8px"></video></div>' for v in vids) or "Chưa có video"
+    return PAGE.format(day=day.name, msg=msg, text=esc(text), img=img, posted=posted, videos=videos)
 
 
 @app.get("/chart")
@@ -132,6 +135,14 @@ def publish():
     finally:
         lock.release()
     return redirect(url_for("home"))
+
+
+@app.get("/video/<name>")
+def video_file(name):
+    f = bot.today_dir() / name
+    if not name.endswith(".mp4") or "/" in name or not f.exists():
+        return "Không có", 404
+    return send_file(f, mimetype="video/mp4", max_age=0)
 
 
 @app.get("/branding/<name>")
