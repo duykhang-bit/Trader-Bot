@@ -48,7 +48,7 @@ STYLES = {
 }
 LAYOUTS = ["center", "left", "card"]
 TRANSITIONS = ["fade", "slideleft", "slideup", "circleopen", "wipeleft", "smoothleft", "smoothup", "radial", "dissolve", "zoomin", "hblur", "diagtl"]
-SUB_POS = [("bottom", 2, 230), ("lower", 2, 420), ("top", 8, 250)]
+SUB_POS = [("b1", 2, 175), ("b2", 2, 225), ("b3", 2, 270)]  # phụ đề luôn ở vùng dưới, nội dung vẽ phía trên H*0.36
 GREEN, RED = "#22c55e", "#ef4444"
 
 
@@ -90,7 +90,7 @@ def _bg(ax, st: dict, seed: int, scene_i: int) -> None:
             ax.plot([k, k + H], [0, H], color=acc, alpha=0.05, lw=2, zorder=1)
     else:  # sóng giá
         x = np.linspace(0, W, 200)
-        y = H * 0.18 + np.cumsum(rng.normal(0, 6, 200))
+        y = H * 0.08 + np.cumsum(rng.normal(0, 6, 200))
         ax.plot(x, y, color=acc, alpha=0.25, lw=3, zorder=1)
         ax.fill_between(x, 0, y, color=acc, alpha=0.06, zorder=1)
 
@@ -127,11 +127,11 @@ def render_scene(scene: dict, look: dict, i: int, size: tuple[int, int] = (W, H)
         ax.add_patch(plt.Rectangle((30, 260), W - 60, H - 470, fc="#000000", alpha=0.35, ec=st["accent"], lw=2, zorder=2))
     t = scene["type"]
     if t == "hook":
-        ax.add_patch(plt.Rectangle((0, H * 0.36), W, 12, fc=st["accent"], zorder=3))
-        ax.text(x0, H * 0.58, _wrap(scene["text"].upper(), 15 if not left else 14), ha=ha, va="center", color=st["text"],
+        ax.add_patch(plt.Rectangle((0, H * 0.45), W, 10, fc=st["accent"], zorder=3))
+        ax.text(x0, H * 0.62, _wrap(scene["text"].upper(), 13), ha=ha, va="center", color=st["text"],
                 fontsize=46, fontweight="bold", linespacing=1.15, zorder=4)
         if scene.get("sub"):
-            ax.text(x0, H * 0.31, _wrap(scene["sub"], 30), ha=ha, va="top", color=st["hi"], fontsize=24, fontweight="bold", zorder=4)
+            ax.text(x0, H * 0.43, _wrap(scene["sub"], 30), ha=ha, va="top", color=st["hi"], fontsize=24, fontweight="bold", zorder=4)
     elif t == "bullets":
         ax.text(x0, H - 220, _wrap(scene["title"].upper(), 20), ha=ha, va="top", color=st["accent"], fontsize=34, fontweight="bold", zorder=4)
         y = H - 430
@@ -141,21 +141,23 @@ def render_scene(scene: dict, look: dict, i: int, size: tuple[int, int] = (W, H)
             bx = 50 if left or lay == "card" else 60
             ax.add_patch(plt.Circle((bx + 12, y - 4), 12, color=_color(st, c), zorder=4))
             ax.text(bx + 40, y, wrapped, ha="left", va="top" if n > 1 else "center", color=st["text"], fontsize=27, linespacing=1.2, zorder=4)
-            y -= 70 + 44 * n
+            y -= 60 + 42 * n
+            if y < H * 0.38:
+                break
     elif t == "number":
         ax.text(x0, H - 260, _wrap(scene["title"].upper(), 20), ha=ha, va="top", color=st["accent"], fontsize=34, fontweight="bold", zorder=4)
-        ax.text(x0, H * 0.52, scene["value"], ha=ha, va="center", color=_color(st, scene.get("color", "w")), fontsize=76, fontweight="bold", zorder=4)
+        ax.text(x0, H * 0.58, scene["value"], ha=ha, va="center", color=_color(st, scene.get("color", "w")), fontsize=76, fontweight="bold", zorder=4)
         if scene.get("sub"):
-            ax.text(x0, H * 0.42, _wrap(scene["sub"], 28), ha=ha, va="top", color=st["text"], fontsize=28, zorder=4)
+            ax.text(x0, H * 0.50, _wrap(scene["sub"], 28), ha=ha, va="top", color=st["text"], fontsize=28, zorder=4)
     elif t == "chart":
         ax.text(W / 2, H - 230, scene["title"].upper(), ha="center", va="top", color=st["accent"], fontsize=34, fontweight="bold", zorder=4)
         img = plt.imread(scene["image"])
         ih, iw = img.shape[:2]
         dw = W - 40
         dh = dw * ih / iw
-        ax.imshow(img, extent=[20, 20 + dw, H * 0.5 - dh / 2, H * 0.5 + dh / 2], zorder=4)
+        ax.imshow(img, extent=[20, 20 + dw, H * 0.6 - dh / 2, H * 0.6 + dh / 2], zorder=4)
         if scene.get("sub"):
-            ax.text(W / 2, H * 0.5 - dh / 2 - 40, _wrap(scene["sub"], 30), ha="center", va="top", color=st["hi"], fontsize=25, fontweight="bold", zorder=4)
+            ax.text(W / 2, H * 0.6 - dh / 2 - 30, _wrap(scene["sub"], 30), ha="center", va="top", color=st["hi"], fontsize=25, fontweight="bold", zorder=4)
     elif t == "plan":
         long = scene["side"] == "long"
         col = GREEN if long else RED
@@ -163,17 +165,17 @@ def render_scene(scene: dict, look: dict, i: int, size: tuple[int, int] = (W, H)
         if scene.get("sub"):
             ax.text(x0, H - 330, _wrap(scene["sub"], 28), ha=ha, va="top", color=st["text"], fontsize=23, zorder=4)
         rows = [("ENTRY", scene["entry"], st["hi"]), ("STOP LOSS", scene["sl"], RED), ("TP1", scene["tp1"], st["text"]), ("TP2", scene["tp2"], GREEN)]
-        y = H - 500
+        y = H - 450
         for name, val, c in rows:
             ax.add_patch(plt.Rectangle((50, y - 55), W - 100, 105, fc="#000000", alpha=0.4, ec=c, lw=2.5, zorder=3))
             ax.text(80, y, name, ha="left", va="center", color="#cbd5e1", fontsize=26, fontweight="bold", zorder=4)
             ax.text(W - 80, y, f"{val:,}", ha="right", va="center", color=c, fontsize=40, fontweight="bold", zorder=4)
-            y -= 140
+            y -= 125
     elif t == "cta":
-        ax.text(W / 2, H * 0.6, _wrap(scene["text"].upper(), 16), ha="center", va="center", color=st["text"], fontsize=44, fontweight="bold", zorder=4)
-        ax.text(W / 2, H * 0.42, PAGE_NAME, ha="center", va="center", color=st["bg"], fontsize=30, fontweight="bold",
+        ax.text(W / 2, H * 0.68, _wrap(scene["text"].upper(), 13), ha="center", va="center", color=st["text"], fontsize=42, fontweight="bold", zorder=4)
+        ax.text(W / 2, H * 0.52, PAGE_NAME, ha="center", va="center", color=st["bg"], fontsize=30, fontweight="bold",
                 bbox={"boxstyle": "round,pad=0.6", "fc": st["accent"], "ec": "none"}, zorder=4)
-        ax.text(W / 2, H * 0.30, "Góc nhìn cá nhân, không phải lời khuyên đầu tư", ha="center", color="#9ca3af", fontsize=17, zorder=4)
+        ax.text(W / 2, H * 0.44, "Góc nhìn cá nhân, không phải lời khuyên đầu tư", ha="center", color="#9ca3af", fontsize=17, zorder=4)
     _label(ax, st, lay)
     f = Path(tempfile.mkstemp(suffix=".png")[1])
     fig.savefig(f, dpi=100)
