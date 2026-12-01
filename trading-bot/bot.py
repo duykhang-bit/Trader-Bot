@@ -7746,9 +7746,10 @@ if __name__ == "__main__":
         tp = float(signal["target"])
         margin = float(signal["margin_usdt"])
         requested_lev = int(signal["leverage"])
-        # User chose the leverage on the web (1–20x, validated by the service).
+        # The user may choose 1–20x; only $10 margin × 5x has historical
+        # validation, so the dashboard labels every other setting unverified.
         if not (1 <= requested_lev <= 20):
-            return {"ok": False, "error": "Leverage REAL phải trong 1–20x"}
+            return {"ok": False, "error": "Intraday REAL chỉ cho phép 1–20x"}
         available = float(exchange.get_account_balance() or 0)
         if available <= 0 or margin > available * 0.90:
             return {"ok": False, "error": f"Không đủ tiền: margin ${margin:.2f} > 90% khả dụng ${available:.2f}"}
@@ -7781,8 +7782,15 @@ if __name__ == "__main__":
             return {"ok": False, "error": "Không xác nhận được leverage"}
         from qty_utils import calc_qty_precise
         qty, _ = calc_qty_precise(exchange, symbol, margin, effective_lev, current)
-        if qty <= 0 or qty * current < 5:
+        requested_notional = margin * effective_lev
+        actual_notional = qty * current
+        if qty <= 0 or actual_notional < 5:
             return {"ok": False, "error": "Notional dưới minimum Binance"}
+        if actual_notional > requested_notional * 1.05:
+            return {"ok": False, "error": (
+                f"Minimum quantity cần ${actual_notional:.2f}, vượt ngân sách "
+                f"${requested_notional:.2f}"
+            )}
         order_side = "BUY" if side == "LONG" else "SELL"
         close_side = "SELL" if side == "LONG" else "BUY"
         client_id = f"intr_{int(time.time()*1000):x}"[:36]
@@ -7831,7 +7839,7 @@ if __name__ == "__main__":
                 "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "symbol": symbol, "side": side, "entry": current,
                 "sl": sl, "tp": tp, "qty": qty, "status": "OPEN",
-                "note": "intraday_real_us_session",
+                "note": "intraday_real_opening_range_retest",
             })
         notifier.telegram.send(
             f"⚡ <b>INTRADAY REAL</b> {symbol} {side}\n"

@@ -81,11 +81,12 @@ MAX_LOSS_PER_POSITION = 7.0
 INTRADAY_PAPER_ENABLED = False
 INTRADAY_REAL_ENABLED = False  # REAL chỉ bật/tắt bằng nút riêng trên web
 INTRADAY_PAPER_SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "LINKUSDT", "AVAXUSDT"]
-INTRADAY_PAPER_MARGIN_USDT = 15.0
-INTRADAY_PAPER_LEVERAGE = 1  # Paper: nên 1–2x, tối đa 3x; leverage không tăng win rate
-# Fixed after 1-year M5 validation: US-session opening-range breakout,
-# closed 4h EMA20/50 direction, opposite-range SL, 2R TP, max hold 2 hours.
-# Backtest after fees: +8.73% at 1x; win 43.7%; PF 1.115; DD 10.45%.
+INTRADAY_PAPER_MARGIN_USDT = 10.0
+INTRADAY_PAPER_LEVERAGE = 5  # Variant B validated at $10 margin × 5x
+# Fixed after chronological train/OOS validation: US opening-range breakout,
+# wait for a later boundary retest, closed 4h EMA20/50 direction, opposite-range
+# SL, 2R TP, max hold 2 hours. Validated setting: $10 margin × 5x.
+# Train +9.33%, PF 1.152, DD 8.78%; OOS +4.36%, PF 1.170, DD 4.32%.
 # Past performance is not a guarantee. Enable/disable it on the dashboard.
 TRAILING_STOP      = True
 TRAILING_STOP_PCT  = 0.015

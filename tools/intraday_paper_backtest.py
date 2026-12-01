@@ -5,7 +5,7 @@ No parameter search occurs here. It downloads the fixed UTC interval used for
 validation, applies the production paper rules, and prints portfolio/per-symbol
 results after modeled VIP0 futures fees and slippage.
 
-Validated interval: 2025-11-26 16:08 UTC through 2026-11-26 16:06 UTC.
+Validated interval: 2025-12-01 00:00 UTC through 2026-12-01 00:00 UTC.
 Run: python3 tools/intraday_paper_backtest.py [--cache path.json]
 """
 from __future__ import annotations
@@ -15,9 +15,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 import numpy as np
 
-SYMBOLS=("BTCUSDT","ETHUSDT","SOLUSDT")
-START=int(datetime(2025,11,26,16,8,tzinfo=timezone.utc).timestamp()*1000)
-END=int(datetime(2026,11,26,16,7,tzinfo=timezone.utc).timestamp()*1000)
+SYMBOLS=("BTCUSDT","ETHUSDT","SOLUSDT","LINKUSDT","AVAXUSDT")
+START=int(datetime(2025,12,1,tzinfo=timezone.utc).timestamp()*1000)
+END=int(datetime(2026,12,1,tzinfo=timezone.utc).timestamp()*1000)
 ENTRY_COST=STOP_COST=TIME_COST=.0006; TP_COST=.0002
 
 def fetch():
@@ -55,12 +55,16 @@ def run(b):
  for day in range(first,last+1):
   st=day*day_ms+13*3_600_000;i0=int(np.searchsorted(t,st));i1=i0+12
   if i0<250 or i1+2>=len(b):continue
-  rh=h[i0:i1].max();rl=l[i0:i1].min();d=0;si=None
-  # 14:00-17:00 UTC, closed-bar breakout in closed 4h trend.
+  rh=h[i0:i1].max();rl=l[i0:i1].min();d=0;si=None;breakout=0
+  # 14:00-17:00 UTC: breakout first, then enter only a later boundary retest.
   for i in range(i1,min(len(b)-1,i1+36)):
    buffer=.1*a[i]
-   if c[i]>rh+buffer and tr[i]>0:d=1;si=i;break
-   if c[i]<rl-buffer and tr[i]<0:d=-1;si=i;break
+   if not breakout:
+    if c[i]>rh+buffer and tr[i]>0:breakout=1
+    elif c[i]<rl-buffer and tr[i]<0:breakout=-1
+    continue
+   retest=(l[i]<=rh and c[i]>rh) if breakout>0 else (h[i]>=rl and c[i]<rl)
+   if retest:d=breakout;si=i;break
   if not d:continue
   entry=o[si+1];stop=rl if d>0 else rh;risk=d*(entry-stop)
   if risk<=0 or risk/entry>.03:continue
@@ -86,5 +90,5 @@ def main():
  for sym in SYMBOLS:
   rows=run(np.array(data[sym],float));all_rows+=rows;s=stats(rows);print(sym,s)
  print("PORTFOLIO equal-weight",stats(sorted(all_rows),len(SYMBOLS)))
- print("Expected reference: BTC -3.03%, ETH +9.62%, SOL +19.31%, equal-weight portfolio +8.63% (small boundary differences possible)")
+ print("Production reference uses $100 equity, $10 margin x5, max 2 concurrent: train +9.33%, OOS +4.36%; see dashboard metadata.")
 if __name__=="__main__":main()

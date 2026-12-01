@@ -1,12 +1,12 @@
-"""Paper-only intraday futures breakout monitor.
+"""Paper/REAL intraday futures opening-range retest monitor.
 
-The strategy is deliberately isolated from real order placement. It observes
-BTC/ETH/SOL, records simulated fills with Binance VIP0 fees and exposes a
-JSON-safe snapshot for the dashboard.
-
-Rules (fixed after walk-forward testing; not optimized at runtime):
-- 13:00-14:00 UTC opening range on closed 5m candles.
-- Trade a close beyond the range + 0.1 ATR only in the closed 4h EMA20/50 trend.
+Rules (fixed after chronological train/held-out testing):
+- Build the 13:00-14:00 UTC range from closed 5m candles.
+- Follow the closed 4h EMA20/50 trend.
+- Never enter the breakout candle. Wait for a later 5m candle to retest the
+  broken boundary and close back on the trend side.
+- Enter only when that retest is the latest closed candle; stale setups are
+  rejected after restarts or delayed API responses.
 - Stop at the opposite range edge, target 2R, maximum hold 2 hours.
 - At most one trade per symbol per UTC session day.
 """
@@ -32,7 +32,7 @@ PERSISTENCE_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "logs", "intraday_paper.json"
 )
 DEFAULT_SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "LINKUSDT", "AVAXUSDT")
-VERIFIED_REAL_SYMBOLS = ("LINKUSDT", "AVAXUSDT")
+VERIFIED_REAL_SYMBOLS = ("ETHUSDT", "LINKUSDT")
 SYMBOL_RE = re.compile(r"^[A-Z0-9]{2,20}USDT$")
 ENTRY_COST_RATE = 0.0006  # 0.05% taker + 0.01% slippage
 STOP_COST_RATE = 0.0006
@@ -74,6 +74,30 @@ def _atr(rows: list[list], period=14) -> float:
     return value
 
 
+def _find_retest_signal(signal_rows, trend, range_high, range_low,
+                        buffer_price):
+    """Return a side only when the latest closed bar is the first retest."""
+    boundary = range_high if trend == "LONG" else range_low
+    breakout_index = None
+    for index, row in enumerate(signal_rows):
+        high, low, close = _f(row[2]), _f(row[3]), _f(row[4])
+        if breakout_index is None:
+            broke = (close > range_high + buffer_price if trend == "LONG"
+                     else close < range_low - buffer_price)
+            if broke:
+                breakout_index = index
+            continue
+        if trend == "LONG":
+            retested = low <= boundary and close > boundary
+        else:
+            retested = high >= boundary and close < boundary
+        if retested:
+            if index == len(signal_rows) - 1:
+                return trend, "RETEST_CONFIRMED"
+            return None, "STALE_RETEST"
+    return (None, "WAIT_BREAKOUT" if breakout_index is None else "WAIT_RETEST")
+
+
 class IntradayPaperService:
     def __init__(self, config, exchange, *, real_entry_callback=None,
                  now_fn=time.time):
@@ -92,11 +116,11 @@ class IntradayPaperService:
             "symbols": list(getattr(config, "INTRADAY_PAPER_SYMBOLS", DEFAULT_SYMBOLS)),
             "real_symbols": list(VERIFIED_REAL_SYMBOLS),
             "candidates": {
-                "LINKUSDT": {"eligible": True, "source": "verified_1y", "return_pct": 17.51, "segments": [11.57, 1.82, 4.12]},
-                "AVAXUSDT": {"eligible": True, "source": "verified_1y", "return_pct": 17.35, "segments": [6.17, 8.19, 2.99]},
+                "ETHUSDT": {"eligible": True, "source": "verified_1y_retest", "train_pnl": 5.90, "oos_pnl": 1.44},
+                "LINKUSDT": {"eligible": True, "source": "verified_1y_retest", "train_pnl": 1.01, "oos_pnl": 2.83},
             },
             "selector": {"running": False, "last_scan": 0.0, "progress": "", "error": ""},
-            "margin_usdt": float(getattr(config, "INTRADAY_PAPER_MARGIN_USDT", 15.0)),
+            "margin_usdt": float(getattr(config, "INTRADAY_PAPER_MARGIN_USDT", 10.0)),
             "leverage": int(getattr(config, "INTRADAY_PAPER_LEVERAGE", 1)),
             "open": {},
             "closed": [],
@@ -113,12 +137,21 @@ class IntradayPaperService:
             self._data.setdefault("candidates", {})
             self._data.setdefault("selector", {"running": False, "last_scan": 0.0, "progress": "", "error": ""})
             self._data["selector"]["running"] = False
+            # Variant B was validated at 5x. Old journals may contain the
+            # previous 10x/20x setting; never carry that risk into REAL.
+            self._data["margin_usdt"] = max(1.0, min(500.0, float(self._data.get("margin_usdt", 10.0))))
+            self._data["leverage"] = max(1, min(20, int(self._data.get("leverage", 5))))
+            # REAL eligibility is strategy-specific. Remove symbols verified for
+            # the old breakout entry; they remain available for paper scanning.
+            self._data["real_symbols"] = list(VERIFIED_REAL_SYMBOLS)
+            verified = {
+                "ETHUSDT": {"eligible": True, "source": "verified_1y_retest", "train_pnl": 5.90, "oos_pnl": 1.44},
+                "LINKUSDT": {"eligible": True, "source": "verified_1y_retest", "train_pnl": 1.01, "oos_pnl": 2.83},
+            }
             for symbol in VERIFIED_REAL_SYMBOLS:
                 if symbol not in self._data["symbols"]:
                     self._data["symbols"].append(symbol)
-                self._data["candidates"].setdefault(
-                    symbol, {"eligible": True, "source": "verified_1y"}
-                )
+                self._data["candidates"][symbol] = verified[symbol]
 
     def start(self):
         with self._lock:
@@ -195,8 +228,8 @@ class IntradayPaperService:
         symbol = str(symbol or "").strip().upper()
         with self._lock:
             candidate = self._data.get("candidates", {}).get(symbol, {})
-            if enabled and not candidate.get("eligible"):
-                return {"ok": False, "error": "Coin chưa pass bộ lọc/backtest"}
+            if enabled and candidate.get("source") != "verified_1y_retest":
+                return {"ok": False, "error": "Coin chưa pass train + OOS một năm cho chiến lược retest"}
             real = set(self._data.get("real_symbols", []))
             real.add(symbol) if enabled else real.discard(symbol)
             self._data["real_symbols"] = sorted(real)
@@ -226,7 +259,7 @@ class IntradayPaperService:
         if not 1.0 <= margin <= 500.0:
             return {"ok": False, "error": "Margin phải từ $1 đến $500"}
         if not 1 <= lev <= 20:
-            return {"ok": False, "error": "Paper leverage phải từ 1x đến 20x"}
+            return {"ok": False, "error": "Leverage phải từ 1x đến 20x"}
         with self._lock:
             if self._data["open"]:
                 return {"ok": False, "error": "Chờ lệnh paper đang mở đóng trước khi đổi vốn"}
@@ -251,23 +284,51 @@ class IntradayPaperService:
         closed = data.get("closed", [])
         pnl = sum(_f(row.get("net_pnl")) for row in closed)
         wins = sum(_f(row.get("net_pnl")) > 0 for row in closed)
+        daily = {}
+        monthly = {}
+        for trade in closed:
+            closed_at = _f(trade.get("closed_at"))
+            if closed_at <= 0:
+                continue
+            dt = datetime.fromtimestamp(closed_at, timezone.utc)
+            net = _f(trade.get("net_pnl"))
+            for bucket, key in ((daily, dt.strftime("%Y-%m-%d")),
+                                (monthly, dt.strftime("%Y-%m"))):
+                row = bucket.setdefault(key, {"pnl": 0.0, "trades": 0, "wins": 0})
+                row["pnl"] += net
+                row["trades"] += 1
+                row["wins"] += int(net > 0)
+        for bucket in (daily, monthly):
+            for row in bucket.values():
+                row["pnl"] = round(row["pnl"], 6)
+                row["win_rate"] = row["wins"] / row["trades"] * 100.0
         data.update({
             "mode": "REAL_ENABLED" if data.get("real_enabled") else "PAPER_ONLY",
-            "strategy": "US session M5 breakout + 4h EMA20/50 + range stop + 2R",
-            "notional_per_trade": float(data.get("margin_usdt", 15.0))
+            "strategy": "US opening range breakout-retest + closed 4h EMA20/50 + 2R",
+            "notional_per_trade": float(data.get("margin_usdt", 10.0))
                                   * int(data.get("leverage", 1)),
             "closed_count": len(closed),
             "wins": wins,
             "win_rate": wins / len(closed) * 100.0 if closed else 0.0,
             "net_pnl": pnl,
+            "daily_pnl": daily,
+            "monthly_pnl": monthly,
+            "risk_model": {"account_usdt": 100.0, "margin_per_trade": 10.0,
+                           "leverage": 5, "max_concurrent": 2},
             "backtest": {
-                "period": "1 year BTC/ETH/SOL M5",
-                "net_return_1x_pct": 8.73,
-                "trades": 590,
-                "win_rate": 43.73,
-                "profit_factor": 1.115,
-                "max_drawdown_pct": 10.45,
-                "worst_quarter_pct": -6.49,
+                "period": "2025-12-01 to 2026-11-30; chronological train/OOS",
+                "symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "LINKUSDT", "AVAXUSDT"],
+                "margin_usdt": 10.0,
+                "leverage": 5,
+                "train_return_pct": 9.33,
+                "train_profit_factor": 1.152,
+                "train_max_drawdown_pct": 8.78,
+                "oos_return_pct": 4.36,
+                "oos_trades": 144,
+                "oos_win_rate": 45.83,
+                "oos_profit_factor": 1.170,
+                "oos_max_drawdown_pct": 4.32,
+                "oos_positive_months": "3/4",
             },
         })
         return json.loads(json.dumps(data, ensure_ascii=False))
@@ -325,13 +386,23 @@ class IntradayPaperService:
             if i0 < 250 or i1 + 2 >= len(b):
                 continue
             range_high = float(high[i0:i1].max()); range_low = float(low[i0:i1].min())
-            side = 0; signal_i = None
+            side = 0; signal_i = None; breakout_side = 0
             for i in range(i1, min(len(b) - 1, i1 + 36)):
                 buffer_price = 0.1 * atr[i]
-                if close[i] > range_high + buffer_price and trend[i] > 0:
-                    side, signal_i = 1, i; break
-                if close[i] < range_low - buffer_price and trend[i] < 0:
-                    side, signal_i = -1, i; break
+                if not breakout_side:
+                    if close[i] > range_high + buffer_price and trend[i] > 0:
+                        breakout_side = 1
+                    elif close[i] < range_low - buffer_price and trend[i] < 0:
+                        breakout_side = -1
+                    continue
+                retested = (
+                    low[i] <= range_high and close[i] > range_high
+                    if breakout_side > 0 else
+                    high[i] >= range_low and close[i] < range_low
+                )
+                if retested:
+                    side, signal_i = breakout_side, i
+                    break
             if not side:
                 continue
             entry = b[signal_i + 1, 1]
@@ -374,7 +445,7 @@ class IntradayPaperService:
             and segment["trades"] >= 8 for segment in segments
         ) and drawdown <= 15.0
         return {
-            "eligible": bool(eligible), "source": "auto_90d_fixed",
+            "eligible": bool(eligible), "source": "auto_90d_retest",
             "return_pct": float(all_values.sum() * 100), "trades": len(trades),
             "win_rate": float((all_values > 0).mean() * 100),
             "pf": float(all_values[all_values > 0].sum() / -all_values[all_values < 0].sum())
@@ -425,7 +496,7 @@ class IntradayPaperService:
                 with self._lock:
                     # One-year verified results are stronger than rolling 90d.
                     old = self._data["candidates"].get(symbol, {})
-                    if old.get("source") != "verified_1y":
+                    if old.get("source") != "verified_1y_retest":
                         self._data["candidates"][symbol] = result
                     if result.get("eligible") and symbol not in self._data["symbols"]:
                         self._data["symbols"].append(symbol)  # paper probation only
@@ -522,14 +593,14 @@ class IntradayPaperService:
         last = signal_rows[-1]
         last_close = _f(last[4])
         buffer_price = 0.1 * atr
-        side = None
-        if trend == "LONG" and last_close > range_high + buffer_price:
-            side = "LONG"
-        elif trend == "SHORT" and last_close < range_low - buffer_price:
-            side = "SHORT"
-        self._set_status(symbol, mark=mark, session_day=day, state="WATCHING",
-                         trend=trend, range_high=range_high, range_low=range_low,
-                         atr=atr, last_close=last_close)
+        side, signal_state = _find_retest_signal(
+            signal_rows, trend, range_high, range_low, buffer_price
+        )
+        self._set_status(
+            symbol, mark=mark, session_day=day, state=signal_state,
+            trend=trend, range_high=range_high, range_low=range_low,
+            atr=atr, last_close=last_close,
+        )
         if side is None:
             return
 
@@ -544,7 +615,7 @@ class IntradayPaperService:
             return
         target = entry + 2.0 * risk if side == "LONG" else entry - 2.0 * risk
         with self._lock:
-            margin = float(self._data.get("margin_usdt", 15.0))
+            margin = float(self._data.get("margin_usdt", 10.0))
             leverage = int(self._data.get("leverage", 1))
         notional = margin * leverage
         paper = {
@@ -567,8 +638,16 @@ class IntradayPaperService:
             real_enabled = bool(self._data.get("real_enabled"))
             real_symbol = symbol in set(self._data.get("real_symbols", []))
         if real_enabled and real_symbol and self.real_entry_callback is not None:
+            with self._lock:
+                real_open = sum(
+                    bool((row.get("real") or {}).get("ok"))
+                    for row in self._data.get("open", {}).values()
+                )
             try:
-                real_result = self.real_entry_callback(copy.deepcopy(paper))
+                if real_open >= 2:
+                    real_result = {"ok": False, "error": "Đã đủ 2 vị thế Intraday REAL"}
+                else:
+                    real_result = self.real_entry_callback(copy.deepcopy(paper))
             except Exception as exc:
                 real_result = {"ok": False, "error": str(exc)}
                 logger.exception("[IntradayREAL] entry callback failed for %s", symbol)

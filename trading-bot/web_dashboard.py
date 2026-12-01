@@ -1370,13 +1370,12 @@ function renderIntradayPaper(data, livePositions=[], botRunning=false) {
     if (leverageInput && document.activeElement !== leverageInput) leverageInput.value = leverage;
     if (riskNote) {
         const liqMove = Math.max(0.5, 100/leverage - 2);
-        const projected = 8.63 * leverage, projectedDd = 10.21 * leverage;
-        const col = leverage <= 2 ? '#3fb950' : leverage <= 3 ? '#d29922' : '#f85149';
-        riskNote.innerHTML = `📐 Notional mỗi lệnh ảo: <b>$${notional.toFixed(0)}</b> ($${margin} × ${leverage}x). `
-          + `Win rate backtest vẫn <b>43.6%</b>, leverage không làm tăng win rate. `
-          + `Ước tính tuyến tính: năm ${projected.toFixed(1)}%, DD ${projectedDd.toFixed(1)}%; `
-          + `<span style="color:${col}">giá thanh lý khoảng ${liqMove.toFixed(1)}% ngược hướng</span>. `
-          + `Khuyến nghị paper 1–2x, tối đa 3x; trên 3x có thể bị thanh lý trước SL biên.`;
+        const col = leverage <= 3 ? '#3fb950' : leverage <= 5 ? '#d29922' : '#f85149';
+        riskNote.innerHTML = `📐 Notional mỗi lệnh: <b>$${notional.toFixed(0)}</b> ($${margin} × ${leverage}x). `
+          + `Retest OOS: +4.36%, PF 1.170, DD 4.32%, win 45.83%, 144 lệnh; không bảo đảm tương lai. `
+          + `<span style="color:${col}">giá thanh lý lý thuyết khoảng ${liqMove.toFixed(1)}% ngược hướng</span>. `
+          + `${margin===10 && leverage===5 ? '✅ Đúng cấu hình đã test.' : '⚠ Cấu hình này chưa được backtest.'} `
+          + `Mốc tham chiếu: $10 margin, 5x, tối đa 2 vị thế.`;
     }
     const symbols = Array.isArray(_intradayPaperData.symbols) ? _intradayPaperData.symbols : ['BTCUSDT','ETHUSDT','SOLUSDT'];
     const open = Object.values(_intradayPaperData.open || {});
@@ -1416,10 +1415,15 @@ function renderIntradayPaper(data, livePositions=[], botRunning=false) {
         modeLabel.textContent = realEnabled ? '🔴 REAL FUTURES ĐANG BẬT' : 'PAPER · REAL TẮT';
         modeLabel.style.color = realEnabled ? '#f85149' : '#d29922';
     }
-    if (summary) summary.innerHTML = `${enabled?'🟢 Đang theo dõi':'⚫ Đang tắt'} · `
-        + `Open ảo ${open.length} · Đã đóng ${Number(_intradayPaperData.closed_count||0)} · `
-        + `Win ${Number(_intradayPaperData.win_rate||0).toFixed(1)}% · `
-        + `PnL sau phí <b style="color:${Number(_intradayPaperData.net_pnl||0)>=0?'#3fb950':'#f85149'}">$${Number(_intradayPaperData.net_pnl||0).toFixed(2)}</b>`;
+    if (summary) {
+        const months = _intradayPaperData.monthly_pnl || {};
+        const latestMonth = Object.keys(months).sort().pop();
+        const monthText = latestMonth ? ` · ${latestMonth}: $${Number(months[latestMonth].pnl||0).toFixed(2)}` : '';
+        summary.innerHTML = `${enabled?'🟢 Đang theo dõi':'⚫ Đang tắt'} · `
+          + `Open ảo ${open.length} · Đã đóng ${Number(_intradayPaperData.closed_count||0)} · `
+          + `Win ${Number(_intradayPaperData.win_rate||0).toFixed(1)}% · `
+          + `PnL sau phí <b style="color:${Number(_intradayPaperData.net_pnl||0)>=0?'#3fb950':'#f85149'}">$${Number(_intradayPaperData.net_pnl||0).toFixed(2)}</b>${monthText}`;
+    }
     const candidates = _intradayPaperData.candidates || {};
     const realSymbols = new Set(_intradayPaperData.real_symbols || []);
     const selector = _intradayPaperData.selector || {};
@@ -2753,19 +2757,19 @@ function renderDashboard(d) {
     html += `<div class="section" id="intraday-paper-section">
         <h2>⚡ Futures Intraday <span id="intraday-mode-label" style="font-size:10px;color:#d29922;font-weight:400">PAPER · REAL TẮT</span></h2>
         <div style="font-size:10px;color:#8b949e;margin-bottom:8px">
-          Coin đã chọn · M5 · biên phiên Mỹ 13:00–14:00 UTC · phá biên theo trend 4h · SL mép đối diện · TP 2R · giữ tối đa 2h.<br>
+          Coin đã chọn · M5 · biên 13:00–14:00 UTC · phá biên rồi chờ retest theo trend 4h · SL mép đối diện · TP 2R · giữ tối đa 2h.<br>
           <b>Bật theo dõi</b> = tìm tín hiệu + paper + tự lọc coin, không vào Binance. <b>Bật REAL</b> = tự bật theo dõi và đặt lệnh thật cho coin REAL ON.<br>
-          Backtest cố định 1 năm sau phí (script: tools/intraday_paper_backtest.py): danh mục equal-weight +8.63% ở 1x, 601 lệnh, win 43.6%, PF 1.111, max DD 10.21%.<br>
-          Riêng từng coin nếu cấp đủ 1x cho mỗi coin: BTC −3.03% (không có lợi thế), ETH +9.62%, SOL +19.31%. Vì vậy đây chỉ là paper monitor; không đảm bảo tương lai.
+          Backtest 1 năm sau phí, vốn $100, $10 margin ×5: train +9.33%, PF 1.152, DD 8.78%; OOS +4.36%, 144 lệnh, win 45.83%, PF 1.170, DD 4.32%, 3/4 tháng dương.<br>
+          REAL chỉ cho ETH/LINK đã dương ở cả train và OOS; kết quả lịch sử không đảm bảo tương lai.
         </div>
         <div id="intraday-live-status" style="font-size:12px;font-weight:700;padding:7px 10px;border-radius:6px;margin:6px 0;background:#161b22;color:#d29922">Đang tải trạng thái REAL...</div>
         <div class="control-row">
           <button id="intraday-paper-toggle" class="btn btn-gray btn-sm" onclick="toggleIntradayPaper()">Bật theo dõi giấy</button>
           <button id="intraday-real-toggle" class="btn btn-red btn-sm" onclick="toggleIntradayReal()">Bật REAL</button>
           <label style="font-size:11px;color:#8b949e">Margin $</label>
-          <input id="intraday-paper-margin" type="number" min="1" max="500" step="1" value="15" style="width:62px;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:3px;color:#e6edf3">
+          <input id="intraday-paper-margin" type="number" min="1" max="500" step="1" value="10" style="width:62px;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:3px;color:#e6edf3">
           <label style="font-size:11px;color:#8b949e">Leverage</label>
-          <input id="intraday-paper-leverage" type="number" min="1" max="20" step="1" value="1" style="width:52px;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:3px;color:#e6edf3">
+          <input id="intraday-paper-leverage" type="number" min="1" max="20" step="1" value="5" style="width:52px;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:3px;color:#e6edf3">
           <button class="btn btn-blue btn-sm" onclick="setIntradayPaperSettings()">Set</button>
           <button class="btn btn-gray btn-sm" onclick="resetIntradayPaper()">Xóa lịch sử giấy</button>
           <span id="intraday-paper-summary" style="font-size:11px;color:#8b949e"></span>
