@@ -11,7 +11,26 @@ import bot
 app = Flask(__name__)
 CFG = bot.config()
 PASSWORD = CFG.get("FB_WEB_PASSWORD", "")
-app.secret_key = CFG.get("FB_WEB_SECRET") or secrets.token_hex(32)
+
+
+def _dashboard_secret() -> str | None:
+    """Dùng chung khóa phiên với dashboard 5555: đã đăng nhập 5555 thì vào 5556 không phải nhập lại mật khẩu."""
+    try:
+        import sys
+
+        sys.path.insert(0, str(bot.TRADING_BOT_DIR))
+        import config as tb_config
+
+        return getattr(tb_config, "WEB_SECRET_KEY", None)
+    except Exception:
+        return None
+
+
+app.secret_key = _dashboard_secret() or CFG.get("FB_WEB_SECRET") or secrets.token_hex(32)
+from datetime import timedelta  # noqa: E402
+
+app.permanent_session_lifetime = timedelta(days=365)
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_REFRESH_EACH_REQUEST=True)
 app.config["MAX_CONTENT_LENGTH"] = 60 * 1024 * 1024
 
 LOGIN = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -24,7 +43,7 @@ LOGIN = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="w
 
 @app.before_request
 def require_login():
-    if PASSWORD and not session.get("ok") and request.endpoint not in ("login", "static"):
+    if PASSWORD and not (session.get("ok") or session.get("authenticated")) and request.endpoint not in ("login", "static"):
         return redirect(url_for("login"))
 
 
@@ -34,6 +53,7 @@ def login():
     if request.method == "POST":
         if hmac.compare_digest(request.form.get("password", ""), PASSWORD):
             session["ok"] = True
+            session["authenticated"] = True  # đăng nhập luôn cả dashboard 5555
             session.permanent = True
             return redirect(url_for("home"))
         err = '<p style="color:#ff6b6b">Sai mật khẩu</p>'
