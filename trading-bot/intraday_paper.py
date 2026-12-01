@@ -314,7 +314,8 @@ class IntradayPaperService:
             "daily_pnl": daily,
             "monthly_pnl": monthly,
             "risk_model": {"account_usdt": 100.0, "margin_per_trade": 10.0,
-                           "leverage": 5, "max_concurrent": 2},
+                           "leverage": 5,
+                           "position_limit": "config.MAX_OPEN_POSITIONS"},
             "backtest": {
                 "period": "2025-12-01 to 2026-11-30; chronological train/OOS",
                 "symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "LINKUSDT", "AVAXUSDT"],
@@ -638,16 +639,10 @@ class IntradayPaperService:
             real_enabled = bool(self._data.get("real_enabled"))
             real_symbol = symbol in set(self._data.get("real_symbols", []))
         if real_enabled and real_symbol and self.real_entry_callback is not None:
-            with self._lock:
-                real_open = sum(
-                    bool((row.get("real") or {}).get("ok"))
-                    for row in self._data.get("open", {}).values()
-                )
             try:
-                if real_open >= 2:
-                    real_result = {"ok": False, "error": "Đã đủ 2 vị thế Intraday REAL"}
-                else:
-                    real_result = self.real_entry_callback(copy.deepcopy(paper))
+                # The central EntryGate owns capacity for every strategy and
+                # enforces config.MAX_OPEN_POSITIONS; no local hard-coded cap.
+                real_result = self.real_entry_callback(copy.deepcopy(paper))
             except Exception as exc:
                 real_result = {"ok": False, "error": str(exc)}
                 logger.exception("[IntradayREAL] entry callback failed for %s", symbol)

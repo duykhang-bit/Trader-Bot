@@ -175,6 +175,9 @@ state = {
     # JSON-backed list loaded before startup cleanup, so protected app orders
     # survive process restarts as well as scheduled reviewers.
     "protected_pending_order_coins": _load_protected_pending_symbols(),
+    # Strategies may opt out of Profit Protection while retaining their own
+    # emergency exchange SL and global max-loss monitor.
+    "profit_protection_excluded_symbols": set(),
 }
 lock = threading.RLock()  # RLock: cho phép cùng thread acquire lại (tránh deadlock _append_trade)
 _pump_entry_coordinator = PumpEntryCoordinator(
@@ -248,6 +251,13 @@ def _is_grid_symbol(symbol: str) -> bool:
     symbol = str(symbol or "").strip().upper()
     with lock:
         return symbol in state.get("grid_copy_symbols", set())
+
+
+def _is_profit_protection_excluded(symbol: str) -> bool:
+    """Whether optional MFE/profit trailing must leave this strategy alone."""
+    symbol = str(symbol or "").strip().upper()
+    with lock:
+        return symbol in state.get("profit_protection_excluded_symbols", set())
 
 
 def _is_protected_pending_symbol(symbol: str) -> bool:
@@ -3433,7 +3443,8 @@ def mfe_scan_monitor(exchange, notifier):
                     continue
 
                 # Chỉ áp dụng cho lệnh KHÔNG phải pump
-                if sym in pump_syms or _is_grid_symbol(sym):
+                if (sym in pump_syms or _is_grid_symbol(sym)
+                        or _is_profit_protection_excluded(sym)):
                     continue
 
                 entry = float(pos.get("entryPrice", 0))
@@ -3587,7 +3598,8 @@ def trailing_profit_lock(exchange, notifier):
                 amt = float(pos.get("positionAmt", 0))
                 entry = float(pos.get("entryPrice", 0))
                 mark = float(pos.get("markPrice", 0))
-                if entry <= 0 or mark <= 0 or _is_grid_symbol(sym):
+                if (entry <= 0 or mark <= 0 or _is_grid_symbol(sym)
+                        or _is_profit_protection_excluded(sym)):
                     continue
 
                 is_long = amt > 0
@@ -6507,6 +6519,7 @@ def profit_protection_monitor(exchange, notifier):
                                       or p.get("entry", 0) > 0                 # formatted format
                                   )]
                     pump_syms  = set(state.get("pump_trade_symbols", set()))
+                    pp_excluded = set(state.get("profit_protection_excluded_symbols", set()))
                     prices_now = dict(state.get("prices", {}))
                 
                 if loop_count <= 3:
@@ -6531,7 +6544,7 @@ def profit_protection_monitor(exchange, notifier):
 
             for pos in open_pos:
                 sym    = pos["symbol"]
-                if _is_grid_symbol(sym):
+                if _is_grid_symbol(sym) or sym in pp_excluded:
                     continue
                 # Fix 4: hỗ trợ cả Binance raw (positionAmt/entryPrice) và formatted (entry/side)
                 _pos_amt = pos.get("positionAmt")
@@ -7858,6 +7871,121 @@ if __name__ == "__main__":
     state["_intraday_paper_service"] = intraday_paper
     intraday_paper.start()
     atexit.register(intraday_paper.stop)
+
+    # Cross-sectional momentum is isolated from Intraday. REAL starts OFF and
+    # keeps one position for exactly 8h. Profit Protection is opt-in per module;
+    # a hard exchange SL and global max-loss monitor always remain active.
+    from cross_sectional import CrossSectionalService
+    def _cross_runtime_on():
+        with lock:
+            service = state.get("_cross_sectional_service")
+            runtime_on = bool(state.get("running")) and not bool(state.get("paused"))
+        try:
+            return runtime_on and bool(service and service.snapshot().get("real_enabled"))
+        except Exception:
+            return False
+    def _cross_real_entry(signal):
+        symbol = str(signal["symbol"])
+        side = str(signal["side"])
+        margin = float(signal["margin_usdt"])
+        leverage = int(signal["leverage"])
+        if not (1 <= leverage <= 20):
+            return {"ok": False, "error": "Leverage Cross-sectional phải 1–20x"}
+        if not _cross_runtime_on():
+            return {"ok": False, "error": "Bot Pause hoặc Cross REAL vừa tắt"}
+        available = float(exchange.get_account_balance() or 0)
+        if available <= 0 or margin > available * 0.25:
+            return {"ok": False, "error": "Margin Cross mỗi lệnh phải <=25% available balance"}
+        current = float(exchange.get_ticker_price(symbol) or 0)
+        if current <= 0:
+            return {"ok": False, "error": "Không lấy được giá"}
+        effective = int(exchange.set_leverage(symbol, leverage) or 0)
+        if effective <= 0:
+            return {"ok": False, "error": "Không xác nhận được leverage"}
+        from qty_utils import calc_qty_precise
+        qty, _ = calc_qty_precise(exchange, symbol, margin, effective, current)
+        requested = margin * effective
+        actual = qty * current
+        if qty <= 0 or actual < 5 or actual > requested * 1.05:
+            return {"ok": False, "error": f"Quantity Binance ${actual:.2f} không khớp ngân sách ${requested:.2f}"}
+        order_side = "BUY" if side == "LONG" else "SELL"
+        close_side = "SELL" if side == "LONG" else "BUY"
+        cid = f"cross_{int(time.time()*1000):x}"[:36]
+        placed = _place_entry_order_safely(
+            exchange, symbol, order_side, qty, order_type="MARKET",
+            client_order_id=cid, submit_guard=_cross_runtime_on,
+        )
+        if not placed:
+            return {"ok": False, "error": "EntryGate chặn position/pending/capacity"}
+        _cache_entry(symbol, side, current, qty)
+        protection = bool(signal.get("protection_enabled"))
+        with lock:
+            excluded = state.setdefault("profit_protection_excluded_symbols", set())
+            if protection:
+                excluded.discard(symbol)
+            else:
+                excluded.add(symbol)
+        # Catastrophic stop is independent of optional profit trailing. At 20x
+        # it is 4%; at lower leverage it is capped at 10%.
+        stop_fraction = min(0.10, 0.80 / effective)
+        stop = current * (1 - stop_fraction if side == "LONG" else 1 + stop_fraction)
+        try:
+            exchange.place_stop_loss_order(symbol, close_side, qty, stop)
+        except Exception as exc:
+            with lock:
+                state.get("profit_protection_excluded_symbols", set()).discard(symbol)
+            flattened = _recover_unprotected_position(exchange, notifier, symbol, "CrossSectional")
+            return {"ok": False, "error": f"SL khẩn cấp lỗi; flatten={flattened}: {exc}"}
+        with lock:
+            _append_trade({
+                "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "symbol": symbol, "side": side, "entry": current,
+                "sl": stop, "tp": 0, "qty": qty, "status": "OPEN",
+                "note": "cross_sectional_8h",
+            })
+        try:
+            notifier.telegram.send(
+                f"📊 <b>CROSS REAL</b> {symbol} {side}\n"
+                f"Entry ${current:.8g} · Emergency SL ${stop:.8g}\n"
+                f"Margin ${margin:.2f} · {effective}x · PP {'ON' if protection else 'OFF'}"
+            )
+        except Exception as exc:
+            # Notification failure must never turn a protected live entry into
+            # real.ok=False, otherwise the service would skip its 8h close.
+            logger.warning("[CrossSectional] entry notification failed: %s", exc)
+        return {"ok": True, "entry": current, "qty": qty, "leverage": effective,
+                "order_id": placed.get("orderId") if isinstance(placed, dict) else None,
+                "emergency_sl": stop, "client_order_id": cid}
+    def _cross_real_close(item):
+        symbol = str(item["symbol"])
+        try:
+            position = exchange.get_position(symbol) or {}
+            amount = float(position.get("positionAmt") or 0)
+            if amount:
+                exchange.place_market_order(
+                    symbol, "SELL" if amount > 0 else "BUY", abs(amount), reduce_only=True
+                )
+            _cancel_reduce_only_orders(exchange, symbol, "CrossSectionalClose")
+            _remove_entry_cache(symbol)
+            with lock:
+                state.get("profit_protection_excluded_symbols", set()).discard(symbol)
+            return {"ok": True, "already_flat": not bool(amount)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    cross_sectional = CrossSectionalService(
+        config, exchange, entry_callback=_cross_real_entry,
+        close_callback=_cross_real_close, is_trading_enabled=_cross_runtime_on,
+    )
+    state["_cross_sectional_service"] = cross_sectional
+    _cross_saved = cross_sectional.snapshot().get("current_trade") or {}
+    if (( _cross_saved.get("real") or {}).get("ok")
+            and not _cross_saved.get("protection_enabled")):
+        with lock:
+            state.setdefault("profit_protection_excluded_symbols", set()).add(
+                _cross_saved.get("symbol")
+            )
+    cross_sectional.start()
+    atexit.register(cross_sectional.stop)
 
     # Copy Binance lead traders (public positions). Entries go through the
     # same EntryGate as every other strategy and always get an exchange SL.

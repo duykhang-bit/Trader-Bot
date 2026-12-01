@@ -1375,7 +1375,7 @@ function renderIntradayPaper(data, livePositions=[], botRunning=false) {
           + `Retest OOS: +4.36%, PF 1.170, DD 4.32%, win 45.83%, 144 lệnh; không bảo đảm tương lai. `
           + `<span style="color:${col}">giá thanh lý lý thuyết khoảng ${liqMove.toFixed(1)}% ngược hướng</span>. `
           + `${margin===10 && leverage===5 ? '✅ Đúng cấu hình đã test.' : '⚠ Cấu hình này chưa được backtest.'} `
-          + `Mốc tham chiếu: $10 margin, 5x, tối đa 2 vị thế.`;
+          + `Mốc tham chiếu: $10 margin, 5x; số vị thế theo MAX_OPEN_POSITIONS.`;
     }
     const symbols = Array.isArray(_intradayPaperData.symbols) ? _intradayPaperData.symbols : ['BTCUSDT','ETHUSDT','SOLUSDT'];
     const open = Object.values(_intradayPaperData.open || {});
@@ -1467,6 +1467,73 @@ function renderIntradayPaper(data, livePositions=[], botRunning=false) {
       <td>${_macroEsc(t.reason)}</td><td style="color:${Number(t.net_pnl)>=0?'#3fb950':'#f85149'}">$${Number(t.net_pnl||0).toFixed(2)}</td></tr>`).join('');
     root.innerHTML = `<div class="alq-grid">${cards}</div>`
         + (recent ? `<table style="margin-top:8px"><tr><th>Đóng lúc</th><th>Coin</th><th>Side</th><th>Lý do</th><th>PnL sau phí</th></tr>${recent}</table>` : '');
+}
+
+let _crossSectionalData = {available:false,enabled:false,real_enabled:false,history:[]};
+function _crossSectionalNumber(value, fallback=0) {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : fallback;
+}
+function _crossSectionalTime(value) {
+    const timestamp = _crossSectionalNumber(value);
+    return timestamp > 0 ? new Date(timestamp * 1000).toLocaleString() : '—';
+}
+function renderCrossSectional(data) {
+    _crossSectionalData = data || {available:false,enabled:false,real_enabled:false,history:[]};
+    const root = document.getElementById('cross-sectional-content');
+    if (!root) return;
+    const available = _crossSectionalData.available !== false;
+    const enabled = !!_crossSectionalData.enabled;
+    const realEnabled = !!_crossSectionalData.real_enabled;
+    const toggle = document.getElementById('cross-sectional-toggle');
+    const realToggle = document.getElementById('cross-sectional-real-toggle');
+    const mode = document.getElementById('cross-sectional-mode');
+    const margin = document.getElementById('cross-sectional-margin');
+    const leverage = document.getElementById('cross-sectional-leverage');
+    const protection = document.getElementById('cross-sectional-protection');
+    if (toggle) {
+        toggle.disabled = !available;
+        toggle.className = `btn ${enabled?'btn-red':'btn-green'} btn-sm`;
+        toggle.textContent = enabled ? 'Tắt theo dõi' : 'Bật theo dõi';
+    }
+    if (realToggle) {
+        realToggle.disabled = !available;
+        realToggle.className = `btn ${realEnabled?'btn-red':'btn-gray'} btn-sm`;
+        realToggle.textContent = realEnabled ? '🔴 REAL ĐANG BẬT — TẮT' : 'Bật REAL';
+    }
+    if (mode) {
+        mode.textContent = !available ? 'KHÔNG KHẢ DỤNG' : realEnabled ? '🔴 REAL ĐANG BẬT' : enabled ? 'PAPER / MONITOR · REAL TẮT' : 'TẮT · REAL TẮT';
+        mode.style.color = realEnabled ? '#f85149' : enabled ? '#3fb950' : '#d29922';
+    }
+    if (margin && document.activeElement !== margin) margin.value = _crossSectionalNumber(_crossSectionalData.margin_usdt, 10);
+    if (leverage && document.activeElement !== leverage) leverage.value = _crossSectionalNumber(_crossSectionalData.leverage, 1);
+    if (protection && document.activeElement !== protection) protection.checked = !!_crossSectionalData.protection_enabled;
+
+    if (!available) {
+        root.innerHTML = `<div style="color:#f85149;font-size:11px">${_macroEsc(_crossSectionalData.error || 'Dịch vụ Cross-Sectional chưa khởi động')}</div>`;
+        return;
+    }
+    const trade = _crossSectionalData.current_trade;
+    const history = Array.isArray(_crossSectionalData.history) ? _crossSectionalData.history : [];
+    const pnl = _crossSectionalNumber(_crossSectionalData.net_pnl);
+    const status = `<div style="font-size:11px;color:#8b949e;margin:7px 0">${enabled?'🟢 Đang theo dõi':'⚫ Đang tắt'} · ${realEnabled?'🔴 REAL':'PAPER'} · `
+      + `Đã đóng ${history.length} · Net PnL <b style="color:${pnl>=0?'#3fb950':'#f85149'}">$${pnl.toFixed(2)}</b></div>`;
+    let current = '<div style="font-size:11px;color:#6e7681">Chưa có lệnh hiện tại.</div>';
+    if (trade && typeof trade === 'object') {
+        const side = _macroEsc(trade.side || '');
+        const symbol = _macroEsc(trade.symbol || '');
+        const real = !!(trade.real && trade.real.ok);
+        current = `<div class="alq-card ${side==='LONG'?'pending':'error'}">
+          <div class="alq-head"><span class="alq-title">${symbol}</span><span class="alq-side ${side==='LONG'?'long':'short'}">${real?'🔴 REAL':'PAPER'} ${side}</span></div>
+          <div class="alq-target">Entry <b>${_alqFmtPrice(trade.entry)}</b> · Notional $${_crossSectionalNumber(trade.notional).toFixed(2)} · ${_crossSectionalNumber(trade.leverage,1)}x · đóng dự kiến ${_macroEsc(_crossSectionalTime(trade.expires_at))}</div>
+          <div class="alq-status">Score ${_crossSectionalNumber(trade.score).toFixed(3)} · Dispersion ${_crossSectionalNumber(trade.dispersion).toFixed(3)} · Protection ${trade.protection_enabled?'BẬT':'TẮT'}</div>
+        </div>`;
+    }
+    const rows = history.slice(-8).reverse().map(item => {
+        const itemPnl = _crossSectionalNumber(item.net_pnl);
+        return `<tr><td>${_macroEsc(_crossSectionalTime(item.closed_at))}</td><td>${_macroEsc(item.symbol||'')}</td><td>${_macroEsc(item.side||'')}</td><td>${_macroEsc(item.close_reason||'')}</td><td style="color:${itemPnl>=0?'#3fb950':'#f85149'}">$${itemPnl.toFixed(2)}</td></tr>`;
+    }).join('');
+    root.innerHTML = status + current + (rows ? `<table style="margin-top:8px"><tr><th>Đóng lúc</th><th>Coin</th><th>Side</th><th>Lý do</th><th>Net PnL</th></tr>${rows}</table>` : '');
 }
 let _copyData = {enabled:false};
 let _copyInputsInit = false;
@@ -1879,6 +1946,30 @@ async function resetIntradayPaper() {
     if (!confirm('Xóa toàn bộ lịch sử lệnh giấy?')) return;
     const r = await apiPost('/api/intraday-paper/reset', {});
     if (!r.ok) toast(r.error || 'Không thể xóa', false);
+    await refresh();
+}
+async function toggleCrossSectional() {
+    const enabled = !_crossSectionalData.enabled;
+    const r = await apiPost('/api/cross-sectional/toggle', {enabled});
+    toast(r.ok ? (enabled ? 'Đã bật theo dõi Cross-Sectional' : 'Đã tắt theo dõi Cross-Sectional') : (r.error || 'Không thể đổi trạng thái'), !!r.ok);
+    await refresh();
+}
+async function toggleCrossSectionalReal() {
+    const enabled = !_crossSectionalData.real_enabled;
+    if (enabled && !confirm('Bật REAL Cross-Sectional? Lệnh tiếp theo có thể vào Binance. 20x có rủi ro thanh lý rất cao.')) return;
+    const r = await apiPost('/api/cross-sectional/real-toggle', {enabled});
+    toast(r.ok ? (enabled ? '🔴 Cross-Sectional REAL đã bật' : 'Cross-Sectional REAL đã tắt') : (r.error || 'Không thể đổi REAL mode'), !!r.ok);
+    await refresh();
+}
+async function setCrossSectionalSettings() {
+    const margin_usdt = Number(document.getElementById('cross-sectional-margin')?.value || 0);
+    const leverage = Number(document.getElementById('cross-sectional-leverage')?.value || 0);
+    const protection_enabled = !!document.getElementById('cross-sectional-protection')?.checked;
+    if (!(margin_usdt > 0 && margin_usdt <= 500 && leverage >= 1 && leverage <= 20 && Number.isInteger(leverage))) {
+        toast('Margin > $0 đến $500, leverage nguyên 1–20x', false); return;
+    }
+    const r = await apiPost('/api/cross-sectional/settings', {margin_usdt, leverage, protection_enabled});
+    toast(r.ok ? `Cross-Sectional: $${margin_usdt} × ${leverage}x` : (r.error || 'Không thể cập nhật'), !!r.ok);
     await refresh();
 }
 
@@ -2759,7 +2850,7 @@ function renderDashboard(d) {
         <div style="font-size:10px;color:#8b949e;margin-bottom:8px">
           Coin đã chọn · M5 · biên 13:00–14:00 UTC · phá biên rồi chờ retest theo trend 4h · SL mép đối diện · TP 2R · giữ tối đa 2h.<br>
           <b>Bật theo dõi</b> = tìm tín hiệu + paper + tự lọc coin, không vào Binance. <b>Bật REAL</b> = tự bật theo dõi và đặt lệnh thật cho coin REAL ON.<br>
-          Backtest 1 năm sau phí, vốn $100, $10 margin ×5: train +9.33%, PF 1.152, DD 8.78%; OOS +4.36%, 144 lệnh, win 45.83%, PF 1.170, DD 4.32%, 3/4 tháng dương.<br>
+          Backtest 1 năm sau phí, vốn $100, $10 margin ×5, capacity theo config: train +9.33%, PF 1.152, DD 8.78%; OOS +4.36%, 144 lệnh, win 45.83%, PF 1.170, DD 4.32%, 3/4 tháng dương.<br>
           REAL chỉ cho ETH/LINK đã dương ở cả train và OOS; kết quả lịch sử không đảm bảo tương lai.
         </div>
         <div id="intraday-live-status" style="font-size:12px;font-weight:700;padding:7px 10px;border-radius:6px;margin:6px 0;background:#161b22;color:#d29922">Đang tải trạng thái REAL...</div>
@@ -2783,6 +2874,24 @@ function renderDashboard(d) {
         </div>
         <div id="intraday-candidates" style="font-size:10px;margin:5px 0"></div>
         <div id="intraday-paper-list" style="margin-top:8px"><span style="color:#6e7681;font-size:11px">Đang tải...</span></div>
+    </div>`;
+    html += `<div class="section" id="cross-sectional-section">
+        <h2>↕ Cross-Sectional 8H <span id="cross-sectional-mode" style="font-size:10px;color:#d29922;font-weight:400">TẮT · REAL TẮT</span></h2>
+        <div style="font-size:10px;color:#8b949e;margin-bottom:7px">
+          Mỗi 8 giờ xếp hạng 15 altcoin theo lợi suất 1H chuẩn hóa ATR14. Chỉ LONG coin mạnh nhất khi BTC trên EMA72 đang tăng, hoặc SHORT coin yếu nhất khi BTC dưới EMA72 đang giảm; giữ tối đa 8 giờ.<br>
+          <b style="color:#f85149">Cảnh báo:</b> chỉ giai đoạn OOS lịch sử dương, train âm; không bảo đảm tương lai. <b style="color:#f85149">20x có rủi ro rất cao.</b>
+        </div>
+        <div class="control-row">
+          <button id="cross-sectional-toggle" class="btn btn-green btn-sm" onclick="toggleCrossSectional()">Bật theo dõi</button>
+          <button id="cross-sectional-real-toggle" class="btn btn-gray btn-sm" onclick="toggleCrossSectionalReal()">Bật REAL</button>
+          <label style="font-size:11px;color:#8b949e">Margin $</label>
+          <input id="cross-sectional-margin" type="number" min="0.01" max="500" step="0.01" value="10" style="width:70px;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:3px;color:#e6edf3">
+          <label style="font-size:11px;color:#8b949e">Leverage</label>
+          <input id="cross-sectional-leverage" type="number" min="1" max="20" step="1" value="1" style="width:52px;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:3px;color:#e6edf3">
+          <label style="font-size:11px;color:#c9d1d9;display:inline-flex;align-items:center;gap:4px"><input id="cross-sectional-protection" type="checkbox"> Dùng Profit Protection + Trailing SL</label>
+          <button class="btn btn-blue btn-sm" onclick="setCrossSectionalSettings()">Lưu</button>
+        </div>
+        <div id="cross-sectional-content" style="margin-top:7px"><span style="color:#6e7681;font-size:11px">Đang tải...</span></div>
     </div>`;
     html += `<div class="section" id="liq-analysis-section">
         <h2>🔎 Phân tích vùng thanh lý (12h / 24h)</h2>
@@ -5157,6 +5266,7 @@ async function refresh(){
             if (_macroCalendarData) renderMacroCalendar();
             renderAutoLiqZone(d.auto_liq_zone);
             renderIntradayPaper(d.intraday_paper, d.open_positions, d.running);
+            renderCrossSectional(d.cross_sectional);
             renderGridCopy(d.grid_copy);
             renderRiskAlert(d.risk_alert);
             restoreLiqAnalysis();
@@ -5209,6 +5319,7 @@ function _patchDashboard(d) {
     // Auto liquidity-zone cards (data is local service snapshot, no network call).
     renderAutoLiqZone(d.auto_liq_zone);
     renderIntradayPaper(d.intraday_paper);
+    renderCrossSectional(d.cross_sectional);
     renderGridCopy(d.grid_copy);
     renderRiskAlert(d.risk_alert);
     renderCopyTrading(d.copy_trading, d.running);
@@ -6022,6 +6133,7 @@ def api_state():
         "entry_targets": entry_targets,
         "auto_liq_zone": _get_auto_liq_zone_safe(),
         "intraday_paper": _get_intraday_paper_safe(),
+        "cross_sectional": _get_cross_sectional_safe(),
         "copy_trading": _get_copy_trading_safe(),
         "grid_copy": _get_grid_copy_safe(),
         "risk_alert": _get_risk_alert_safe(),
@@ -6128,6 +6240,45 @@ def api_intraday_paper_settings():
         return jsonify({"ok": False, "error": "Dịch vụ chưa khởi động"}), 503
     data = request.get_json() or {}
     result = service.update_settings(data.get("margin_usdt"), data.get("leverage"))
+    return jsonify(result), (200 if result.get("ok") else 409)
+
+
+def _cross_sectional_service():
+    with _lock:
+        return _state.get("_cross_sectional_service") if _state else None
+
+
+@app.route("/api/cross-sectional/toggle", methods=["POST"])
+@require_auth
+def api_cross_sectional_toggle():
+    service = _cross_sectional_service()
+    if service is None:
+        return jsonify({"ok": False, "error": "Dịch vụ Cross-Sectional chưa khởi động"}), 503
+    result = service.toggle(bool((request.get_json() or {}).get("enabled")))
+    return jsonify(result), (200 if result.get("ok") else 409)
+
+
+@app.route("/api/cross-sectional/real-toggle", methods=["POST"])
+@require_auth
+def api_cross_sectional_real_toggle():
+    service = _cross_sectional_service()
+    if service is None:
+        return jsonify({"ok": False, "error": "Dịch vụ Cross-Sectional chưa khởi động"}), 503
+    result = service.toggle_real(bool((request.get_json() or {}).get("enabled")))
+    return jsonify(result), (200 if result.get("ok") else 409)
+
+
+@app.route("/api/cross-sectional/settings", methods=["POST"])
+@require_auth
+def api_cross_sectional_settings():
+    service = _cross_sectional_service()
+    if service is None:
+        return jsonify({"ok": False, "error": "Dịch vụ Cross-Sectional chưa khởi động"}), 503
+    data = request.get_json() or {}
+    result = service.update_settings(
+        data.get("margin_usdt"), data.get("leverage"),
+        protection_enabled=bool(data.get("protection_enabled")),
+    )
     return jsonify(result), (200 if result.get("ok") else 409)
 
 
@@ -6550,6 +6701,29 @@ def _get_intraday_paper_safe():
         }
     except Exception as exc:
         return {"enabled": False, "mode": "PAPER_ONLY", "errors": [str(exc)]}
+
+
+def _get_cross_sectional_safe():
+    try:
+        service = _cross_sectional_service()
+        if service is None:
+            return {
+                "available": False, "enabled": False, "real_enabled": False,
+                "margin_usdt": 10.0, "leverage": 1,
+                "protection_enabled": False, "current_trade": None,
+                "history": [], "net_pnl": 0.0,
+                "error": "Dịch vụ Cross-Sectional chưa khởi động",
+            }
+        snapshot = service.snapshot()
+        snapshot["available"] = True
+        return snapshot
+    except Exception as exc:
+        logger.exception("[CrossSectional] dashboard snapshot failed")
+        return {
+            "available": False, "enabled": False, "real_enabled": False,
+            "current_trade": None, "history": [], "net_pnl": 0.0,
+            "error": str(exc),
+        }
 
 
 def _get_ai_bias_safe():

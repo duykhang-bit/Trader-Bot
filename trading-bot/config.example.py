@@ -4,6 +4,11 @@
 # ============================================================
 import os
 
+# --- Cross-sectional momentum (REAL always starts OFF) ---
+CROSS_SECTIONAL_ENABLED = False
+# Settings are persisted from the dashboard; historical OOS was positive but
+# train was negative, so forward paper validation is required before REAL.
+
 # --- Opportunity universe pre-filter ---
 ACTIVE_UNIVERSE_SIZE = 15
 UNIVERSE_MIN_QUOTE_VOLUME = 20_000_000

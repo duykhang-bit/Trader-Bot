@@ -1,0 +1,185 @@
+"""Unit tests for the fixed cross-sectional strategy (no network)."""
+import os
+import tempfile
+import unittest
+
+import cross_sectional as cs
+
+
+def ranked():
+    return [
+        {"symbol": "SOLUSDT", "score": 1.4, "close": 100.0},
+        {"symbol": "ADAUSDT", "score": 0.1, "close": 1.0},
+        {"symbol": "DOGEUSDT", "score": -0.4, "close": 0.2},
+    ]
+
+
+def rising_btc():
+    return [100.0 + i for i in range(84)]
+
+
+def falling_btc():
+    return [200.0 - i for i in range(84)]
+
+
+class FakeExchange:
+    def __init__(self):
+        self.mark = 100.0
+
+    def get_mark_price(self, symbol):
+        return self.mark
+
+
+class PureStrategyTests(unittest.TestCase):
+    def test_bullish_btc_selects_strongest_long(self):
+        result = cs.decide_trade(ranked(), rising_btc())
+        self.assertEqual((result["symbol"], result["side"]), ("SOLUSDT", "LONG"))
+
+    def test_bearish_btc_selects_weakest_short(self):
+        result = cs.decide_trade(ranked(), falling_btc())
+        self.assertEqual((result["symbol"], result["side"]), ("DOGEUSDT", "SHORT"))
+
+    def test_low_dispersion_has_no_trade(self):
+        rows = [
+            {"symbol": "A", "score": 0.5},
+            {"symbol": "B", "score": 0.4},
+        ]
+        self.assertIsNone(cs.decide_trade(rows, rising_btc()))
+
+    def test_neutral_btc_has_no_trade(self):
+        flat = [100.0] * 84
+        self.assertIsNone(cs.decide_trade(ranked(), flat))
+
+    def test_atr_score_and_ranking_reject_nonfinite_data(self):
+        def bars(last_close):
+            rows = []
+            for index in range(15):
+                close = 100.0 + index if index < 14 else last_close
+                rows.append([index, close, close + 1, close - 1, close, 1, index + 1])
+            return rows
+        result = cs.rank_symbols({"WEAK": bars(113.1), "STRONG": bars(120.0)})
+        self.assertEqual(result[0]["symbol"], "STRONG")
+        with self.assertRaises(ValueError):
+            cs.rank_symbols({"BAD": bars(float("nan"))})
+        with self.assertRaises(ValueError):
+            cs.atr14(bars(100.0)[:14])
+
+    def test_closed_bar_filter_excludes_boundary_and_open_bars(self):
+        boundary_ms = 8 * 60 * 60 * 1000
+        old = [0, 1, 2, 0.5, 1, 1, boundary_ms - 1]
+        at_boundary = [0, 1, 2, 0.5, 1, 1, boundary_ms]
+        self.assertEqual(
+            cs.CrossSectionalService._closed_at_boundary([old, at_boundary], boundary_ms),
+            [old],
+        )
+
+
+class ServiceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "cross.json")
+        self.clock = [cs.DECISION_SECONDS * 100]
+        self.exchange = FakeExchange()
+        self.opened = []
+        self.closed = []
+        self.master_enabled = True
+
+        def open_callback(signal):
+            self.opened.append(signal)
+            return {"ok": True, "order_id": "one"}
+
+        def close_callback(item):
+            self.closed.append(item)
+            return {"ok": True}
+
+        self.service = cs.CrossSectionalService(
+            None,
+            self.exchange,
+            entry_callback=open_callback,
+            close_callback=close_callback,
+            is_trading_enabled=lambda: self.master_enabled,
+            now_fn=lambda: self.clock[0],
+            persistence_file=self.path,
+        )
+        self.service._fetch_decision = lambda key: (
+            cs.decide_trade(ranked(), rising_btc()), ranked()
+        )
+
+    def tearDown(self):
+        self.service.stop(0)
+        self.tmp.cleanup()
+
+    def test_one_position_decision_dedupe_and_restart_persistence(self):
+        self.service.toggle(True)
+        first = self.service.run_once()
+        self.assertEqual(first["state"], "opened")
+        self.assertEqual(self.opened, [])  # paper is always active; REAL is explicit
+        self.assertEqual(self.service.run_once()["state"], "holding")
+
+        restarted = cs.CrossSectionalService(
+            None, self.exchange, now_fn=lambda: self.clock[0], persistence_file=self.path
+        )
+        restarted._fetch_decision = lambda key: self.fail("must not decide while holding")
+        self.assertEqual(restarted.run_once()["state"], "holding")
+        self.assertIsNotNone(restarted.snapshot()["current_trade"])
+
+        self.clock[0] += cs.DECISION_SECONDS
+        self.exchange.mark = 110.0
+        self.assertEqual(restarted.run_once()["state"], "closed")
+        result = restarted.snapshot()["history"][0]
+        expected_gross = (110.0 - 100.0) / 100.0 * 10.0
+        self.assertAlmostEqual(result["gross_pnl"], expected_gross)
+        self.assertAlmostEqual(result["cost"], 10.0 * 0.0013)
+        self.assertAlmostEqual(result["net_pnl"], expected_gross - 10.0 * 0.0013)
+
+        # The current boundary was consumed by the persisted open trade.
+        restarted._fetch_decision = lambda key: (None, ranked())
+        self.assertEqual(restarted.run_once()["state"], "no_trade")
+        self.assertEqual(restarted.run_once()["state"], "already_decided")
+
+    def test_real_requires_explicit_toggle_and_master_enable(self):
+        self.service.toggle_real(True)
+        self.master_enabled = False
+        self.service.run_once()
+        trade = self.service.snapshot()["current_trade"]
+        self.assertFalse(trade["real"]["ok"])
+        self.assertIn("master", trade["real"]["error"])
+        self.assertEqual(self.opened, [])
+
+    def test_real_callbacks_receive_source_and_close_after_eight_hours(self):
+        self.assertTrue(self.service.update_settings(12, 3, True)["ok"])
+        self.service.toggle_real(True)
+        self.assertEqual(self.service.run_once()["state"], "opened")
+        self.assertEqual(len(self.opened), 1)
+        signal = self.opened[0]
+        self.assertEqual(signal["source"], "cross_sectional")
+        self.assertEqual(signal["notional"], 36)
+        self.assertTrue(signal["protection_enabled"])
+        self.assertEqual(signal["hold_seconds"], cs.DECISION_SECONDS)
+
+        self.clock[0] += cs.DECISION_SECONDS - 1
+        self.assertEqual(self.service.run_once()["state"], "holding")
+        self.clock[0] += 1
+        self.exchange.mark = 105.0
+        self.assertEqual(self.service.run_once()["state"], "closed")
+        self.assertEqual(len(self.closed), 1)
+        self.assertEqual(self.closed[0]["source"], "cross_sectional")
+        self.assertEqual(self.closed[0]["close_reason"], "TIME_8H")
+
+    def test_missed_boundary_does_not_chase_stale_signal(self):
+        self.clock[0] += cs.DECISION_GRACE_SECONDS + 1
+        self.service.toggle(True)
+        self.service._fetch_decision = lambda key: self.fail("stale boundary must not fetch")
+        result = self.service.run_once()
+        self.assertEqual(result["state"], "missed_boundary")
+        self.assertEqual(self.service.run_once()["state"], "missed_boundary")
+
+    def test_settings_validation(self):
+        self.assertFalse(self.service.update_settings(10, 0)["ok"])
+        self.assertFalse(self.service.update_settings(10, 21)["ok"])
+        self.assertFalse(self.service.update_settings(float("nan"), 1)["ok"])
+        self.assertTrue(self.service.update_settings(10, 20, False)["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()
