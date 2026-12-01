@@ -445,6 +445,7 @@ DỮ LIỆU:
 """
 
 
+ODD_CHARS = str.maketrans({"\u202f": " ", "\u00a0": " ", "\u2009": " ", "\u2007": " ", "\u200b": None, "\u2011": "-", "\u2010": "-"})
 GROQ_MODELS = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
 RULES_FILE = ROOT / "CONTENT_RULES.md"
 
@@ -497,7 +498,7 @@ def gemini(cfg: dict, prompt: str, temperature: float = 0.8, check=None, json_mo
             if text is None:
                 log.warning("AI %s/%s lỗi %s", name, model, code)
                 continue
-            text = text.replace("**", "")
+            text = text.replace("**", "").translate(ODD_CHARS)
             if check and not check(text):
                 log.warning("AI %s/%s trả bài không đạt, bỏ", name, model)
                 continue
