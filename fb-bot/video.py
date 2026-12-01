@@ -257,7 +257,7 @@ def render_scene(scene: dict, look: dict, i: int, size: tuple[int, int] = (W, H)
         ax.text(W / 2, H * 0.52, PAGE_NAME, ha="center", va="center", color=st["bg"], fontsize=30 * (1 + 0.08 * (1 - p)), fontweight="bold",
                 bbox={"boxstyle": "round,pad=0.6", "fc": st["accent"], "ec": "none"}, zorder=4)
         ax.text(W / 2, H * 0.44, "Góc nhìn cá nhân, không phải lời khuyên đầu tư", ha="center", color="#9ca3af", fontsize=17, zorder=4)
-    _label(ax, st, lay, look.get("date", ""))
+    _label(ax, st, lay, "" if t == "hook" else look.get("date", ""))
     f = Path(tempfile.mkstemp(suffix=".png")[1])
     fig.savefig(f, dpi=100)
     plt.close(fig)
