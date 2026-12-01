@@ -12,7 +12,6 @@ story = {
 }
 """
 import base64
-import json
 import random
 import re
 import subprocess
@@ -27,7 +26,6 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import requests  # noqa: E402
-from matplotlib import font_manager  # noqa: E402
 
 import bot  # noqa: E402
 from bot import PAGE_NAME, log  # noqa: E402
