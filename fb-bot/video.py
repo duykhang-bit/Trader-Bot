@@ -201,7 +201,8 @@ def render_scene(scene: dict, look: dict, i: int, size: tuple[int, int] = (W, H)
             ax.plot([cx, cx], [Y(lw_), Y(hg)], color=col, lw=1.6, zorder=4)
             ax.add_patch(plt.Rectangle((cx - cw * 0.35, Y(min(op, cl))), cw * 0.7, max(Y(max(op, cl)) - Y(min(op, cl)), 1.5), color=col, zorder=4))
         last = o[n - 1][3]
-        ax.text(x_1 + 8, Y(last), f"{last:,.0f}", va="center", color="#000", fontsize=15, fontweight="bold",
+        ax.plot([x_0, x_1], [Y(last), Y(last)], color=st["hi"], lw=1, ls=":", alpha=0.7, zorder=4)
+        ax.text(x_0 + 6, Y(last) + 14, f"Giá {last:,.0f}", va="bottom", color="#000", fontsize=15, fontweight="bold",
                 bbox={"boxstyle": "round,pad=0.3", "fc": st["hi"], "ec": "none"}, zorder=6)
         if p > 0.85:
             for price, name, c in scene.get("levels", []):
@@ -217,7 +218,7 @@ def render_scene(scene: dict, look: dict, i: int, size: tuple[int, int] = (W, H)
         mid = W * 0.5
         for name, v in items:
             col = GREEN if v >= 0 else RED
-            ln = (W * 0.36) * abs(v) / m * p
+            ln = (W * 0.24) * abs(v) / m * p
             ax.add_patch(plt.Rectangle((mid if v >= 0 else mid - ln, y - 30), ln, 60, color=col, alpha=0.9, zorder=4))
             ax.text(mid - 15 if v >= 0 else mid + 15, y, name, ha="right" if v >= 0 else "left", va="center", color=st["text"], fontsize=26, fontweight="bold", zorder=5)
             ax.text(mid + (ln + 12 if v >= 0 else -ln - 12), y, f"{v * p:+.2f}%", ha="left" if v >= 0 else "right", va="center", color=col, fontsize=24, fontweight="bold", zorder=5)
@@ -352,6 +353,14 @@ def _chunks(text: str, max_words: int = 6) -> list[str]:
     return [c for c in out if c]
 
 
+def _digits(text: str) -> str:
+    """Phụ đề hiện số: '63 nghìn không trăm lẻ 8' -> '63,008', '61 nghìn 773' -> '61,773'."""
+    def f(m):
+        k, r = int(m.group(1)), int(m.group(2) or 0)
+        return f"{k * 1000 + r:,}"
+    return re.sub(r"\b(\d{1,3}) nghìn(?: không trăm(?: lẻ)?)?(?: (\d{1,3}))?\b", f, text)
+
+
 def _ass_color(hex_: str) -> str:
     r, g, b = hex_[1:3], hex_[3:5], hex_[5:7]
     return f"&H00{b}{g}{r}".upper()
@@ -374,7 +383,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     lines = []
     for sc, t0, d in zip(scenes, starts, durs):
-        cs = _chunks(sc["say"])
+        cs = _chunks(_digits(sc["say"]))
         total = sum(len(c) for c in cs) or 1
         t = t0 + 0.05
         for k, c in enumerate(cs):
