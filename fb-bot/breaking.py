@@ -35,8 +35,8 @@ KEYWORDS = (
     "coinbase", "blackrock", "treasury", "recession", "jobs", "payroll", "missile", "strike", "ceasefire", "oil", "opec", "liquidat",
     "tiền số", "tiền mã hóa", "tiền ảo", "chiến tranh", "thuế", "lãi suất", "lạm phát", "xung đột", "tên lửa", "ngừng bắn", "trừng phạt",
 )
-MAX_PER_DAY = 6
-MIN_GAP_MIN = 75
+MAX_PER_DAY = 10
+MIN_GAP_MIN = 30
 QUIET_HOURS = range(1, 6)  # 1h-5h59 sáng không đăng
 MIN_SCORE = 8
 MAX_AGE_MIN = 120
