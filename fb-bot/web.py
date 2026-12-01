@@ -13,20 +13,9 @@ CFG = bot.config()
 PASSWORD = CFG.get("FB_WEB_PASSWORD", "")
 
 
-def _dashboard_secret() -> str | None:
-    """Dùng chung khóa phiên với dashboard 5555: đã đăng nhập 5555 thì vào 5556 không phải nhập lại mật khẩu."""
-    try:
-        import sys
-
-        sys.path.insert(0, str(bot.TRADING_BOT_DIR))
-        import config as tb_config
-
-        return getattr(tb_config, "WEB_SECRET_KEY", None)
-    except Exception:
-        return None
-
-
-app.secret_key = _dashboard_secret() or CFG.get("FB_WEB_SECRET") or secrets.token_hex(32)
+# Khóa cố định (trong .env) + cookie riêng: không đá phiên của dashboard 5555 (cùng IP, cookie dùng chung tên "session")
+app.secret_key = CFG.get("FB_WEB_SECRET") or secrets.token_hex(32)
+app.config["SESSION_COOKIE_NAME"] = "fbbot_session"
 from datetime import timedelta  # noqa: E402
 
 app.permanent_session_lifetime = timedelta(days=365)
@@ -43,7 +32,7 @@ LOGIN = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="w
 
 @app.before_request
 def require_login():
-    if PASSWORD and not (session.get("ok") or session.get("authenticated")) and request.endpoint not in ("login", "static"):
+    if PASSWORD and not session.get("ok") and request.endpoint not in ("login", "static"):
         return redirect(url_for("login"))
 
 
@@ -53,7 +42,6 @@ def login():
     if request.method == "POST":
         if hmac.compare_digest(request.form.get("password", ""), PASSWORD):
             session["ok"] = True
-            session["authenticated"] = True  # đăng nhập luôn cả dashboard 5555
             session.permanent = True
             return redirect(url_for("home"))
         err = '<p style="color:#ff6b6b">Sai mật khẩu</p>'
