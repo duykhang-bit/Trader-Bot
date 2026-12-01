@@ -425,7 +425,7 @@ def make_video(cfg: dict, story: dict, look: dict, out: Path) -> float:
         fc.append(f"[{i}:v]fps={FPS},trim=duration={ln:.3f},setpts=PTS-STARTPTS,scale={int(W * 1.12)}:{int(H * 1.12)},"
                   f"zoompan=z='{z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS},setsar=1,format=yuv420p[v{i}]")
     prev = "v0"
-    for i in range(1, len(pngs)):
+    for i in range(1, len(scenes)):
         tr = look["transitions"][(i - 1) % len(look["transitions"])]
         fc.append(f"[{prev}][v{i}]xfade=transition={tr}:duration={XFADE}:offset={starts[i]:.3f}[x{i}]")
         prev = f"x{i}"
