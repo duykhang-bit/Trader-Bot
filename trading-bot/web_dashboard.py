@@ -5318,7 +5318,7 @@ function _patchDashboard(d) {
 
     // Auto liquidity-zone cards (data is local service snapshot, no network call).
     renderAutoLiqZone(d.auto_liq_zone);
-    renderIntradayPaper(d.intraday_paper);
+    renderIntradayPaper(d.intraday_paper, d.open_positions, d.running);
     renderCrossSectional(d.cross_sectional);
     renderGridCopy(d.grid_copy);
     renderRiskAlert(d.risk_alert);
