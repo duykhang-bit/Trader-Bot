@@ -419,7 +419,9 @@ def run_macro(cfg: dict, dry: bool) -> None:
     if dry:
         print(text)
         return
-    bot.publish_free(cfg, text, [], kind="macro")
+    pid = bot.publish_free(cfg, text, [], kind="macro")
+    st.setdefault("breaking", []).append({"at": dt.datetime.now().isoformat(timespec="seconds"), "post_id": pid,
+                                         "title": "Tin vĩ mô Mỹ: " + ", ".join(r["name"] for r in rows), "key": "macro-" + fresh[0][1]["event_id"]})
     st["macro_done"] = (list(done) + [e["event_id"] for _, e in fresh])[-200:]
     save_state(st)
 

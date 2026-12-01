@@ -113,7 +113,7 @@ def choose(cfg: dict, cands: list[dict], posted: list[dict]) -> dict | None:
     raw = bot.gemini(cfg, f"""Bạn là biên tập viên tin tức cho Page crypto Việt Nam. Chọn 1 tin QUAN TRỌNG NHẤT với người trade crypto từ danh sách.
 Thang điểm: 9-10 = tác động lớn tới thị trường (chiến tranh/xung đột leo thang, Fed/lãi suất bất ngờ, Trump/thuế quan lớn, ETF/SEC quyết định lớn,
 hack/sàn sập trên 100 triệu đô, BTC biến động mạnh trên 4%, số liệu vĩ mô lệch dự báo lớn); 7-8 = đáng chú ý; dưới 7 = tin vặt, quảng cáo, dự án nhỏ, ý kiến cá nhân.
-KHÔNG chọn tin trùng sự kiện với các tin đã đăng dưới đây.
+KHÔNG chọn tin trùng sự kiện với các tin đã đăng dưới đây. KHÔNG chọn tin chỉ là công bố số liệu lịch vĩ mô Mỹ (NFP, CPI, PPI, thất nghiệp, GDP...) vì bot khác đã đăng loại này.
 TIN ĐÃ ĐĂNG GẦN ĐÂY:
 {prev}
 
@@ -135,6 +135,21 @@ Trả về JSON: {{"pick": số thứ tự hoặc -1 nếu không có tin nào >
     return j
 
 
+def tidy(t: str) -> str:
+    t = re.sub(r"(\d)(triệu|tỷ|nghìn|USD)", r"\1 \2", t)
+    return "\n".join(line.rstrip() for line in t.splitlines()).strip()
+
+
+def numbers_ok(text: str, allowed_src: str, btc: dict) -> bool:
+    """Không cho AI tự bịa mức giá: mọi số có $ phải là giá BTC hoặc có trong dữ liệu tin."""
+    allowed = {re.sub(r"[^\d]", "", n) for n in re.findall(r"\d[\d,.]*", allowed_src)} | {str(btc["price"])}
+    for n in re.findall(r"\$\s?(\d[\d,.]*)", text):
+        if re.sub(r"[^\d]", "", n) not in allowed:
+            log.warning("Bài có số $%s không có trong dữ liệu", n)
+            return False
+    return True
+
+
 BANNED = ("chắc chắn", "100%", "x10", "x100", "kèo thơm", "không thể thua", "làm giàu nhanh")
 
 
@@ -149,7 +164,7 @@ Bố cục (mỗi mục cách 1 dòng trống):
 - "📰 Chuyện gì vừa xảy ra:" 2-4 dòng, CHỈ dùng sự kiện trong dữ liệu, có tên nguồn.
 - "🌍 Vì sao quan trọng với crypto:" 2-3 ý, giải thích cơ chế dễ hiểu (dòng tiền, USD, lợi suất, khẩu vị rủi ro...).
 - "₿ BTC lúc này: ${btc['price']:,} ({btc['chg_1h']:+}% 1 giờ, {btc['chg_24h']:+}% 24 giờ)" (chép đúng y).
-- "🧭 Anh em nên làm gì:" 2-3 hành động cụ thể, an toàn.
+- "🧭 Anh em nên làm gì:" 2-3 hành động cụ thể, an toàn. KHÔNG tự đưa ra mức giá, stop loss hay mục tiêu giá cụ thể nào (không có trong dữ liệu).
 - "🔎 Nguồn: ..." tên các nguồn.
 - Dòng "{DISCLAIMER}"
 - 4-6 hashtag.
@@ -157,8 +172,9 @@ Tối đa 1600 ký tự. Chỉ trả về nội dung bài.
 
 DỮ LIỆU:
 {json.dumps(data, ensure_ascii=False, indent=1)}""",
-                      check=lambda t: f"{btc['price']:,}" in t and "⚠️" in t and 400 < len(t) < 2600 and not any(b in t.lower() for b in BANNED))
-    return text
+                      check=lambda t: f"{btc['price']:,}" in t and "⚠" in t and 400 < len(t) < 2600 and not any(b in t.lower() for b in BANNED)
+                      and numbers_ok(t, json.dumps(data, ensure_ascii=False), btc))
+    return tidy(text) if text else None
 
 
 def video_story(cfg: dict, post: str, btc: dict, state: dict) -> dict | None:
@@ -176,6 +192,7 @@ Trả về JSON đúng dạng:
  "todo": ["2-3 việc anh em nên làm ≤ 9 từ"], "todo_say": "lời đọc",
  "cta": "≤ 6 từ kêu follow", "cta_say": "1 câu kêu follow Page tự nhiên"}}
 Lời đọc: câu ngắn, như đang kể chuyện, không đọc tiêu đề mục, không emoji, số đọc kiểu tiếng Việt.
+KHÔNG tự đưa ra mức giá, stop loss, mục tiêu giá nào ngoài giá BTC đã cho.
 
 BÀI TIN NÓNG:
 {post}""", temperature=0.9, json_mode=True)
