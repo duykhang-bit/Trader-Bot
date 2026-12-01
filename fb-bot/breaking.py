@@ -200,7 +200,9 @@ Video phải sinh động, mới mẻ, khác video trước. Câu hook phải KH
 {hooks}
 
 Trả về JSON đúng dạng:
-{{"hook": "câu hook ≤ 9 từ (hiện chữ to trên màn hình)", "hook_sub": "≤ 7 từ",
+{{"card_headline": "1 câu tiếng Việt 15-30 từ kiểu tiêu đề báo, nêu đúng sự kiện + con số chính, không emoji",
+ "photo_queries": ["3 từ khoá TIẾNG ANH tìm ảnh Wikimedia: tên người / tổ chức / quốc kỳ / toà nhà / vật thể cụ thể trong tin, vd 'Donald Trump', 'Flag of Iran', 'Binance logo', 'Bitcoin coin'"],
+ "hook": "câu hook ≤ 9 từ (hiện chữ to trên màn hình)", "hook_sub": "≤ 7 từ",
  "hook_say": "lời đọc cảnh hook, 1-2 câu ngắn, gây tò mò",
  "what": ["3 ý ≤ 10 từ: chuyện gì xảy ra, có tên/con số cụ thể từ bài"], "what_say": "lời đọc kể chi tiết sự việc, 2-3 câu",
  "facts": ["2-3 con số / chi tiết đáng chú ý nhất trong bài, ≤ 8 từ, phải có số"], "facts_say": "lời đọc giải thích ý nghĩa các con số",
@@ -218,7 +220,7 @@ BÀI TIN NÓNG:
     if not j or not all(j.get(k) for k in need):
         return None
     col = "g" if btc["chg_1h"] >= 0 else "r"
-    return {"hook": j["hook"], "scenes": [
+    return {"hook": j["hook"], "card_headline": j.get("card_headline") or j["hook"], "photo_queries": j.get("photo_queries") or [], "scenes": [
         {"type": "hook", "text": j["hook"], "sub": j.get("hook_sub", ""), "say": j["hook_say"]},
         {"type": "bullets", "title": "Chuyện gì xảy ra", "items": [[x, "a"] for x in j["what"][:3]], "say": j["what_say"]},
         {"type": "bullets", "title": "Con số đáng chú ý", "items": [[x, "h"] for x in j["facts"][:3]], "say": j["facts_say"]},
@@ -233,11 +235,12 @@ BÀI TIN NÓNG:
     ]}
 
 
-def card(story: dict, look: dict) -> bytes:
-    p = video.render_scene({**story["scenes"][0], "sub": "Đọc bài để biết anh em nên làm gì"}, look, 0, size=(1080, 1920))
-    data = p.read_bytes()
-    p.unlink(missing_ok=True)
-    return data
+def card(cfg: dict, post: str, story: dict | None) -> tuple[bytes | None, list[dict]]:
+    import cards
+
+    if story:
+        return cards.make_card(cfg, post, "TIN NÓNG", accent="#ff3b30", headline=story["card_headline"], queries=story["photo_queries"])
+    return cards.make_card(cfg, post, "TIN NÓNG", accent="#ff3b30")
 
 
 def run(dry: bool) -> int:
@@ -279,7 +282,15 @@ def run(dry: bool) -> int:
     look = video.pick_look(st, prefer="breaking")
     day = bot.today_dir()
     stamp = dt.datetime.now().strftime("%H%M")
-    img = card(story, look) if story else None
+    img, photos = card(cfg, post, story)
+    if photos:
+        import cards
+
+        post = cards.add_credit(post, photos)
+        if story:
+            story["scenes"][0]["photo"] = photos[0]["path"]
+            if len(photos) > 1 and len(story["scenes"]) > 1:
+                story["scenes"][1]["photo"] = photos[1]["path"]
     (day / f"breaking_{stamp}.txt").write_text(post)
     vfile = day / f"breaking_{stamp}.mp4"
     if story:

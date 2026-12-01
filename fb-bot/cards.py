@@ -92,6 +92,18 @@ def credit_line(photos: list[dict]) -> str:
     return "📷 Ảnh: " + "; ".join(f"{p['credit']} / Wikimedia Commons ({p['license']})" for p in photos)
 
 
+def add_credit(text: str, photos: list[dict]) -> str:
+    """Chèn dòng ghi nguồn ảnh ngay trước dòng cảnh báo ⚠ (hoặc cuối bài)."""
+    line = credit_line(photos)
+    if not line:
+        return text
+    lines = text.splitlines()
+    for i, ln in enumerate(lines):
+        if ln.strip().startswith("⚠"):
+            return "\n".join(lines[:i] + [line] + lines[i:])
+    return text + "\n" + line
+
+
 def _fill(img: Image.Image, w: int, h: int) -> Image.Image:
     r = max(w / img.width, h / img.height)
     img = img.resize((int(img.width * r) + 1, int(img.height * r) + 1), Image.LANCZOS)

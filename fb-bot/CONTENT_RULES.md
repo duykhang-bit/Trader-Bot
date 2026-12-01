@@ -46,6 +46,7 @@ File này được bot nạp vào MỌI lần nhờ AI viết bài hoặc làm v
 - Vẫn phải đúng luật chính xác ở mục 2: sáng tạo cách kể, KHÔNG sáng tạo số liệu.
 
 ## 8. Hình thức
+- Mỗi bài phải có ảnh kiểu báo tin: tiêu đề chữ to + ảnh thật liên quan (người, tổ chức, quốc kỳ, logo, vật thể trong tin). Ảnh chỉ lấy nguồn tự do bản quyền (Wikimedia Commons) và ghi nguồn ảnh trong bài. Không dùng ảnh của báo khác.
 - MỌI bài viết, video và caption phải ghi ngày đầy đủ: thứ, ngày/tháng/năm và giờ Việt Nam (ví dụ "Thứ Hai, 01/12/2026 · 09:22").
 - Tiếng Việt 100% (tên riêng giữ nguyên). Nhiều emoji màu sắc, dễ đọc lướt trên điện thoại.
 - Không dùng markdown (**, #tiêu đề).

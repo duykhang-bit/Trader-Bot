@@ -711,6 +711,16 @@ def generate(cfg: dict) -> Path:
     (day / "data.json").write_text(json.dumps(data, ensure_ascii=False, indent=1))
     chart(btc, day / "chart.png")
     text = write_llm(cfg, data) or write_template(data)
+    try:
+        import cards
+
+        img, photos = cards.make_card(cfg, text, "BẢN TIN", accent="#f7931a")
+        if img:
+            (day / "card.png").write_bytes(img)
+            text = cards.add_credit(text, photos)
+            (day / "photos.json").write_text(json.dumps(photos, ensure_ascii=False))
+    except Exception as e:
+        log.warning("Tạo ảnh bài lỗi: %s", e)
     (day / "post.txt").write_text(text)
     log.info("Đã tạo bài: %s", day / "post.txt")
     return day
@@ -729,8 +739,8 @@ def has_posted(kind: str, day: Path | None = None) -> bool:
 
 def publish_day(cfg: dict, day: Path, text: str | None = None) -> str:
     text = text if text is not None else (day / "post.txt").read_text()
-    pid = publish(cfg, text, day / "chart.png")
-    log_post(pid, "daily")
+    images = [(n, (day / n).read_bytes()) for n in ("card.png", "chart.png") if (day / n).exists()]
+    pid = publish_free(cfg, text, images, kind="daily")
     if (day / "data.json").exists():  # lưu kèo đã đăng để tối chấm điểm
         btc = json.loads((day / "data.json").read_text())["btc"]
         plan = {"posted_at": dt.datetime.now().isoformat(timespec="seconds"), "post_id": pid,

@@ -128,6 +128,15 @@ def render_scene(scene: dict, look: dict, i: int, size: tuple[int, int] = (W, H)
     ax.set_ylim(0, H)
     ax.axis("off")
     _bg(ax, st, look["seed"], i)
+    if scene.get("photo"):
+        try:
+            import cards
+
+            bgimg = cards.blurred_background(scene["photo"], W, H, dim=0.38 + 0.12 * (1 - p))
+            ax.imshow(np.asarray(bgimg), extent=[0, W, 0, H], zorder=1)
+            ax.add_patch(plt.Rectangle((0, 0), W, H * 0.42, fc=st["bg"], alpha=0.55, zorder=1))
+        except Exception as e:
+            log.warning("Ảnh nền video lỗi: %s", e)
     lay = look["layout"]
     left = lay == "left"
     x0, ha = (50, "left") if left else (W / 2, "center")

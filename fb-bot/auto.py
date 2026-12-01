@@ -261,6 +261,13 @@ DỮ LIỆU: {json.dumps(facts, ensure_ascii=False)}""", temperature=0.9, json_m
                {"type": "cta", "text": j["cta"], "say": j["cta_say"]}]
     # cảnh chart không có lời: ghép lời giá vào để cảnh vẫn có thời lượng
     scenes[4]["say"] = "Nhìn chart khung 4 giờ, xu hướng đang " + b["trend_4h"] + ", vùng vào lệnh đã đánh dấu trên chart."
+    pj = day / "photos.json"
+    if pj.exists():
+        phs = json.loads(pj.read_text())
+        if phs:
+            scenes[0]["photo"] = phs[0]["path"]
+            if len(phs) > 1:
+                scenes[-1]["photo"] = phs[1]["path"]
     return {"hook": j["hook"], "scenes": scenes, "side": side, "plan": p}
 
 
@@ -367,7 +374,11 @@ Viết 1 bài KIẾN THỨC cho người mới về chủ đề: "{topic}".
     if not text:
         log.warning("Gemini lỗi, hôm nay bỏ bài kiến thức")
         return
-    img = edu_card(topic, n + 1)
+    import cards
+
+    img, photos = cards.make_card(cfg, text, f"KIẾN THỨC #{n + 1}", accent="#22c55e")
+    img = img or edu_card(topic, n + 1)
+    text = cards.add_credit(text, photos)
     if dry:
         print(text)
         (bot.today_dir() / "edu.png").write_bytes(img)
@@ -433,7 +444,14 @@ def run_macro(cfg: dict, dry: bool) -> None:
     if dry:
         print(text)
         return
-    pid = bot.publish_free(cfg, text, [], kind="macro")
+    import cards
+
+    names = ", ".join(r["name"] for r in rows)
+    img, photos = cards.make_card(cfg, text, "VĨ MÔ MỸ", accent="#3b82f6",
+                                  headline=f"Mỹ vừa công bố {names}: BTC phản ứng {move:+.2f}% ngay sau tin",
+                                  queries=["Marriner S. Eccles Federal Reserve Board Building", "Flag of the United States", "Bitcoin coin"])
+    text = cards.add_credit(text, photos)
+    pid = bot.publish_free(cfg, text, [("vi-mo.png", img)] if img else [], kind="macro")
     st.setdefault("breaking", []).append({"at": dt.datetime.now().isoformat(timespec="seconds"), "post_id": pid,
                                          "title": "Tin vĩ mô Mỹ: " + ", ".join(r["name"] for r in rows), "key": "macro-" + fresh[0][1]["event_id"]})
     st["macro_done"] = (list(done) + [e["event_id"] for _, e in fresh])[-200:]

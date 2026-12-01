@@ -97,7 +97,7 @@ def home():
     day = bot.today_dir()
     f = day / "post.txt"
     text = f.read_text() if f.exists() else "(Chưa có bài hôm nay, bấm Tạo bài mới)"
-    img = '<img src="/chart?v={}">'.format(int((day / "chart.png").stat().st_mtime)) if (day / "chart.png").exists() else "Chưa có chart"
+    img = "".join(f'<img src="/img/{n}?v={int((day / n).stat().st_mtime)}" style="margin-bottom:8px">' for n in ("card.png", "chart.png") if (day / n).exists()) or "Chưa có ảnh"
     posted = "<br>".join(
         f'{p["at"][11:16]} · <a href="https://www.facebook.com/{p["post_id"]}" target="_blank">xem bài</a>' for p in bot.posts_log(day)
     ) or "Chưa đăng bài nào"
@@ -106,6 +106,13 @@ def home():
     vids = sorted(day.glob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True)
     videos = "".join(f'<div style="margin:8px 0"><small>{v.name}</small><br><video src="/video/{v.name}" controls playsinline style="width:260px;border-radius:8px"></video></div>' for v in vids) or "Chưa có video"
     return PAGE.format(day=day.name, msg=msg, text=esc(text), img=img, posted=posted, videos=videos)
+
+
+@app.get("/img/<name>")
+def day_img(name):
+    if name not in ("card.png", "chart.png"):
+        return "Không có", 404
+    return send_file(bot.today_dir() / name, mimetype="image/png", max_age=0)
 
 
 @app.get("/chart")
