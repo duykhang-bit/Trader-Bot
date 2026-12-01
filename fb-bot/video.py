@@ -109,7 +109,15 @@ def _color(st: dict, c: str) -> str:
     return {"g": GREEN, "r": RED, "a": st["accent"], "h": st["hi"], "w": st["text"], "s": "#9ca3af"}.get(c, st["text"])
 
 
-def render_scene(scene: dict, look: dict, i: int, size: tuple[int, int] = (W, H)) -> Path:
+def _ease(p: float) -> float:
+    p = min(max(p, 0.0), 1.0)
+    return 1 - (1 - p) ** 3
+
+
+def render_scene(scene: dict, look: dict, i: int, size: tuple[int, int] = (W, H), anim: dict | None = None) -> Path:
+    """anim = {"p": 0..1 tiến độ hiệu ứng, "reveal": số ý đã hiện}. None = khung cuối (đầy đủ)."""
+    anim = anim or {}
+    p = _ease(anim.get("p", 1.0))
     st = STYLES[look["style"]]
     sw, sh = size
     fig = plt.figure(figsize=(sw / 100, sh / 100), dpi=100)
@@ -121,41 +129,107 @@ def render_scene(scene: dict, look: dict, i: int, size: tuple[int, int] = (W, H)
     lay = look["layout"]
     left = lay == "left"
     x0, ha = (50, "left") if left else (W / 2, "center")
-    if lay == "card" and scene["type"] not in ("hook", "chart"):
-        ax.add_patch(plt.Rectangle((30, 260), W - 60, H - 470, fc="#000000", alpha=0.35, ec=st["accent"], lw=2, zorder=2))
     t = scene["type"]
+    if lay == "card" and t not in ("hook", "candles", "chart"):
+        ax.add_patch(plt.Rectangle((30, 260), W - 60, H - 470, fc="#000000", alpha=0.35, ec=st["accent"], lw=2, zorder=2))
+
+    def title(txt: str, y: float = H - 220) -> None:
+        ax.text(x0, y, _wrap(txt.upper(), 20), ha=ha, va="top", color=st["accent"], fontsize=34, fontweight="bold", zorder=4)
+
     if t == "hook":
-        ax.add_patch(plt.Rectangle((0, H * 0.45), W, 10, fc=st["accent"], zorder=3))
-        ax.text(x0, H * 0.62, _wrap(scene["text"].upper(), 13), ha=ha, va="center", color=st["text"],
-                fontsize=46, fontweight="bold", linespacing=1.15, zorder=4)
-        if scene.get("sub"):
+        ax.add_patch(plt.Rectangle((0 if not left else 0, H * 0.45), W * p, 10, fc=st["accent"], zorder=3))
+        fs = 46 * (1 + 0.35 * (1 - p))
+        ax.text(x0, H * 0.62, _wrap(scene["text"].upper(), 13), ha=ha, va="center", color=st["text"], alpha=min(1, 0.2 + p),
+                fontsize=fs, fontweight="bold", linespacing=1.15, zorder=4)
+        if scene.get("sub") and p > 0.6:
             ax.text(x0, H * 0.43, _wrap(scene["sub"], 30), ha=ha, va="top", color=st["hi"], fontsize=24, fontweight="bold", zorder=4)
     elif t == "bullets":
-        ax.text(x0, H - 220, _wrap(scene["title"].upper(), 20), ha=ha, va="top", color=st["accent"], fontsize=34, fontweight="bold", zorder=4)
-        y = H - 430
+        title(scene["title"])
+        reveal = anim.get("reveal", len(scene["items"]))
+        y = H - 400
         for k, (txt, c) in enumerate(scene["items"][:4]):
-            wrapped = _wrap(txt, 24)
+            if k >= reveal:
+                break
+            last = k == reveal - 1
+            dx, al = (70 * (1 - p), min(1, 0.15 + p)) if last else (0, 1)
+            wrapped = _wrap(txt, 26)
             n = wrapped.count("\n") + 1
-            bx = 50 if left or lay == "card" else 60
-            ax.add_patch(plt.Circle((bx + 12, y - 4), 12, color=_color(st, c), zorder=4))
-            ax.text(bx + 40, y, wrapped, ha="left", va="top" if n > 1 else "center", color=st["text"], fontsize=27, linespacing=1.2, zorder=4)
-            y -= 60 + 42 * n
-            if y < H * 0.38:
+            bx = (50 if left or lay == "card" else 60) + dx
+            ax.add_patch(plt.Circle((bx + 12, y - 4), 12, color=_color(st, c), alpha=al, zorder=4))
+            ax.text(bx + 40, y, wrapped, ha="left", va="top" if n > 1 else "center", color=st["text"], alpha=al,
+                    fontsize=26, linespacing=1.2, zorder=4)
+            y -= 50 + 40 * n
+            if y < H * 0.39:
                 break
     elif t == "number":
-        ax.text(x0, H - 260, _wrap(scene["title"].upper(), 20), ha=ha, va="top", color=st["accent"], fontsize=34, fontweight="bold", zorder=4)
-        ax.text(x0, H * 0.58, scene["value"], ha=ha, va="center", color=_color(st, scene.get("color", "w")), fontsize=76, fontweight="bold", zorder=4)
+        title(scene["title"], H - 260)
+        if scene.get("num") is not None:
+            v = scene["num"] * (0.97 + 0.03 * p)
+            txt = scene.get("fmt", "{:,.0f}").format(v)
+        else:
+            txt = scene["value"]
+        ax.text(x0, H * 0.60, txt, ha=ha, va="center", color=_color(st, scene.get("color", "w")), fontsize=76, fontweight="bold", zorder=4)
         if scene.get("sub"):
-            ax.text(x0, H * 0.50, _wrap(scene["sub"], 28), ha=ha, va="top", color=st["text"], fontsize=28, zorder=4)
+            ax.text(x0, H * 0.53, _wrap(scene["sub"], 30), ha=ha, va="top", color=st["text"], fontsize=26, zorder=4)
+        ser = scene.get("series") or []
+        if len(ser) > 3:
+            n = max(2, int(len(ser) * p))
+            lo, hi = min(ser), max(ser)
+            xs = np.linspace(60, W - 60, len(ser))[:n]
+            ys = H * 0.38 + (np.array(ser[:n]) - lo) / ((hi - lo) or 1) * H * 0.08
+            col = _color(st, scene.get("color", "a"))
+            ax.plot(xs, ys, color=col, lw=4, solid_capstyle="round", zorder=4)
+            ax.fill_between(xs, H * 0.375, ys, color=col, alpha=0.15, zorder=3)
+            ax.add_patch(plt.Circle((xs[-1], ys[-1]), 9, color=col, zorder=5))
+    elif t == "candles":
+        title(scene["title"], H - 200)
+        o = scene["ohlc"]
+        n = max(1, int(len(o) * min(1, p / 0.85 if p < 1 else 1)))
+        lv_prices = [lv[0] for lv in scene.get("levels", [])]
+        lo = min([c[2] for c in o] + lv_prices)
+        hi = max([c[1] for c in o] + lv_prices)
+        pad = (hi - lo) * 0.06
+        lo, hi = lo - pad, hi + pad
+        y0, y1, x_0, x_1 = H * 0.38, H * 0.80, 40, W - 150
+        Y = lambda v: y0 + (v - lo) / (hi - lo) * (y1 - y0)  # noqa: E731
+        ax.add_patch(plt.Rectangle((x_0 - 10, y0 - 10), W - 40 - x_0 + 30, y1 - y0 + 20, fc="#000000", alpha=0.45, ec="none", zorder=2))
+        cw = (x_1 - x_0) / len(o)
+        for k in range(n):
+            op, hg, lw_, cl = o[k]
+            col = GREEN if cl >= op else RED
+            cx = x_0 + (k + 0.5) * cw
+            ax.plot([cx, cx], [Y(lw_), Y(hg)], color=col, lw=1.6, zorder=4)
+            ax.add_patch(plt.Rectangle((cx - cw * 0.35, Y(min(op, cl))), cw * 0.7, max(Y(max(op, cl)) - Y(min(op, cl)), 1.5), color=col, zorder=4))
+        last = o[n - 1][3]
+        ax.text(x_1 + 8, Y(last), f"{last:,.0f}", va="center", color="#000", fontsize=15, fontweight="bold",
+                bbox={"boxstyle": "round,pad=0.3", "fc": st["hi"], "ec": "none"}, zorder=6)
+        if p > 0.85:
+            for price, name, c in scene.get("levels", []):
+                ax.plot([x_0, x_1], [Y(price), Y(price)], color=_color(st, c), lw=2, ls="--", zorder=5)
+                ax.text(x_1 + 8, Y(price), f"{name} {price:,.0f}", va="center", color=_color(st, c), fontsize=13, fontweight="bold", zorder=6)
+        if scene.get("sub"):
+            ax.text(W / 2, y0 - 30, _wrap(scene["sub"], 34), ha="center", va="top", color=st["hi"], fontsize=22, fontweight="bold", zorder=4)
+    elif t == "bars":
+        title(scene["title"])
+        items = scene["items"]
+        m = max(abs(v) for _, v in items) or 1
+        y = H - 420
+        mid = W * 0.5
+        for name, v in items:
+            col = GREEN if v >= 0 else RED
+            ln = (W * 0.36) * abs(v) / m * p
+            ax.add_patch(plt.Rectangle((mid if v >= 0 else mid - ln, y - 30), ln, 60, color=col, alpha=0.9, zorder=4))
+            ax.text(mid - 15 if v >= 0 else mid + 15, y, name, ha="right" if v >= 0 else "left", va="center", color=st["text"], fontsize=26, fontweight="bold", zorder=5)
+            ax.text(mid + (ln + 12 if v >= 0 else -ln - 12), y, f"{v * p:+.2f}%", ha="left" if v >= 0 else "right", va="center", color=col, fontsize=24, fontweight="bold", zorder=5)
+            y -= 110
+        ax.plot([mid, mid], [y + 60, H - 360], color=st["text"], alpha=0.4, lw=2, zorder=3)
     elif t == "chart":
-        ax.text(W / 2, H - 230, scene["title"].upper(), ha="center", va="top", color=st["accent"], fontsize=34, fontweight="bold", zorder=4)
+        title(scene["title"], H - 230)
         img = plt.imread(scene["image"])
         ih, iw = img.shape[:2]
         dw = W - 40
         dh = dw * ih / iw
         ax.imshow(img, extent=[20, 20 + dw, H * 0.6 - dh / 2, H * 0.6 + dh / 2], zorder=4)
-        if scene.get("sub"):
-            ax.text(W / 2, H * 0.6 - dh / 2 - 30, _wrap(scene["sub"], 30), ha="center", va="top", color=st["hi"], fontsize=25, fontweight="bold", zorder=4)
     elif t == "plan":
         long = scene["side"] == "long"
         col = GREEN if long else RED
@@ -163,15 +237,19 @@ def render_scene(scene: dict, look: dict, i: int, size: tuple[int, int] = (W, H)
         if scene.get("sub"):
             ax.text(x0, H - 330, _wrap(scene["sub"], 28), ha=ha, va="top", color=st["text"], fontsize=23, zorder=4)
         rows = [("ENTRY", scene["entry"], st["hi"]), ("STOP LOSS", scene["sl"], RED), ("TP1", scene["tp1"], st["text"]), ("TP2", scene["tp2"], GREEN)]
+        reveal = anim.get("reveal", 4)
         y = H - 450
-        for name, val, c in rows:
-            ax.add_patch(plt.Rectangle((50, y - 55), W - 100, 105, fc="#000000", alpha=0.4, ec=c, lw=2.5, zorder=3))
-            ax.text(80, y, name, ha="left", va="center", color="#cbd5e1", fontsize=26, fontweight="bold", zorder=4)
-            ax.text(W - 80, y, f"{val:,}", ha="right", va="center", color=c, fontsize=40, fontweight="bold", zorder=4)
+        for k, (name, val, c) in enumerate(rows):
+            if k >= reveal:
+                break
+            dx, al = (90 * (1 - p), min(1, 0.15 + p)) if k == reveal - 1 else (0, 1)
+            ax.add_patch(plt.Rectangle((50 + dx, y - 55), W - 100, 105, fc="#000000", alpha=0.4 * al, ec=c, lw=2.5, zorder=3))
+            ax.text(80 + dx, y, name, ha="left", va="center", color="#cbd5e1", alpha=al, fontsize=26, fontweight="bold", zorder=4)
+            ax.text(W - 80 + dx, y, f"{val:,}", ha="right", va="center", color=c, alpha=al, fontsize=40, fontweight="bold", zorder=4)
             y -= 125
     elif t == "cta":
         ax.text(W / 2, H * 0.68, _wrap(scene["text"].upper(), 13), ha="center", va="center", color=st["text"], fontsize=42, fontweight="bold", zorder=4)
-        ax.text(W / 2, H * 0.52, PAGE_NAME, ha="center", va="center", color=st["bg"], fontsize=30, fontweight="bold",
+        ax.text(W / 2, H * 0.52, PAGE_NAME, ha="center", va="center", color=st["bg"], fontsize=30 * (1 + 0.08 * (1 - p)), fontweight="bold",
                 bbox={"boxstyle": "round,pad=0.6", "fc": st["accent"], "ec": "none"}, zorder=4)
         ax.text(W / 2, H * 0.44, "Góc nhìn cá nhân, không phải lời khuyên đầu tư", ha="center", color="#9ca3af", fontsize=17, zorder=4)
     _label(ax, st, lay)
@@ -179,6 +257,45 @@ def render_scene(scene: dict, look: dict, i: int, size: tuple[int, int] = (W, H)
     fig.savefig(f, dpi=100)
     plt.close(fig)
     return f
+
+
+ANIM_FPS = 15
+
+
+def keyframes(scene: dict, dur: float) -> list[tuple[dict, float]]:
+    """Danh sách (anim, giây) cho 1 cảnh; tổng = dur."""
+    f = 1 / ANIM_FPS
+    t = scene["type"]
+    out: list[tuple[dict, float]] = []
+
+    def sweep(n: int, extra: dict | None = None) -> None:
+        for k in range(1, n + 1):
+            out.append(({"p": k / n, **(extra or {})}, f))
+
+    if t == "hook":
+        sweep(7)
+    elif t in ("bullets", "plan"):
+        n = 4 if t == "plan" else min(len(scene["items"]), 4)
+        gap = max((dur - 0.25) / n, 0.35)
+        out.append(({"reveal": 0}, 0.2))
+        for k in range(1, n + 1):
+            sweep(4, {"reveal": k})
+            hold = gap - 4 * f
+            if hold > 0:
+                out.append(({"reveal": k, "p": 1}, hold))
+    elif t in ("number", "bars"):
+        sweep(12)
+    elif t == "candles":
+        sweep(int(min(dur * 0.6, 3.5) * ANIM_FPS))
+    elif t == "cta":
+        sweep(5)
+    used = sum(d for _, d in out)
+    if used < dur:
+        out.append(({"p": 1}, dur - used))
+    else:  # cảnh quá ngắn: co lại cho khớp thời lượng
+        k = dur / used
+        out = [(a, d * k) for a, d in out]
+    return out
 
 
 # ---------------- giọng đọc ----------------
@@ -282,21 +399,31 @@ def make_video(cfg: dict, story: dict, look: dict, out: Path) -> float:
     weights = [max(len(s["say"]), 25) for s in scenes]
     durs = [D * w / sum(weights) for w in weights]
     starts = [sum(durs[:i]) for i in range(len(durs))]
-    pngs = [render_scene(s, look, i) for i, s in enumerate(scenes)]
+    pngs, lists = [], []
+    for i, (sc, d) in enumerate(zip(scenes, durs)):
+        ln = d + (XFADE if i < len(scenes) - 1 else 0)
+        frames = keyframes(sc, ln)
+        files = [render_scene(sc, look, i, anim=a) for a, _ in frames]
+        pngs += files
+        lst = Path(tempfile.mkstemp(suffix=".txt")[1])
+        lst.write_text("".join(f"file '{fp}'\nduration {dd:.4f}\n" for fp, (_, dd) in zip(files, frames)) + f"file '{files[-1]}'\n")
+        lists.append(lst)
+    log.info("Đã vẽ %d khung hình cho %d cảnh", len(pngs), len(scenes))
     ass = build_ass(scenes, starts, durs, look)
     st = STYLES[look["style"]]
 
     cmd = ["nice", "-n", "19", "ffmpeg", "-y", "-loglevel", "error", "-threads", "1"]
-    for i, (p, d) in enumerate(zip(pngs, durs)):
-        ln = d + (XFADE if i < len(pngs) - 1 else 0)
-        cmd += ["-loop", "1", "-framerate", str(FPS), "-t", f"{ln:.3f}", "-i", str(p)]
+    for i, lst in enumerate(lists):
+        cmd += ["-f", "concat", "-safe", "0", "-i", str(lst)]
     cmd += ["-i", str(audio)]
     fc = []
     for i, d in enumerate(durs):
-        frames = int((d + XFADE) * FPS) + 2
-        rate = 0.10 / frames
-        z = f"min(1+{rate:.6f}*on,1.10)" if (look["zoom_in"] ^ (i % 2 == 1)) else f"max(1.10-{rate:.6f}*on,1)"
-        fc.append(f"[{i}:v]scale={int(W * 1.25)}:{int(H * 1.25)},zoompan=z='{z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS},setsar=1,format=yuv420p[v{i}]")
+        ln = d + (XFADE if i < len(durs) - 1 else 0)
+        frames = int(ln * FPS) + 2
+        rate = 0.06 / frames
+        z = f"min(1+{rate:.6f}*on,1.06)" if (look["zoom_in"] ^ (i % 2 == 1)) else f"max(1.06-{rate:.6f}*on,1)"
+        fc.append(f"[{i}:v]fps={FPS},trim=duration={ln:.3f},setpts=PTS-STARTPTS,scale={int(W * 1.12)}:{int(H * 1.12)},"
+                  f"zoompan=z='{z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS},setsar=1,format=yuv420p[v{i}]")
     prev = "v0"
     for i in range(1, len(pngs)):
         tr = look["transitions"][(i - 1) % len(look["transitions"])]
@@ -306,11 +433,25 @@ def make_video(cfg: dict, story: dict, look: dict, out: Path) -> float:
     fc.append(f"[{prev}][bar]overlay=x='-w+w*t/{D:.3f}':y=0:shortest=1[pb]")
     ass_path = str(ass).replace(":", r"\:")
     fc.append(f"[pb]subtitles='{ass_path}':fontsdir='{FONT_DIR}'[vout]")
-    cmd += ["-filter_complex", ";".join(fc), "-map", "[vout]", "-map", f"{len(pngs)}:a",
+    # tiếng "vút" nhỏ ở mỗi lần chuyển cảnh cho video có nhịp
+    na = len(lists)
+    nw = len(starts) - 1
+    if nw > 0:
+        fc.append(f"anoisesrc=d=0.45:color=pink:amplitude=0.5:r=44100,highpass=f=700,lowpass=f=7000,"
+                  f"afade=t=in:d=0.18,afade=t=out:st=0.18:d=0.27,volume=0.16,asplit={nw}" + "".join(f"[w{k}]" for k in range(nw)))
+        for k in range(nw):
+            ms = max(int((starts[k + 1] - 0.2) * 1000), 0)
+            fc.append(f"[w{k}]adelay={ms}|{ms}[wd{k}]")
+        fc.append(f"[{na}:a]aresample=44100,aformat=channel_layouts=stereo[voice]")
+        fc.append("[voice]" + "".join(f"[wd{k}]" for k in range(nw)) + f"amix=inputs={nw + 1}:duration=first:normalize=0[aout]")
+        amap = "[aout]"
+    else:
+        amap = f"{na}:a"
+    cmd += ["-filter_complex", ";".join(fc), "-map", "[vout]", "-map", amap,
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-af", "apad", "-t", f"{D:.3f}", "-movflags", "+faststart", str(out)]
+            "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-t", f"{D:.3f}", "-movflags", "+faststart", str(out)]
     subprocess.run(cmd, check=True)
-    for f in pngs + [ass, audio]:
+    for f in pngs + lists + [ass, audio]:
         f.unlink(missing_ok=True)
     return D
 

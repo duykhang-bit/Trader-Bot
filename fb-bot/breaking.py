@@ -86,11 +86,17 @@ def relevant(i: dict) -> bool:
     return any(k in t for k in KEYWORDS)
 
 
+CHART: dict = {}  # dữ liệu vẽ chart cho video (không đưa vào prompt AI)
+
+
 def btc_snapshot() -> dict:
     k = futures_klines("5m", None, 300)
     last = float(k["close"].iloc[-1])
     h1 = float(k["close"].iloc[-13])
     h24 = float(k["close"].iloc[-288]) if len(k) >= 288 else float(k["close"].iloc[0])
+    CHART["series"] = [float(x) for x in k["close"].iloc[-72:]]
+    k15 = futures_klines("15m", None, 64)
+    CHART["ohlc"] = [tuple(map(float, r)) for r in k15[["open", "high", "low", "close"]].itertuples(index=False)]
     return {"price": round(last), "chg_1h": round((last - h1) / h1 * 100, 2), "chg_24h": round((last - h24) / h24 * 100, 2)}
 
 
@@ -186,8 +192,9 @@ Câu hook phải KHÁC HẲN các hook đã dùng:
 Trả về JSON đúng dạng:
 {{"hook": "câu hook ≤ 9 từ (hiện chữ to trên màn hình)", "hook_sub": "≤ 7 từ",
  "hook_say": "lời đọc cảnh hook, 1-2 câu ngắn, gây tò mò",
- "what": ["2-3 ý ngắn ≤ 9 từ: chuyện gì xảy ra"], "what_say": "lời đọc",
- "why": ["2-3 ý ngắn ≤ 9 từ: vì sao quan trọng với crypto"], "why_say": "lời đọc",
+ "what": ["3 ý ≤ 10 từ: chuyện gì xảy ra, có tên/con số cụ thể từ bài"], "what_say": "lời đọc kể chi tiết sự việc, 2-3 câu",
+ "facts": ["2-3 con số / chi tiết đáng chú ý nhất trong bài, ≤ 8 từ, phải có số"], "facts_say": "lời đọc giải thích ý nghĩa các con số",
+ "why": ["3 ý ≤ 10 từ: vì sao quan trọng với crypto (cơ chế)"], "why_say": "lời đọc giải thích cơ chế, 2-3 câu",
  "btc_say": "1 câu đọc giá BTC lúc này ({video.vn_num(btc['price'])} đô, {btc['chg_1h']:+} phần trăm 1 giờ)",
  "todo": ["2-3 việc anh em nên làm ≤ 9 từ"], "todo_say": "lời đọc",
  "cta": "≤ 6 từ kêu follow", "cta_say": "1 câu kêu follow Page tự nhiên"}}
@@ -197,16 +204,20 @@ KHÔNG tự đưa ra mức giá, stop loss, mục tiêu giá nào ngoài giá BT
 BÀI TIN NÓNG:
 {post}""", temperature=0.9, json_mode=True)
     j = bot.extract_json(raw)
-    need = ("hook", "hook_say", "what", "what_say", "why", "why_say", "btc_say", "todo", "todo_say", "cta", "cta_say")
+    need = ("hook", "hook_say", "what", "what_say", "facts", "facts_say", "why", "why_say", "btc_say", "todo", "todo_say", "cta", "cta_say")
     if not j or not all(j.get(k) for k in need):
         return None
     col = "g" if btc["chg_1h"] >= 0 else "r"
     return {"hook": j["hook"], "scenes": [
         {"type": "hook", "text": j["hook"], "sub": j.get("hook_sub", ""), "say": j["hook_say"]},
         {"type": "bullets", "title": "Chuyện gì xảy ra", "items": [[x, "a"] for x in j["what"][:3]], "say": j["what_say"]},
-        {"type": "bullets", "title": "Vì sao quan trọng", "items": [[x, "h"] for x in j["why"][:3]], "say": j["why_say"]},
-        {"type": "number", "title": "BTC lúc này", "value": f"${btc['price']:,}", "sub": f"{btc['chg_1h']:+.2f}% 1 giờ · {btc['chg_24h']:+.2f}% 24 giờ",
+        {"type": "bullets", "title": "Con số đáng chú ý", "items": [[x, "h"] for x in j["facts"][:3]], "say": j["facts_say"]},
+        {"type": "bullets", "title": "Vì sao quan trọng", "items": [[x, "a"] for x in j["why"][:3]], "say": j["why_say"]},
+        {"type": "number", "title": "BTC lúc này", "value": f"${btc['price']:,}", "num": btc["price"], "fmt": "${:,.0f}",
+         "sub": f"{btc['chg_1h']:+.2f}% 1 giờ · {btc['chg_24h']:+.2f}% 24 giờ", "series": CHART.get("series", []),
          "color": col, "say": j["btc_say"]},
+        {"type": "candles", "title": "BTC 16 giờ qua (nến 15 phút)", "ohlc": CHART.get("ohlc", []), "levels": [],
+         "sub": "Giá phản ứng thế nào với tin", "say": "Nhìn chart 16 giờ qua để thấy giá đang phản ứng ra sao."},
         {"type": "bullets", "title": "Anh em nên làm gì", "items": [[x, "g"] for x in j["todo"][:3]], "say": j["todo_say"]},
         {"type": "cta", "text": j["cta"], "say": j["cta_say"]},
     ]}

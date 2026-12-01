@@ -236,12 +236,18 @@ DỮ LIỆU: {json.dumps(facts, ensure_ascii=False)}""", temperature=0.9, json_m
              "tip": ["Mỗi lệnh 1-2% tài khoản", "Luôn đặt stop loss", "Chờ giá về vùng entry"], "tip_say": "Nhớ quản lý vốn, luôn đặt stop loss.",
              "cta": "Tối nay 21h chấm kèo", "cta_say": "Tối nay 21 giờ mình chấm kèo, follow Page để xem kết quả nhé."}
     col = "g" if btc["change_24h"] >= 0 else "r"
+    k4 = bot.klines("BTCUSDT", "4h", 48)
+    ohlc = [tuple(map(float, r)) for r in k4[["open", "high", "low", "close"]].itertuples(index=False)]
     scenes = [
         {"type": "hook", "text": j["hook"], "sub": j.get("hook_sub", ""), "say": j["hook_say"]},
-        {"type": "number", "title": "Bitcoin sáng nay", "value": f"${btc['price']:,.0f}", "sub": f"{btc['change_24h']:+.2f}% 24 giờ · xu hướng 4H {b['trend_4h']}",
+        {"type": "number", "title": "Bitcoin sáng nay", "value": f"${btc['price']:,.0f}", "num": btc["price"], "fmt": "${:,.0f}",
+         "sub": f"{btc['change_24h']:+.2f}% 24 giờ · xu hướng 4H {b['trend_4h']}", "series": [c[3] for c in ohlc[-36:]],
          "color": col, "say": j["price_say"]},
+        {"type": "bars", "title": "Thị trường 24 giờ", "items": [(t["symbol"], t["change_24h"]) for t in data["prices"]],
+         "say": "Cả thị trường 24 giờ qua: " + ", ".join(f"{t['symbol']} {t['change_24h']:+.1f} phần trăm" for t in data["prices"]) + "."},
         {"type": "bullets", "title": "Tin cần biết", "items": [[x, "a"] for x in j["news"][:3]], "say": j["news_say"]},
-        {"type": "chart", "title": "Chart BTC 4H", "image": str(day / "chart.png"), "sub": f"RSI {b['rsi_4h']} · vùng thanh lý đã vẽ sẵn", "say": ""},
+        {"type": "candles", "title": "BTC khung 4H", "ohlc": ohlc, "sub": f"Xu hướng {b['trend_4h']} · RSI {b['rsi_4h']}",
+         "levels": [(p["entry_from"], "Entry", "h"), (p["stop_loss"], "SL", "r"), (p["tp2"], "TP", "g")], "say": ""},
         {"type": "plan", "side": p["side"], "entry": p["entry_from"], "sl": p["stop_loss"], "tp1": p["tp1"], "tp2": p["tp2"],
          "sub": j.get("plan_sub", ""), "say": j["plan_say"]},
     ]
@@ -251,7 +257,7 @@ DỮ LIỆU: {json.dumps(facts, ensure_ascii=False)}""", temperature=0.9, json_m
     scenes += [{"type": "bullets", "title": "Lời khuyên hôm nay", "items": [[x, "g"] for x in j["tip"][:3]], "say": j["tip_say"]},
                {"type": "cta", "text": j["cta"], "say": j["cta_say"]}]
     # cảnh chart không có lời: ghép lời giá vào để cảnh vẫn có thời lượng
-    scenes[3]["say"] = "Nhìn chart khung 4 giờ, xu hướng đang " + b["trend_4h"] + "."
+    scenes[4]["say"] = "Nhìn chart khung 4 giờ, xu hướng đang " + b["trend_4h"] + ", vùng vào lệnh đã đánh dấu trên chart."
     return {"hook": j["hook"], "scenes": scenes, "side": side, "plan": p}
 
 
