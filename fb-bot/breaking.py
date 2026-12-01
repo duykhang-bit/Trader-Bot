@@ -75,8 +75,14 @@ def fetch_items() -> list[dict]:
     return list(uniq.values())
 
 
+NOISE = ("prediction market", "price range on", "price at ", "vote:", "sponsored", "giveaway", "airdrop")
+NOISE_SOURCES = ("robinhood",)
+
+
 def relevant(i: dict) -> bool:
     t = (i["title"] + " " + i["desc"]).lower()
+    if any(n in t for n in NOISE) or i["source"].lower().startswith(NOISE_SOURCES):
+        return False
     return any(k in t for k in KEYWORDS)
 
 
@@ -209,7 +215,7 @@ def run(dry: bool) -> int:
         save_state(st)
         log.info("Lần đầu: ghi nhận %d tin hiện có, từ lượt sau mới đăng tin mới", len(new))
         return 0
-    cands = [i for i in new if relevant(i)][:25]
+    cands = sorted([i for i in new if relevant(i)], key=lambda x: x["age_min"])[:40]
     if not cands:
         save_state(st)
         return 0
