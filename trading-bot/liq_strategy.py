@@ -55,6 +55,10 @@ class SplitPosition:
     filled2:      bool  = False
     sl_placed:    bool  = False
     tp_placed:    bool  = False
+    leg1_client_id: str = ""
+    leg2_client_id: str = ""
+    leg1_order_id: int | None = None
+    leg2_order_id: int | None = None
     open_time:    float = field(default_factory=time.time)
 
 

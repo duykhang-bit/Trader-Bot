@@ -24,6 +24,16 @@ _config = None
 _exchange = None
 _ledger = None
 _protected_pending_file_lock = threading.Lock()
+_runtime_settings_lock = threading.RLock()
+
+def _persist_runtime_settings(updates: dict):
+    """Persist first, then apply the same validated snapshot to runtime."""
+    from runtime_settings import save_updates, apply
+    with _runtime_settings_lock:
+        saved = save_updates(updates)
+        apply(_config, saved)
+        return saved
+
 
 
 def _normalize_protected_pending_symbol(raw: str) -> str:
@@ -6759,45 +6769,22 @@ def _get_pending_watch_safe():
 
 @app.route("/api/toggle", methods=["POST"])
 def api_toggle():
-    """Pause/Resume bot trading.
-
-    Model: chỉ bật/tắt cờ `paused`. KHÔNG đụng `running` (running=True suốt vòng đời process).
-    - paused=True  → các thread trade skip (không vào lệnh mới), thread bảo vệ/hạ tầng vẫn chạy.
-    - paused=False → trade lại bình thường.
-    """
-    with _lock:
-        current = _state.get("running", True)
-        is_paused = _state.get("paused", False)
-
-    if not current or is_paused:
-        # Đang tắt/paused → START: gọi callback tạo lại TẤT CẢ thread (bao gồm Telegram)
-        restart_fn = _state.get("_restart_fn")
-        if restart_fn:
-            try:
-                with _lock:
-                    _state["running"] = True
-                    _state["paused"]  = False
-                restart_fn()
-                return jsonify({"ok": True, "msg": "Bot started ✅", "running": True})
-            except Exception as e:
-                return jsonify({"ok": False, "msg": f"Start failed: {e}", "running": False})
-        else:
-            with _lock:
-                _state["running"] = True
-                _state["paused"]  = False
-            return jsonify({"ok": True, "msg": "Bot resumed", "running": True})
-    else:
-        # Serialize Pause against the same boundary used by every automated
-        # order. When this response returns, no in-flight gate can submit later.
-        from contextlib import nullcontext
-        submit_lock = _state.get("_entry_submit_lock")
-        with (submit_lock if submit_lock is not None else nullcontext()):
-            with _lock:
-                _state["running"] = False
-                _state["paused"]  = True
-        logger.info("Bot paused via web (submit gate drained; running=False)")
-        return jsonify({"ok": True, "msg": "Bot paused ⏸ (tắt hết)", "running": False})
-
+    """Toggle trading only; process-lifetime protection workers stay alive."""
+    from contextlib import nullcontext
+    submit_lock = _state.get("_entry_submit_lock")
+    with (submit_lock if submit_lock is not None else nullcontext()):
+        with _lock:
+            paused = bool(_state.get("paused", False))
+            _state["running"] = True
+            _state["paused"] = not paused
+            now_paused = _state["paused"]
+    logger.info(f"Bot {'paused' if now_paused else 'resumed'} via web")
+    return jsonify({
+        "ok": True,
+        "msg": "Bot paused ⏸" if now_paused else "Bot resumed ✅",
+        "running": not now_paused,
+        "paused": now_paused,
+    })
 
 def _save_coins_to_config(coins: list):
     """Ghi danh sách coins vào watchlist.json để persist khi restart (không bị git pull ghi đè)."""
@@ -7316,68 +7303,69 @@ def _api_pump_state_inner():
     # Build coin rows với pump score nếu có
     rows = []
     for sym in watch:
-        # Lấy giá từ state prices (WebSocket realtime)
-        # WS đã subscribe cả pump_watch_coins trong price_ws_streamer
-        # nên prices dict luôn có giá mới nhất cho pump coins
         price = prices.get(sym, 0)
-        # Tìm signal gần nhất cho coin này
-        sig_d = next((s for s in reversed(signals) if s.get("symbol") == sym), None)
-        # Ưu tiên pump_alerts (pump đang lên) nếu chưa có confirmed top
-        alert_d = pump_alerts.get(sym)
+        sig = next((item for item in reversed(signals) if item.get("symbol") == sym), None)
+        alert = pump_alerts.get(sym)
+        now = time.time()
 
-        # ── Reset score nếu giá đã giảm xa khỏi đỉnh ──────────────
-        effective_score = 0
-        effective_pump_pct = 0
-        is_stale = False
-        if sig_d:
-            entry_p   = sig_d.get("entry_price", 0)
-            sig_score = sig_d.get("score", 0)
-            sig_pump  = sig_d.get("pump_pct", 0)
-            sig_ts    = sig_d.get("timestamp", 0)
-            age_min   = (time.time() - sig_ts) / 60 if sig_ts else 999
+        sig_stale = False
+        if sig:
+            sig_entry = float(sig.get("entry_price", 0) or 0)
+            sig_age = (now - float(sig.get("timestamp", 0) or 0)) / 60
+            sig_stale = (
+                (sig_entry > 0 and price > 0 and price < sig_entry * 0.95)
+                or (sig_age > 30 and not sig.get("is_pump_top", False))
+            )
+        alert_stale = False
+        if alert:
+            alert_price = float(alert.get("price", 0) or 0)
+            alert_age = (now - float(alert.get("ts", 0) or 0)) / 60
+            alert_stale = (
+                (alert_price > 0 and price > 0 and price < alert_price * 0.95)
+                or alert_age > 15
+            )
 
-            price_dropped  = entry_p > 0 and price > 0 and price < entry_p * 0.95
-            timed_out      = age_min > 30 and not sig_d.get("is_pump_top", False)
-            is_stale       = price_dropped or timed_out
+        if sig_stale or alert_stale:
+            with _lock:
+                if sig_stale:
+                    _state["pump_signals"] = [
+                        item for item in _state.get("pump_signals", [])
+                        if item.get("symbol") != sym
+                    ]
+                if alert_stale:
+                    _state.get("pump_alerts", {}).pop(sym, None)
+            if sig_stale:
+                sig = None
+            if alert_stale:
+                alert = None
 
-            if is_stale:
-                effective_score    = 0
-                effective_pump_pct = 0
-            else:
-                effective_score    = sig_score
-                effective_pump_pct = sig_pump
-
-        # Xóa pump_alert nếu stale — tránh hiện "Đang pump!" khi giá đã giảm
-        if is_stale:
-            pump_alerts.pop(sym, None)
-        # Cũng check alert_d: nếu giá đã giảm > 5% từ giá alert → stale alert
-        if alert_d and price > 0:
-            alert_price = alert_d.get("price", 0)
-            alert_ts    = alert_d.get("ts", 0)
-            alert_age   = (time.time() - alert_ts) / 60 if alert_ts else 999
-            if (alert_price > 0 and price < alert_price * 0.95) or alert_age > 15:
-                alert_d = None  # bỏ qua alert cũ này
-
+        candidates = []
+        if sig:
+            candidates.append((float(sig.get("timestamp", 0) or 0), "signal", sig))
+        if alert:
+            candidates.append((float(alert.get("ts", 0) or 0), "alert", alert))
+        _event_ts, source, event = max(candidates, default=(0.0, "none", {}), key=lambda item: item[0])
+        is_signal = source == "signal"
         rows.append({
-            "symbol":      sym,
-            "price":       price,
-            "pump_pct":    effective_pump_pct if sig_d else (alert_d["pump_pct"] if alert_d else 0),
-            "score":       effective_score if sig_d else (alert_d["score"] if alert_d else 0),
-            "change_24h":  cache.get(sym, {}).get("change_pct", 0),
-            "change_raw":  cache.get(sym, {}).get("change_pct", 0),
-            "is_top":      sig_d["is_pump_top"] if sig_d and not is_stale else False,
-            # is_alert = True khi có signal pump bất kỳ (dù chưa là top)
-            "is_alert":    (not sig_d["is_pump_top"] and effective_pump_pct > 2) if sig_d and not is_stale else bool(alert_d and not is_stale),
-            "is_stale":    is_stale,            "rsi":         sig_d["rsi"]            if sig_d else (alert_d["rsi"]         if alert_d else 0),
-            "vol_ratio":   sig_d["volume_ratio"]   if sig_d else (alert_d.get("vol_ratio", 0) if alert_d else 0),
-            "entry":       sig_d["entry_price"]    if sig_d else (alert_d["price"]       if alert_d else 0),
-            "sl":          sig_d["sl_price"]       if sig_d else 0,
-            "tp1":         sig_d["tp1_price"]      if sig_d else 0,
-            "signals":     sig_d["signals"]        if sig_d and not is_stale else ([alert_d["reason"]] if alert_d else []),
-            "ts":          sig_d["timestamp"]      if sig_d else (alert_d["ts"]          if alert_d else 0),
-            "alert_reason": alert_d["reason"] if alert_d and not (sig_d and sig_d.get("is_pump_top")) else "",
+            "symbol": sym,
+            "price": price,
+            "pump_pct": float(event.get("pump_pct", 0) or 0),
+            "score": float(event.get("score", 0) or 0),
+            "change_24h": cache.get(sym, {}).get("change_pct", 0),
+            "change_raw": cache.get(sym, {}).get("change_pct", 0),
+            "is_top": bool(event.get("is_pump_top", False)) if is_signal else False,
+            "is_alert": bool(event) and not (is_signal and event.get("is_pump_top", False)),
+            "is_stale": False,
+            "rsi": float(event.get("rsi", 0) or 0),
+            "vol_ratio": float(event.get("volume_ratio", event.get("vol_ratio", 0)) or 0),
+            "entry": float(event.get("entry_price", event.get("price", 0)) or 0),
+            "sl": float(event.get("sl_price", 0) or 0) if is_signal else 0,
+            "tp1": float(event.get("tp1_price", 0) or 0) if is_signal else 0,
+            "signals": list(event.get("signals", [])) if is_signal else ([event.get("reason", "")] if event else []),
+            "ts": _event_ts,
+            "alert_reason": event.get("reason", "") if source == "alert" else "",
+            "event_source": source,
         })
-
     return jsonify({
         "ok":         True,
         "status":     status,
@@ -7497,13 +7485,12 @@ def api_pump_toggle_auto():
     data    = request.get_json() or {}
     enabled = bool(data.get("enabled", False))
     try:
-        import config as _cfg
-        _cfg.PUMP_AUTO_SHORT = enabled
-        # Tắt soft mode khi bật hard mode
+        updates = {"PUMP_AUTO_SHORT": enabled}
         if enabled:
-            _cfg.PUMP_AUTO_SHORT_SOFT = False
-    except Exception:
-        pass
+            updates["PUMP_AUTO_SHORT_SOFT"] = False
+        _persist_runtime_settings(updates)
+    except Exception as exc:
+        return jsonify({"ok": False, "msg": f"Không thể lưu: {exc}"}), 500
     msg = "🔴 AUTO SHORT (Mạnh) bật — score≥75, pump≥20%, RSI≥72" if enabled \
           else "⏸ AUTO SHORT tắt — chỉ gửi Telegram alert"
     logger.info(f"[PumpRadar] PUMP_AUTO_SHORT = {enabled}")
@@ -7518,10 +7505,9 @@ def api_pump_set_min_score():
     score = int(data.get("score", 50))
     score = max(30, min(90, score))
     try:
-        import config as _cfg
-        _cfg.PUMP_TOP_MIN_SCORE = score
-    except Exception:
-        pass
+        _persist_runtime_settings({"PUMP_TOP_MIN_SCORE": score})
+    except Exception as exc:
+        return jsonify({"ok": False, "msg": f"Không thể lưu: {exc}"}), 500
     return jsonify({"ok": True, "msg": f"Pump min score = {score}", "score": score})
 
 
@@ -7614,13 +7600,12 @@ def api_pump_toggle_soft():
     data    = request.get_json() or {}
     enabled = bool(data.get("enabled", False))
     try:
-        import config as _cfg
-        _cfg.PUMP_AUTO_SHORT_SOFT = enabled
-        # Tắt hard mode khi bật soft mode
+        updates = {"PUMP_AUTO_SHORT_SOFT": enabled}
         if enabled:
-            _cfg.PUMP_AUTO_SHORT = False
-    except Exception:
-        pass
+            updates["PUMP_AUTO_SHORT"] = False
+        _persist_runtime_settings(updates)
+    except Exception as exc:
+        return jsonify({"ok": False, "msg": f"Không thể lưu: {exc}"}), 500
     msg = "🟡 AUTO SHORT (Nhẹ) bật — score≥60, pump≥15%, RSI≥65 — coin thường" if enabled \
           else "⏸ AUTO SHORT (Nhẹ) tắt"
     logger.info(f"[PumpRadar] PUMP_AUTO_SHORT_SOFT = {enabled}")
@@ -7709,10 +7694,13 @@ def api_entry_offset():
     """Bật/tắt và set Entry Offset % cho scan engine."""
     data = request.get_json() or {}
     try:
+        updates = {}
         if "enabled" in data:
-            _config.ENTRY_OFFSET_ENABLED = bool(data["enabled"])
+            updates["ENTRY_OFFSET_ENABLED"] = bool(data["enabled"])
         if "pct" in data:
-            _config.ENTRY_OFFSET_PCT = max(0.001, min(0.05, float(data["pct"])))
+            updates["ENTRY_OFFSET_PCT"] = max(0.001, min(0.05, float(data["pct"])))
+        if updates:
+            _persist_runtime_settings(updates)
         enabled = getattr(_config, "ENTRY_OFFSET_ENABLED", False)
         pct     = getattr(_config, "ENTRY_OFFSET_PCT", 0.003)
         status  = f"bật {pct*100:.1f}%" if enabled else "tắt"
@@ -8445,10 +8433,9 @@ def api_pump_nhe_toggle_auto():
     data    = request.get_json() or {}
     enabled = bool(data.get("enabled", False))
     try:
-        import config as _cfg
-        _cfg.PUMP_NHE_AUTO_SHORT = enabled
-    except Exception:
-        pass
+        _persist_runtime_settings({"PUMP_NHE_AUTO_SHORT": enabled})
+    except Exception as exc:
+        return jsonify({"ok": False, "msg": f"Không thể lưu: {exc}"}), 500
     msg = (f"🔴 PUMP NHẸ AUTO SHORT bật — score≥{getattr(_config,'PUMP_NHE_MIN_SCORE',50)}, "
            f"rise≥{getattr(_config,'PUMP_NHE_PRICE_RISE_PCT',10)}%") if enabled \
           else "⏸ PUMP NHẸ AUTO SHORT tắt — chỉ alert"
@@ -8492,6 +8479,8 @@ def start_web_dashboard(state, lock, config, port=5555, exchange=None):
     _state = state
     _lock = lock
     _config = config
+    from runtime_settings import apply as _apply_saved_runtime_settings
+    _apply_saved_runtime_settings(_config)
     _exchange = exchange
 
     # Start exactly one account/ledger worker. It serves any durable cache

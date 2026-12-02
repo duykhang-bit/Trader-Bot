@@ -2,6 +2,7 @@
 # MULTI-COIN TRADING BOT — Dashboard + Auto Trade
 # ============================================================
 import atexit
+import hashlib
 import time, logging, os, sys, threading
 
 # Đảm bảo thư mục chứa bot.py luôn có trong sys.path
@@ -76,6 +77,8 @@ except:
     print("⚠️ Could not detect server IP")
 
 import config
+from runtime_settings import apply as _apply_runtime_settings
+_apply_runtime_settings(config)
 from exchange import BinanceFutures
 from indicators import calculate_atr, get_signal
 from scanner import scan_market, run_pump_scan, WATCHLIST, _klines_to_df, _pending_watch
@@ -87,6 +90,8 @@ from pump_entry_coordinator import (
     decide_short_entry,
     detect_bearish_bos_1m,
 )
+from order_ownership import load_records as _load_managed_entries
+from order_ownership import save_records as _save_managed_entries
 
 os.makedirs("logs", exist_ok=True)
 
@@ -171,7 +176,7 @@ state = {
     # --- Liquidation strategy state ---
     "split_positions": {},
     "liq_data":       {},
-    "pending_smart_orders": {},
+    "pending_smart_orders": _load_managed_entries(),
     # JSON-backed list loaded before startup cleanup, so protected app orders
     # survive process restarts as well as scheduled reviewers.
     "protected_pending_order_coins": _load_protected_pending_symbols(),
@@ -373,7 +378,7 @@ def _cancel_all_orders_if_unprotected(exchange, symbol: str, source: str) -> boo
         for order in exchange._get(
             "/fapi/v1/openOrders", {"symbol": symbol}, signed=True
         ):
-            if _is_auto_liq_zone_order(order):
+            if _is_auto_liq_zone_order(order) or _is_managed_entry_order(order):
                 preserved += 1
                 continue
             exchange._delete(
@@ -430,7 +435,8 @@ def _place_entry_order_safely(exchange, symbol: str, side: str, quantity: float,
                               price: float = 0.0, *,
                               client_order_id: str = "",
                               post_only: bool = False,
-                              submit_guard=None) -> dict | None:
+                              submit_guard=None,
+                              allow_existing_symbol: bool = False) -> dict | None:
     """Atomically enforce live/pending capacity before any automated entry.
 
     All realtime pump, CTD, and armed producers use this gate, so a pending
@@ -453,10 +459,13 @@ def _place_entry_order_safely(exchange, symbol: str, side: str, quantity: float,
             if not o.get("reduceOnly", False)
         }
         occupied_symbols = live_symbols | pending_symbols
-        if symbol in occupied_symbols:
+        if symbol in occupied_symbols and not allow_existing_symbol:
             logger.info(f"[EntryGate] Skip {symbol}: live/pending entry exists")
             return False
-        if len(occupied_symbols) >= config.MAX_OPEN_POSITIONS:
+        # Adding a second managed leg to an already-open symbol does not consume
+        # another position slot. A genuinely new symbol still obeys capacity.
+        if (len(occupied_symbols) >= config.MAX_OPEN_POSITIONS
+                and symbol not in occupied_symbols):
             logger.info(
                 f"[EntryGate] Skip {symbol}: capacity "
                 f"{len(occupied_symbols)}/{config.MAX_OPEN_POSITIONS}"
@@ -465,7 +474,8 @@ def _place_entry_order_safely(exchange, symbol: str, side: str, quantity: float,
 
         with _position_close_lock(symbol):
             # Recheck the symbol while serialized with close/partial actions.
-            if _get_live_position_amt(exchange, symbol) != 0:
+            if (_get_live_position_amt(exchange, symbol) != 0
+                    and not allow_existing_symbol):
                 logger.info(f"[EntryGate] Skip {symbol}: live position appeared")
                 return False
             symbol_orders = exchange._get(
@@ -507,8 +517,260 @@ def _place_entry_order_safely(exchange, symbol: str, side: str, quantity: float,
 PUMP_LIMIT_CLIENT_PREFIX = "pump_retest_"
 PUMP_MARKET_CLIENT_PREFIX = "pump_market_"
 AUTO_LIQ_ZONE_CLIENT_PREFIX = "alqz_"
+SCANNER_CLIENT_PREFIX = "scan_"
+SPLIT_LIQ_CLIENT_PREFIX = "splitliq_"
 _PUMP_ACTIVE_STATUSES = {"NEW", "PARTIALLY_FILLED", "FILLED"}
 _PUMP_TERMINAL_STATUSES = {"CANCELED", "EXPIRED", "REJECTED"}
+
+
+def _persist_managed_entries() -> None:
+    with lock:
+        snapshot = {
+            str(key): dict(value)
+            for key, value in state.get("pending_smart_orders", {}).items()
+        }
+    _save_managed_entries(snapshot)
+
+
+def _managed_client_id(prefix: str, symbol: str, strategy: str,
+                       timestamp: float | None = None) -> str:
+    """Create a stable Binance-sized ID from the persisted order intent."""
+    timestamp = time.time_ns() if timestamp is None else int(timestamp * 1_000_000_000)
+    digest = hashlib.sha256(
+        f"{prefix}|{symbol}|{strategy}|{timestamp}".encode("utf-8")
+    ).hexdigest()[:16]
+    return f"{prefix}{digest}"[:36]
+
+
+def _remove_managed_entry(key: str) -> None:
+    with lock:
+        state.setdefault("pending_smart_orders", {}).pop(str(key), None)
+    _persist_managed_entries()
+
+
+def _drop_terminal_split_leg2(symbol: str, key: str, reason: str) -> None:
+    """Stop tracking a canceled leg two without pretending it filled."""
+    if key:
+        _remove_managed_entry(key)
+    with lock:
+        state.setdefault("split_positions", {}).pop(symbol, None)
+    logger.info(
+        f"[LiqEngine] leg2 terminal {symbol}: {reason}; "
+        "retaining already-protected leg1 only"
+    )
+
+
+def _submit_managed_limit(exchange, symbol: str, side: str, quantity: float,
+                          price: float, sl: float, tp: float, strategy: str,
+                          *, prefix: str = SCANNER_CLIENT_PREFIX,
+                          submit_guard=None,
+                          allow_existing_symbol: bool = False):
+    """Persist intent before submitting one centrally gated LIMIT."""
+    ts = time.time()
+    client_id = _managed_client_id(prefix, symbol, strategy, ts)
+    direction = "LONG" if side == "BUY" else "SHORT"
+    record = {
+        "symbol": symbol, "side": direction, "client_order_id": client_id,
+        "order_id": None, "qty": float(quantity), "sl": float(sl),
+        "tp": float(tp), "timestamp": ts, "strategy": strategy,
+    }
+    with lock:
+        state.setdefault("pending_smart_orders", {})[client_id] = record
+    _persist_managed_entries()
+    try:
+        result = _place_entry_order_safely(
+            exchange, symbol, side, quantity, order_type="LIMIT", price=price,
+            client_order_id=client_id, submit_guard=submit_guard,
+            allow_existing_symbol=allow_existing_symbol,
+        )
+    except Exception as placement_exc:
+        # Reconcile by deterministic ID before relinquishing ownership. An
+        # inconclusive query retains durable intent so a late exchange ACK can
+        # never become an orphaned entry.
+        try:
+            result = exchange._get(
+                "/fapi/v1/order",
+                {"symbol": symbol, "origClientOrderId": client_id}, signed=True,
+            )
+        except Exception as reconcile_exc:
+            absent = (
+                "-2013" in str(reconcile_exc)
+                or "does not exist" in str(reconcile_exc).lower()
+            )
+            if absent:
+                _remove_managed_entry(client_id)
+                raise placement_exc
+            logger.critical(
+                f"[ManagedEntry] submit outcome unknown; retaining {client_id}: "
+                f"{reconcile_exc}"
+            )
+            result = {
+                "status": "UNKNOWN",
+                "clientOrderId": client_id,
+                "price": price,
+            }
+    if not result:
+        _remove_managed_entry(client_id)
+        return False
+    with lock:
+        owned = state.setdefault("pending_smart_orders", {}).get(client_id)
+        if owned is not None:
+            owned["order_id"] = result.get("orderId")
+            owned["price"] = float(result.get("price", 0) or price)
+    _persist_managed_entries()
+    result = dict(result)
+    result.setdefault("clientOrderId", client_id)
+    return result
+
+
+def _managed_order_params(info: dict) -> dict:
+    params = {"symbol": info["symbol"]}
+    if info.get("order_id") is not None:
+        params["orderId"] = info["order_id"]
+    else:
+        params["origClientOrderId"] = info["client_order_id"]
+    return params
+
+
+def _protect_managed_fill(exchange, notifier, key: str, info: dict,
+                          order_state: dict | None = None) -> bool:
+    """Cancel an exact remainder and protect authoritative live quantity."""
+    params = _managed_order_params(info)
+    status = str((order_state or {}).get("status", "")).upper()
+    if status in {"NEW", "PARTIALLY_FILLED"}:
+        try:
+            reconciled = exchange._delete("/fapi/v1/order", params)
+        except Exception:
+            try:
+                reconciled = exchange._get("/fapi/v1/order", params, signed=True)
+            except Exception as exc:
+                logger.critical(f"[ManagedEntry] unresolved remainder {key}: {exc}")
+                return False
+        status = str((reconciled or {}).get("status", "")).upper()
+        if status in {"NEW", "PARTIALLY_FILLED"}:
+            logger.critical(f"[ManagedEntry] remainder still active {key}")
+            return False
+
+    symbol = info["symbol"]
+    live_amt = _get_live_position_amt(exchange, symbol)
+    if live_amt == 0:
+        if status in _PUMP_TERMINAL_STATUSES or status == "FILLED":
+            _remove_managed_entry(key)
+            return True
+        return False
+    expected_long = info["side"] == "LONG"
+    if (live_amt > 0) != expected_long:
+        logger.critical(f"[ManagedEntry] side mismatch {symbol}; flattening")
+        if _recover_unprotected_position(exchange, notifier, symbol, "ManagedEntrySide"):
+            _remove_managed_entry(key)
+        return False
+
+    qty = abs(live_amt)
+    close_side = "SELL" if live_amt > 0 else "BUY"
+    if str(info.get("strategy", "")).startswith("split_liq_"):
+        _cancel_reduce_only_orders(exchange, symbol, "SplitLiqProtectionRefresh")
+    sl_ok = bool(info.get("protection_verified", False))
+    if not sl_ok:
+        for _attempt in range(3):
+            try:
+                placed = exchange.place_stop_loss_order(
+                    symbol, close_side, qty, float(info["sl"])
+                )
+                sl_ok = _order_was_accepted(placed)
+                if sl_ok:
+                    break
+            except Exception as exc:
+                logger.warning(f"[ManagedEntry] SL attempt {_attempt + 1} {symbol}: {exc}")
+                time.sleep(0.3)
+    if not sl_ok:
+        if _recover_unprotected_position(exchange, notifier, symbol, "ManagedEntry"):
+            _remove_managed_entry(key)
+        return False
+
+    tp_ok = False
+    try:
+        tp_result = exchange.place_take_profit_order(
+            symbol, close_side, qty, float(info["tp"])
+        )
+        tp_ok = _order_was_accepted(tp_result)
+    except Exception as exc:
+        logger.warning(f"[ManagedEntry] TP pending repair {symbol}: {exc}")
+    if not tp_ok:
+        # The position has a verified SL, but retain durable ownership so the
+        # monitor retries TP without suppressing repair via the cooldown.
+        with lock:
+            current = state.setdefault("pending_smart_orders", {}).get(key)
+            if current is not None:
+                current["protection_verified"] = True
+                current["protected_qty"] = qty
+        _persist_managed_entries()
+        return True
+
+    with lock:
+        state.setdefault("_sltp_cooldown", {})[symbol] = time.time()
+    _remove_managed_entry(key)
+    return True
+
+
+def _reconcile_managed_entries_on_startup(exchange, notifier) -> int:
+    """Restore valid owned entries; protect fills and never touch manual IDs."""
+    with lock:
+        owned = dict(state.get("pending_smart_orders", {}))
+    reconciled = 0
+    for key, info in owned.items():
+        try:
+            order = exchange._get(
+                "/fapi/v1/order", _managed_order_params(info), signed=True
+            )
+            executed = float(order.get("executedQty", 0) or 0)
+            status = str(order.get("status", "")).upper()
+            if executed > 0 or status == "FILLED":
+                _protect_managed_fill(exchange, notifier, key, info, order)
+            elif status in _PUMP_TERMINAL_STATUSES:
+                _remove_managed_entry(key)
+            else:
+                reconciled += 1  # active, metadata remains durable
+        except Exception as exc:
+            # If the exact order vanished but exposure exists, metadata still
+            # supplies the intended protection. Otherwise terminally remove it.
+            try:
+                if _get_live_position_amt(exchange, info["symbol"]) != 0:
+                    _protect_managed_fill(exchange, notifier, key, info, {"status": "FILLED"})
+                else:
+                    _remove_managed_entry(key)
+            except Exception:
+                logger.critical(f"[ManagedEntry] startup unresolved {key}: {exc}")
+                raise RuntimeError(f"unresolved managed entry {key}") from exc
+    known_ids = {str(info.get("client_order_id", "")) for info in owned.values()}
+    try:
+        exchange_orders = exchange._get("/fapi/v1/openOrders", signed=True)
+    except Exception as exc:
+        raise RuntimeError("cannot enumerate managed entries at startup") from exc
+    for order in exchange_orders:
+        if not _is_managed_entry_order(order):
+            continue
+        client_id = str(order.get("clientOrderId") or order.get("origClientOrderId") or "")
+        if client_id in known_ids:
+            continue
+        symbol = str(order.get("symbol", ""))
+        logger.critical(
+            f"[ManagedEntry] {symbol}/{client_id} lacks trustworthy metadata; exact cancel"
+        )
+        cancelled = exchange._delete(
+            "/fapi/v1/order", {"symbol": symbol, "orderId": order.get("orderId")}
+        )
+        executed = float((cancelled or {}).get("executedQty", 0) or 0)
+        if executed > 0 or _get_live_position_amt(exchange, symbol) != 0:
+            if not _recover_unprotected_position(
+                exchange, notifier, symbol, "ManagedStartupMetadata"
+            ):
+                raise RuntimeError(f"cannot flatten untrusted managed entry {symbol}")
+    return reconciled
+
+
+def _is_managed_entry_order(order: dict) -> bool:
+    client_id = str(order.get("clientOrderId") or order.get("origClientOrderId") or "")
+    return client_id.startswith((SCANNER_CLIENT_PREFIX, SPLIT_LIQ_CLIENT_PREFIX))
 
 
 def _is_auto_liq_zone_order(order: dict) -> bool:
@@ -4430,31 +4692,14 @@ def scan_engine(exchange, notifier):
                                         state.get("armed_entries", {}).pop(a_sym, None)
                                     logger.info(f"[Armed] ⏰ EXPIRED {a_sym} at promote submit boundary")
                                     continue
-                                placed_order = _place_entry_order_safely(
+                                placed_order = _submit_managed_limit(
                                     exchange, a_sym, a_info["side"], qty,
-                                    order_type="LIMIT", price=final_entry,
+                                    final_entry, final_sl, final_tp,
+                                    strategy="armed_promote",
                                     submit_guard=lambda info=a_info: not _armed_is_expired(info),
                                 )
                                 if not placed_order:
                                     continue
-                                order_id = placed_order.get("orderId")
-                                if order_id is not None:
-                                    with lock:
-                                        state.setdefault("pending_smart_orders", {})[
-                                            str(order_id)
-                                        ] = {
-                                            "symbol": a_sym,
-                                            "side": a_info["signal"],
-                                            "qty": qty,
-                                            "sl": final_sl,
-                                            "tp": final_tp,
-                                            "ts": time.time(),
-                                        }
-                                else:
-                                    logger.warning(
-                                        f"[Promote] No orderId returned for {a_sym}; "
-                                        "auto_sltp will handle protection after fill"
-                                    )
                                 with lock:
                                     state.get("armed_entries", {}).pop(a_sym, None)
                                 limit_count += 1
@@ -4914,32 +5159,12 @@ def scan_engine(exchange, notifier):
                             qty = calc_qty(bal, entry_price, sl, symbol=best.symbol, exchange=exchange)
                             if qty * entry_price < 5.0:
                                 qty = round(5.0 / entry_price + 0.001, 3)
-                            placed = _place_entry_order_safely(
-                                exchange, best.symbol, side, qty,
-                                order_type="LIMIT", price=entry_price,
+                            placed = _submit_managed_limit(
+                                exchange, best.symbol, side, qty, entry_price,
+                                sl, tp, strategy="scanner_liquidity",
                             )
                             if not placed:
                                 raise RuntimeError("central entry gate blocked LIMIT")
-
-                            # Lưu pending_smart_orders để monitor đặt SL/TP khi fill
-                            try:
-                                open_orders = exchange._get("/fapi/v1/openOrders",
-                                                           {"symbol": best.symbol}, signed=True)
-                                entry_orders = [o for o in open_orders
-                                               if not o.get("reduceOnly", False)
-                                               and o.get("type") == "LIMIT"
-                                               and o.get("symbol") == best.symbol]
-                                with lock:
-                                    psm = state.setdefault("pending_smart_orders", {})
-                                    for o in entry_orders:
-                                        oid = str(o["orderId"])
-                                        psm[oid] = {
-                                            "symbol": best.symbol, "side": best.signal,
-                                            "qty": float(o.get("origQty", qty)),
-                                            "sl": sl, "tp": tp, "ts": time.time(),
-                                        }
-                            except Exception:
-                                pass
 
                             logger.info(f"[LiqLimit] LIMIT {side} {best.symbol} @ {entry_price:.6f} qty={qty}")
                         except Exception as e:
@@ -6050,107 +6275,141 @@ def liq_engine(exchange, notifier, liq_tracker: LiquidationTracker):
             side_market = "BUY"  if sp.direction == "LONG"  else "SELL"
             side_close  = "SELL" if sp.direction == "LONG"  else "BUY"
 
-            # ── Lệnh 1 chưa khớp → đặt LIMIT order nếu chưa có ──
+            # Each split leg is an exact, durable managed order. A partial
+            # execution is treated as exposure immediately, never as "pending".
             if not sp.filled1:
-                # Check xem đã đặt limit order chưa
-                if not hasattr(sp, 'limit1_placed') or not sp.limit1_placed:
+                if not sp.leg1_client_id:
                     try:
                         exchange.set_leverage(sym, config.LEVERAGE)
-                        # Đặt LIMIT order tại entry1 (KHÔNG vào MARKET)
-                        exchange.place_limit_order(sym, side_market, sp.qty1, sp.entry1)
-                        with lock:
-                            state["split_positions"][sym].limit1_placed = True
-                        logger.info(f"[LiqEngine] LIMIT order1 placed {sym} @ {sp.entry1}")
-                    except Exception as e:
-                        logger.error(f"[LiqEngine] LIMIT order1 failed {sym}: {e}")
-                
-                # Check xem limit order đã khớp chưa
-                try:
-                    orders = exchange._get("/fapi/v1/openOrders", {"symbol": sym}, signed=True)
-                    limit_orders = [o for o in orders if o.get("type") == "LIMIT" and not o.get("reduceOnly")]
-                    # Nếu không còn limit order → đã khớp
-                    if not limit_orders and hasattr(sp, 'limit1_placed') and sp.limit1_placed:
-                        with lock:
-                            state["split_positions"][sym].filled1 = True
-                            _append_trade({
-                                "time"  : __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                                "symbol": sym, "side": sp.direction,
-                                "entry" : sp.entry1, "sl": sp.sl, "tp": sp.tp,
-                                "qty"   : sp.qty1, "status": "OPEN",
-                                "note"  : "liq_order1"
-                            })
-                        icon = "🟢" if sp.direction == "LONG" else "🔴"
-                        notifier.telegram.send(
-                            f"{icon} <b>LIQ ORDER 1 FILLED: {sp.direction} {sym}</b>\n"
-                            f"💰 Entry  : <b>${sp.entry1:.4f}</b>  qty={sp.qty1}\n"
-                            f"⏳ Chờ Order 2 @ ${sp.entry2:.4f}\n"
-                            f"⏰ {__import__('datetime').datetime.now().strftime('%H:%M:%S')}"
+                        placed = _submit_managed_limit(
+                            exchange, sym, side_market, sp.qty1, sp.entry1,
+                            sp.sl, sp.tp, strategy="split_liq_leg1",
+                            prefix=SPLIT_LIQ_CLIENT_PREFIX,
+                            submit_guard=lambda: not state.get("paused", False),
                         )
-                        logger.info(f"[LiqEngine] Order1 filled {sym} @ {sp.entry1}")
-                except Exception as e:
-                    logger.error(f"[LiqEngine] Check order1 failed {sym}: {e}")
-
-            # ── Lệnh 2 chưa khớp → đặt LIMIT order nếu chưa có ──
-            elif sp.filled1 and not sp.filled2:
-                # Check xem đã đặt limit order chưa
-                if not hasattr(sp, 'limit2_placed') or not sp.limit2_placed:
-                    try:
-                        # Đặt LIMIT order tại entry2
-                        exchange.place_limit_order(sym, side_market, sp.qty2, sp.entry2)
-                        with lock:
-                            state["split_positions"][sym].limit2_placed = True
-                        logger.info(f"[LiqEngine] LIMIT order2 placed {sym} @ {sp.entry2}")
-                    except Exception as e:
-                        logger.error(f"[LiqEngine] LIMIT order2 failed {sym}: {e}")
-                
-                # Check xem limit order đã khớp chưa
-                try:
-                    orders = exchange._get("/fapi/v1/openOrders", {"symbol": sym}, signed=True)
-                    limit_orders = [o for o in orders if o.get("type") == "LIMIT" and not o.get("reduceOnly")]
-                    # Nếu không còn limit order → đã khớp
-                    if not limit_orders and hasattr(sp, 'limit2_placed') and sp.limit2_placed:
-                        with lock:
-                            state["split_positions"][sym].filled2 = True
-                            _append_trade({
-                                "time"  : __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                                "symbol": sym, "side": sp.direction,
-                                "entry" : sp.entry2, "sl": sp.sl, "tp": sp.tp,
-                                "qty"   : sp.qty2, "status": "OPEN",
-                                "note"  : "liq_order2"
-                            })
-                        # Đặt SL + TP sau khi lệnh 2 khớp
-                        total_qty = sp.qty1 + sp.qty2
-                        try:
-                            _cancel_all_orders_if_unprotected(exchange, sym, "AutoCleanup")
-                            exchange.place_stop_loss_order(sym, side_close, total_qty, sp.sl)
-                            exchange.place_take_profit_order(sym, side_close, total_qty, sp.tp)
+                        if placed:
+                            sp.leg1_client_id = str(placed.get("clientOrderId", ""))
+                            sp.leg1_order_id = placed.get("orderId")
                             with lock:
-                                state["split_positions"][sym].sl_placed = True
-                                state["split_positions"][sym].tp_placed = True
-                        except Exception as e:
-                            logger.error(f"[LiqEngine] SL/TP place failed {sym}: {e}")
+                                state["split_positions"][sym] = sp
+                    except Exception as exc:
+                        logger.error(f"[LiqEngine] leg1 submit failed {sym}: {exc}")
+                if sp.leg1_client_id:
+                    try:
+                        key = sp.leg1_client_id
+                        with lock:
+                            info = dict(state.get("pending_smart_orders", {}).get(key, {}))
+                        if info:
+                            exact = exchange._get(
+                                "/fapi/v1/order", _managed_order_params(info), signed=True
+                            )
+                            status = str(exact.get("status", "")).upper()
+                            executed = float(exact.get("executedQty", 0) or 0)
+                            if executed > 0 or status == "FILLED":
+                                protected = _protect_managed_fill(
+                                    exchange, notifier, key, info, exact
+                                )
+                                if protected and _get_live_position_amt(exchange, sym) != 0:
+                                    sp.filled1 = True
+                                    sp.sl_placed = True
+                                    sp.tp_placed = True
+                                    with lock:
+                                        state["split_positions"][sym] = sp
+                            elif status in _PUMP_TERMINAL_STATUSES:
+                                _remove_managed_entry(key)
+                                with lock:
+                                    state["split_positions"].pop(sym, None)
+                        elif _get_live_position_amt(exchange, sym) != 0:
+                            sp.filled1 = True  # protection owner already completed
+                    except Exception as exc:
+                        logger.error(f"[LiqEngine] leg1 reconcile failed {sym}: {exc}")
 
-                        icon = "🟢" if sp.direction == "LONG" else "🔴"
-                        notifier.telegram.send(
-                            f"{icon} <b>LIQ ORDER 2 FILLED: {sp.direction} {sym}</b>\n"
-                            f"💰 Entry  : <b>${sp.entry2:.4f}</b>  qty={sp.qty2}\n"
-                            f"📦 Total  : {total_qty} (order1+order2)\n"
-                            f"🛑 SL set : <b>${sp.sl:.4f}</b>\n"
-                            f"🎯 TP set : <b>${sp.tp:.4f}</b>\n"
-                            f"⏰ {__import__('datetime').datetime.now().strftime('%H:%M:%S')}"
+            elif not sp.filled2:
+                if not sp.leg2_client_id:
+                    try:
+                        placed = _submit_managed_limit(
+                            exchange, sym, side_market, sp.qty2, sp.entry2,
+                            sp.sl, sp.tp, strategy="split_liq_leg2",
+                            prefix=SPLIT_LIQ_CLIENT_PREFIX,
+                            submit_guard=lambda: not state.get("paused", False),
+                            allow_existing_symbol=True,
                         )
-                        logger.info(f"[LiqEngine] Order2 filled + SL/TP set {sym}")
-                except Exception as e:
-                    logger.error(f"[LiqEngine] Check order2 failed {sym}: {e}")
-                
-                # Nếu giá đã đi ngược quá xa mà lệnh 2 chưa khớp → huỷ setup
-                if sp.direction == "SHORT" and price < sp.entry1 * 0.985:
-                    logger.info(f"[LiqEngine] {sym} price reversed, cancel split setup")
-                    _cancel_split(sym, sp, exchange, notifier, side_close, "Giá đảo chiều trước khi Order2 khớp")
-                elif sp.direction == "LONG" and price > sp.entry1 * 1.015:
-                    logger.info(f"[LiqEngine] {sym} price reversed, cancel split setup")
-                    _cancel_split(sym, sp, exchange, notifier, side_close, "Giá đảo chiều trước khi Order2 khớp")
+                        if placed:
+                            sp.leg2_client_id = str(placed.get("clientOrderId", ""))
+                            sp.leg2_order_id = placed.get("orderId")
+                            with lock:
+                                state["split_positions"][sym] = sp
+                    except Exception as exc:
+                        logger.error(f"[LiqEngine] leg2 submit failed {sym}: {exc}")
+                if sp.leg2_client_id:
+                    try:
+                        key = sp.leg2_client_id
+                        with lock:
+                            info = dict(state.get("pending_smart_orders", {}).get(key, {}))
+                        if info:
+                            exact = exchange._get(
+                                "/fapi/v1/order", _managed_order_params(info), signed=True
+                            )
+                            status = str(exact.get("status", "")).upper()
+                            executed = float(exact.get("executedQty", 0) or 0)
+                            if executed > 0 or status == "FILLED":
+                                protected = _protect_managed_fill(
+                                    exchange, notifier, key, info, exact
+                                )
+                                if protected:
+                                    sp.filled2 = True
+                                    sp.sl_placed = True
+                                    sp.tp_placed = True
+                                    with lock:
+                                        state["split_positions"][sym] = sp
+                            elif status in _PUMP_TERMINAL_STATUSES:
+                                _drop_terminal_split_leg2(sym, key, status)
+                                continue
+                        else:
+                            _drop_terminal_split_leg2(
+                                sym, key, "ownership record missing"
+                            )
+                            continue
+                    except Exception as exc:
+                        logger.error(f"[LiqEngine] leg2 reconcile failed {sym}: {exc}")
 
+                # Explicit reversal policy: cancel only the exact owned leg two;
+                # retain leg one only while its exchange protection remains.
+                reversed_away = (
+                    sp.direction == "SHORT" and price < sp.entry1 * 0.985
+                ) or (
+                    sp.direction == "LONG" and price > sp.entry1 * 1.015
+                )
+                if reversed_away and sp.leg2_client_id:
+                    with lock:
+                        info = dict(state.get("pending_smart_orders", {}).get(sp.leg2_client_id, {}))
+                    if info:
+                        try:
+                            cancelled = exchange._delete(
+                                "/fapi/v1/order", _managed_order_params(info)
+                            )
+                            executed = float(
+                                (cancelled or {}).get("executedQty", 0) or 0
+                            )
+                            if executed > 0:
+                                protected = _protect_managed_fill(
+                                    exchange, notifier, sp.leg2_client_id,
+                                    info, cancelled,
+                                )
+                                if protected:
+                                    sp.filled2 = True
+                                    sp.sl_placed = True
+                                    sp.tp_placed = True
+                                    with lock:
+                                        state["split_positions"][sym] = sp
+                            else:
+                                _drop_terminal_split_leg2(
+                                    sym, sp.leg2_client_id,
+                                    "reversal cancellation",
+                                )
+                                continue
+                        except Exception as exc:
+                            logger.warning(f"[LiqEngine] exact leg2 cancel failed {sym}: {exc}")
             # ── Cả 2 lệnh đã khớp → Binance tự xử lý SL/TP, bot chỉ sync state ──
             elif sp.filled1 and sp.filled2:
                 # SL/TP đã được đặt trên Binance sau khi order2 fill
@@ -6160,7 +6419,24 @@ def liq_engine(exchange, notifier, liq_tracker: LiquidationTracker):
 
             # ── Setup quá cũ → huỷ ──
             if not sp.filled1 and time.time() - sp.open_time > timeout_hours * 3600:
-                logger.info(f"[LiqEngine] {sym} setup expired ({timeout_hours}h), cancel")
+                logger.info(f"[LiqEngine] {sym} setup expired ({timeout_hours}h), exact cancel")
+                key = sp.leg1_client_id
+                with lock:
+                    info = dict(state.get("pending_smart_orders", {}).get(key, {}))
+                if info:
+                    try:
+                        cancelled = exchange._delete(
+                            "/fapi/v1/order", _managed_order_params(info)
+                        )
+                        if float((cancelled or {}).get("executedQty", 0) or 0) > 0:
+                            _protect_managed_fill(
+                                exchange, notifier, key, info, cancelled
+                            )
+                        else:
+                            _remove_managed_entry(key)
+                    except Exception as exc:
+                        logger.warning(f"[LiqEngine] expiry reconcile failed {sym}: {exc}")
+                        continue
                 with lock:
                     state["split_positions"].pop(sym, None)
 
@@ -6494,64 +6770,28 @@ def limit_order_monitor(exchange, notifier):
                         logger.debug(f"[PumpLimit] Monitor {sym}: {e}")
 
             if pending:
-                for order_id, info in list(pending.items()):
+                for ownership_key, info in list(pending.items()):
                     try:
-                        result = exchange._get("/fapi/v1/order", {
-                            "symbol": info["symbol"],
-                            "orderId": int(order_id),
-                        }, signed=True)
-
-                        status = result.get("status", "")
-
-                        if status == "FILLED":
-                            sym = info["symbol"]
-                            side = info["side"]
-                            qty = info["qty"]
-                            sl = info["sl"]
-                            tp = info["tp"]
-                            close_side = "SELL" if side == "LONG" else "BUY"
-
-                            logger.info(f"[LimitMonitor] {sym} LIMIT filled! Placing SL/TP...")
-                            time.sleep(1)
-                            try:
-                                exchange.place_stop_loss_order(sym, close_side, qty, sl)
-                                logger.info(f"[LimitMonitor] SL placed: {sym} @ {sl}")
-                            except Exception as e:
-                                logger.error(f"[LimitMonitor] SL failed {sym}: {e}")
-                            try:
-                                exchange.place_take_profit_order(sym, close_side, qty, tp)
-                                logger.info(f"[LimitMonitor] TP placed: {sym} @ {tp}")
-                            except Exception as e:
-                                logger.error(f"[LimitMonitor] TP failed {sym}: {e}")
-
-                            fill_price = float(result.get("avgPrice", 0) or result.get("price", 0) or 0)
-                            def _pd(p):
-                                if p >= 10000: return 1
-                                if p >= 1000: return 2
-                                if p >= 10: return 2
-                                if p >= 1: return 4
-                                return 5
-                            notifier.telegram.send(
-                                f"🔔 <b>LIMIT ORDER FILLED!</b>\n"
-                                f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-                                f"📊 {sym} <b>{side}</b>\n"
-                                f"💵 Fill Price: <b>${fill_price:,.{_pd(fill_price) if fill_price > 0 else 2}f}</b>\n"
-                                f"📦 Qty: {qty}\n"
-                                f"🛑 SL set: <b>${sl:,.{_pd(sl)}f}</b>\n"
-                                f"🎯 TP set: <b>${tp:,.{_pd(tp)}f}</b>\n"
-                                f"⏰ {datetime.now().strftime('%H:%M:%S')}"
+                        if not info.get("client_order_id"):
+                            logger.error(
+                                f"[LimitMonitor] legacy ownership lacks client ID: {ownership_key}"
                             )
-                            with lock:
-                                state.get("pending_smart_orders", {}).pop(str(order_id), None)
-                                # Set cooldown để auto_sltp không đặt trùng
-                                state.setdefault("_sltp_cooldown", {})[sym] = time.time()
-                            logger.info(f"[LimitMonitor] {info['symbol']} order {status}, removing")
-                            with lock:
-                                state.get("pending_smart_orders", {}).pop(str(order_id), None)
-
+                            continue
+                        result = exchange._get(
+                            "/fapi/v1/order", _managed_order_params(info), signed=True
+                        )
+                        status = str(result.get("status", "")).upper()
+                        executed = float(result.get("executedQty", 0) or 0)
+                        if executed > 0 or status == "FILLED":
+                            _protect_managed_fill(
+                                exchange, notifier, ownership_key, info, result
+                            )
+                        elif status in _PUMP_TERMINAL_STATUSES:
+                            _remove_managed_entry(ownership_key)
                     except Exception as e:
-                        logger.debug(f"[LimitMonitor] Check order {order_id}: {e}")
-
+                        logger.warning(
+                            f"[LimitMonitor] Check managed order {ownership_key}: {e}"
+                        )
             # ── B. Auto SL/TP cho positions mới (mỗi 30s) ──
             # Chỉ đặt nếu position THỰC SỰ không có SL/TP trên Binance
             # VÀ không có pending entry order chưa khớp (tránh đặt trùng)
@@ -7793,7 +8033,7 @@ def pending_order_reviewer(exchange, notifier):
                 order_price = float(order.get("price", 0))
 
                 # This feature reprices/cancels only its own deterministic IDs.
-                if _is_auto_liq_zone_order(order):
+                if _is_auto_liq_zone_order(order) or _is_managed_entry_order(order):
                     continue
 
                 # Skip coin không bị auto cancel
@@ -8412,6 +8652,17 @@ if __name__ == "__main__":
     state["_risk_alert_service"] = risk_alert
     risk_alert.start()
     atexit.register(risk_alert.stop)
+    # Reconcile scanner/ARMED/split ownership loaded at module import before
+    # any generic cleanup can mistake an automated entry for a manual order.
+    try:
+        restored_managed = _reconcile_managed_entries_on_startup(exchange, notifier)
+        logger.info(f"[Startup] Restored {restored_managed} active managed entries")
+    except Exception as e:
+        logger.critical(f"[Startup] Managed entry reconciliation failed: {e}")
+        raise SystemExit(
+            "Startup aborted: unresolved managed entry ownership"
+        ) from e
+
     # Cancel/reconcile only deterministic pump-owned retest LIMITs. This runs
     # before pump_limit_orders is initialized so no old order can fill after
     # its SL/TP metadata has been discarded.
@@ -8671,12 +8922,8 @@ if __name__ == "__main__":
     except Exception as e:
         logger.warning(f"Web dashboard disabled: {e}")
 
-    def _start_worker_threads():
-        """START bot từ web - tạo lại TẤT CẢ worker threads (trade + protect + telegram).
-        Dùng guard _worker_threads để không tạo trùng: chỉ tạo thread nào đã chết."""
-        with lock:
-            state["running"] = True
-            state["paused"]  = False
+    def _start_worker_threads(announce=True):
+        """Start each process-lifetime worker once; safe to call repeatedly."""
 
         _registry = state.setdefault("_worker_threads", {})
 
@@ -8724,8 +8971,9 @@ if __name__ == "__main__":
         except Exception as _e:
             logger.warning(f"[Start] Telegram restart failed: {_e}")
 
-        logger.info("✅ All worker threads started/verified via web Start Bot")
-        notifier.telegram.send("▶️ <b>Bot đã được khởi động từ Web Dashboard</b>")
+        logger.info("✅ All worker threads started/verified")
+        if announce:
+            notifier.telegram.send("▶️ <b>Bot worker threads đã được kiểm tra</b>")
 
     # Đăng ký restart callback cho web dashboard
     with lock:
@@ -8736,20 +8984,17 @@ if __name__ == "__main__":
     # Many threads check while state["running"]: in their main loop
     # ═══════════════════════════════════════════════════════════════
     with lock:
-        state["running"] = False   # Deploy khởi động PAUSED — bấm Start Bot trên web để chạy
+        state["running"] = True
         state["paused"] = True
-    logger.info("=== Bot khởi động PAUSED (running=False) — bấm Start Bot từ web ===")
+    logger.info("=== Bot khởi động PAUSED; protection workers remain active ===")
     print("🛑 Bot PAUSED on startup - click Start Bot from web dashboard", flush=True)
 
     trade_engine(exchange, notifier)  # gửi noti startup "BOT STARTED"
     print("✅ trade_engine done", flush=True)
+    _start_worker_threads(announce=False)
 
-    # Memory cleanup — infra, chạy luôn kể cả khi paused (loop dựa running nên sẽ tự dừng;
-    # nhưng cleanup nhẹ, ta cho chạy khi Start). Ở đây KHÔNG start worker threads —
-    # tất cả tạo qua _start_worker_threads() khi bấm Start Bot trên web.
-    #
-    # NOTE: Các worker threads (price, scan, pump, liq, monitor, protect, telegram...)
-    # KHÔNG start ở đây. Bấm Start Bot trên web → _start_worker_threads() tạo tất cả.
+    # Every worker now runs for the process lifetime. Trading producers observe
+    # state['paused']; protection and reconciliation continue while paused.
 
     # AI Analyzer thread — chạy TradingAgents mỗi 4h
     def ai_analyzer_loop():
