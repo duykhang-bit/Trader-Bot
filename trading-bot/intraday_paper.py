@@ -538,39 +538,58 @@ class IntradayPaperService:
                         # Turning paper mode off blocks new entries but existing
                         # virtual trades continue to their SL/TP/time exit.
                         if enabled or symbol in open_symbols:
-                            self._process_symbol(symbol)
+                            # One coin failing (rate limit, bad data) must not
+                            # skip the remaining coins in this pass.
+                            try:
+                                self._process_symbol(symbol)
+                            except Exception as exc:
+                                logger.warning("[IntradayPaper] %s skipped this pass: %s", symbol, exc)
+                                self._record_error(symbol, exc)
             except Exception as exc:
                 logger.exception("Intraday paper worker failed")
-                with self._lock:
-                    self._data["errors"] = (self._data.get("errors", []) + [str(exc)])[-10:]
-                    self._persist_locked()
+                self._record_error("", exc)
             self._wake.wait(10.0)
             self._wake.clear()
 
+    def _record_error(self, symbol, exc):
+        with self._lock:
+            row = {"time": self._now(), "symbol": symbol, "error": str(exc)[:300]}
+            self._data["errors"] = (list(self._data.get("errors", [])) + [row])[-20:]
+            self._persist_locked()
+
+    def _klines(self, symbol, interval, limit):
+        """get_klines returns None after exhausted rate-limit retries."""
+        rows = self.exchange.get_klines(symbol, interval, limit=limit)
+        if not isinstance(rows, list):
+            raise RuntimeError(f"Binance không trả nến {interval} (có thể bị rate limit), thử lại vòng sau")
+        return rows
+
     def _process_symbol(self, symbol: str):
         now = self._now()
-        mark = _f(self.exchange.get_mark_price(symbol))
-        if mark <= 0:
-            raise ValueError(f"invalid mark for {symbol}")
         with self._lock:
             trade = copy.deepcopy(self._data["open"].get(symbol))
-        if trade:
-            self._monitor_trade(symbol, trade, mark, now)
-            return
-
         dt = datetime.fromtimestamp(now, timezone.utc)
         day = dt.strftime("%Y-%m-%d")
         # Session range 13:00-14:00 UTC; entry window ends at 17:00 UTC.
         minute = dt.hour * 60 + dt.minute
         with self._lock:
             seen = self._data["sessions"].get(symbol) == day
-        if seen or minute < 14 * 60 or minute >= 17 * 60:
-            self._set_status(symbol, mark=mark, session_day=day,
+        if not trade and (seen or minute < 14 * 60 or minute >= 17 * 60):
+            # Idle: no API call (13 coins x every 10s otherwise adds load
+            # that pushes the shared IP toward Binance rate limits).
+            self._set_status(symbol, session_day=day,
                              state="WAIT_SESSION" if minute < 14 * 60 else "DONE_TODAY" if seen else "WINDOW_CLOSED")
             return
 
+        mark = _f(self.exchange.get_mark_price(symbol))
+        if mark <= 0:
+            raise ValueError(f"invalid mark for {symbol}")
+        if trade:
+            self._monitor_trade(symbol, trade, mark, now)
+            return
+
         now_ms = int(now * 1000)
-        rows = self.exchange.get_klines(symbol, "5m", limit=180)
+        rows = self._klines(symbol, "5m", 180)
         closed = [row for row in rows if int(row[6]) < now_ms]
         start_ms = int(datetime(dt.year, dt.month, dt.day, 13, 0, tzinfo=timezone.utc).timestamp() * 1000)
         range_rows = [row for row in closed if start_ms <= int(row[0]) < start_ms + 3600_000]
@@ -584,7 +603,7 @@ class IntradayPaperService:
         if atr <= 0 or range_low <= 0 or range_high <= range_low:
             raise ValueError(f"invalid range/ATR for {symbol}")
 
-        trend_rows = self.exchange.get_klines(symbol, "4h", limit=80)
+        trend_rows = self._klines(symbol, "4h", 80)
         trend_closed = [row for row in trend_rows if int(row[6]) < now_ms]
         closes = [_f(row[4]) for row in trend_closed]
         if len(closes) < 55:

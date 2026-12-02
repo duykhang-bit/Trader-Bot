@@ -2,6 +2,7 @@
 # BINANCE FUTURES API WRAPPER
 # ============================================================
 import logging
+import threading
 import time
 from typing import Optional
 import requests
@@ -40,115 +41,75 @@ class BinanceFutures:
         params["signature"] = signature
         return params
 
-    def _get(self, endpoint: str, params: dict = None, signed: bool = False, retries: int = 3):
+    # Binance weight limits are per IP, so every thread/instance shares one
+    # cooldown. Without it each thread keeps hitting the API during a 429 and
+    # Binance escalates to a 418 IP ban.
+    _rl_lock = threading.Lock()
+    _rl_until = 0.0
+    RL_MAX_PREWAIT = 120.0
+
+    @classmethod
+    def _rate_limit_wait(cls):
+        with cls._rl_lock:
+            wait = cls._rl_until - time.time()
+        if wait > 0:
+            time.sleep(min(wait, cls.RL_MAX_PREWAIT))
+
+    @classmethod
+    def _note_rate_limit(cls, resp, attempt: int) -> float:
+        wait = min(60, 15 * (attempt + 1))
+        try:
+            header = float((resp.headers or {}).get("Retry-After") or 0) if resp is not None else 0.0
+        except (TypeError, ValueError):
+            header = 0.0
+        wait = max(wait, header)
+        with cls._rl_lock:
+            cls._rl_until = max(cls._rl_until, time.time() + wait)
+        return wait
+
+    def _request(self, method: str, url: str, label: str, params: dict,
+                 signed: bool, retries: int):
+        """Shared request loop. Signed params are re-signed on every attempt
+        so a retry after a rate-limit sleep does not fail with a stale
+        timestamp (-1021 / 400 Bad Request)."""
         params = params or {}
-        if signed:
-            params = self._sign(params)
         for attempt in range(retries):
+            self._rate_limit_wait()
+            req_params = self._sign(dict(params)) if signed else params
             try:
-                resp = self.session.get(
-                    f"{self.base_url}{endpoint}", params=params, timeout=10
-                )
-                if resp.status_code == 418 or resp.status_code == 429:
-                    wait = min(60, 15 * (attempt + 1))
-                    logger.warning(f"Rate limited ({resp.status_code}), waiting {wait}s...")
-                    time.sleep(wait)
+                resp = self.session.request(method, url, params=req_params, timeout=10)
+                if resp.status_code in (418, 429):
+                    wait = self._note_rate_limit(resp, attempt)
+                    logger.warning(f"Rate limited{label} ({resp.status_code}), waiting {wait:.0f}s...")
                     continue
+                if method != "GET" and resp.status_code != 200:
+                    logger.error(f"{method} {url} failed ({resp.status_code}): {resp.text[:300]}")
                 resp.raise_for_status()
                 return resp.json()
             except requests.RequestException as e:
                 if "418" in str(e) or "429" in str(e):
-                    wait = min(60, 15 * (attempt + 1))
-                    logger.warning(f"Rate limited, waiting {wait}s...")
-                    time.sleep(wait)
+                    wait = self._note_rate_limit(getattr(e, "response", None), attempt)
+                    logger.warning(f"Rate limited{label}, waiting {wait:.0f}s...")
                     continue
-                logger.error(f"GET {endpoint} failed: {e}")
+                logger.error(f"{method} {url} failed (attempt {attempt+1}/{retries}): {e}")
                 if attempt < retries - 1:
                     time.sleep(2 ** attempt)
                 else:
                     raise
+        return None
+
+    def _get(self, endpoint: str, params: dict = None, signed: bool = False, retries: int = 3):
+        return self._request("GET", f"{self.base_url}{endpoint}", "", params, signed, retries)
 
     def _post(self, endpoint: str, params: dict = None, retries: int = 3):
-        params = params or {}
-        params = self._sign(params)
-        for attempt in range(retries):
-            try:
-                resp = self.session.post(
-                    f"{self.base_url}{endpoint}", params=params, timeout=10
-                )
-                if resp.status_code == 418 or resp.status_code == 429:
-                    wait = min(60, 15 * (attempt + 1))
-                    logger.warning(f"Rate limited POST ({resp.status_code}), waiting {wait}s...")
-                    time.sleep(wait)
-                    continue
-                if resp.status_code != 200:
-                    logger.error(f"POST {endpoint} failed ({resp.status_code}): {resp.text[:300]}")
-                resp.raise_for_status()
-                return resp.json()
-            except requests.RequestException as e:
-                if "418" in str(e) or "429" in str(e):
-                    wait = min(60, 15 * (attempt + 1))
-                    logger.warning(f"Rate limited POST, waiting {wait}s...")
-                    time.sleep(wait)
-                    continue
-                logger.error(f"POST {endpoint} failed (attempt {attempt+1}/{retries}): {e}")
-                if attempt < retries - 1:
-                    time.sleep(2 ** attempt)
-                else:
-                    raise
+        return self._request("POST", f"{self.base_url}{endpoint}", " POST", params, True, retries)
 
     def _post_url(self, url: str, params: dict = None, retries: int = 3):
         """POST to absolute URL (for Portfolio Margin papi.binance.com)"""
-        params = params or {}
-        params = self._sign(params)
-        for attempt in range(retries):
-            try:
-                resp = self.session.post(url, params=params, timeout=10)
-                if resp.status_code == 418 or resp.status_code == 429:
-                    wait = min(60, 15 * (attempt + 1))
-                    logger.warning(f"Rate limited POST_URL ({resp.status_code}), waiting {wait}s...")
-                    time.sleep(wait)
-                    continue
-                if resp.status_code != 200:
-                    logger.error(f"POST {url} failed ({resp.status_code}): {resp.text[:300]}")
-                resp.raise_for_status()
-                return resp.json()
-            except requests.RequestException as e:
-                if "418" in str(e) or "429" in str(e):
-                    wait = min(60, 15 * (attempt + 1))
-                    logger.warning(f"Rate limited POST_URL, waiting {wait}s...")
-                    time.sleep(wait)
-                    continue
-                logger.error(f"POST {url} failed (attempt {attempt+1}/{retries}): {e}")
-                if attempt < retries - 1:
-                    time.sleep(2 ** attempt)
-                else:
-                    raise
+        return self._request("POST", url, " POST_URL", params, True, retries)
 
     def _delete(self, endpoint: str, params: dict = None, retries: int = 3):
-        params = params or {}
-        params = self._sign(params)
-        for attempt in range(retries):
-            try:
-                resp = self.session.delete(f"{self.base_url}{endpoint}", params=params, timeout=10)
-                if resp.status_code == 418 or resp.status_code == 429:
-                    wait = min(60, 15 * (attempt + 1))
-                    logger.warning(f"Rate limited DELETE ({resp.status_code}), waiting {wait}s...")
-                    time.sleep(wait)
-                    continue
-                resp.raise_for_status()
-                return resp.json()
-            except requests.RequestException as e:
-                if "418" in str(e) or "429" in str(e):
-                    wait = min(60, 15 * (attempt + 1))
-                    logger.warning(f"Rate limited DELETE, waiting {wait}s...")
-                    time.sleep(wait)
-                    continue
-                logger.error(f"DELETE {endpoint} failed (attempt {attempt+1}/{retries}): {e}")
-                if attempt < retries - 1:
-                    time.sleep(2 ** attempt)
-                else:
-                    raise
+        return self._request("DELETE", f"{self.base_url}{endpoint}", " DELETE", params, True, retries)
 
     # ---- Market Data ----
 

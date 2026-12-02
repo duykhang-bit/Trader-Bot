@@ -1360,7 +1360,9 @@ function _intradayStateText(value) {
       WATCHING:'Đang canh phá biên 21:00–00:00 VN', WINDOW_CLOSED:'Hết giờ vào lệnh hôm nay',
       DONE_TODAY:'Đã dùng tín hiệu hôm nay', PAPER_OPEN:'Đang có lệnh PAPER', REAL_OPEN:'Đang có lệnh REAL',
       REAL_BLOCKED:'Có tín hiệu nhưng REAL bị chặn', SKIP_RISK:'Bỏ qua: khoảng SL quá rộng',
-      CLOSED_TP:'Đã chốt TP', CLOSED_SL:'Đã chạm SL', CLOSED_TIME:'Đã hết 2 giờ'
+      CLOSED_TP:'Đã chốt TP', CLOSED_SL:'Đã chạm SL', CLOSED_TIME:'Đã hết 2 giờ',
+      WAIT_BREAKOUT:'Đang canh phá biên', WAIT_RETEST:'Đã phá biên, chờ retest', STALE_RETEST:'Retest đã qua, bỏ',
+      RETEST_CONFIRMED:'Có tín hiệu retest'
     };
     return labels[value] || value || 'Đang chờ dữ liệu';
 }
@@ -1410,12 +1412,21 @@ function renderIntradayPaper(data, livePositions=[], botRunning=false) {
             text=`🔴 ĐANG CÓ ${liveIntraday.length} VỊ THẾ REAL · PnL thật $${pnl.toFixed(2)} · xem card bên dưới/Binance.`; color=pnl>=0?'#3fb950':'#f85149'; bg=pnl>=0?'rgba(63,185,80,.10)':'rgba(248,81,73,.12)';
         } else {
             const states=Object.values(status).map(x=>x.state);
-            if (states.includes('WATCHING')) text='🟢 REAL đã sẵn sàng · đang canh phá biên 21:00–00:00 VN · chưa có tín hiệu nên chưa có lệnh.';
+            const watching=['WATCHING','WAIT_BREAKOUT','WAIT_RETEST','STALE_RETEST','RETEST_CONFIRMED'];
+            if (states.some(x=>watching.includes(x))) text='🟢 REAL đã sẵn sàng · đang canh phá biên 21:00–00:00 VN · chưa có tín hiệu nên chưa có lệnh.';
             else if (states.includes('BUILDING_RANGE')) text='🟡 REAL đã sẵn sàng · đang tạo biên 20:00–21:00 VN · chưa vào lệnh.';
             else if (states.includes('WAIT_SESSION')) text='⏳ REAL đã sẵn sàng · chờ 20:00 VN bắt đầu tạo biên.';
             else text='🌙 REAL đã sẵn sàng nhưng đã hết cửa sổ hôm nay · phiên tiếp theo bắt đầu 20:00 VN.';
             color='#3fb950'; bg='rgba(63,185,80,.08)';
         }
+        // Why REAL did not open today: last blocked REAL signal + recent worker errors.
+        const blocked=(_intradayPaperData.real_events||[]).filter(e=>!e.ok && Date.now()/1000-Number(e.time||0)<20*3600).slice(-3);
+        const recentErr=(_intradayPaperData.errors||[]).filter(e=>e && typeof e==='object' && Date.now()/1000-Number(e.time||0)<1800).slice(-2);
+        let extra='';
+        for (const e of blocked) extra+=`\n⚠ ${new Date(e.time*1000).toLocaleTimeString('vi-VN',{hour:'2-digit',minute:'2-digit'})} ${e.symbol} ${e.side}: có tín hiệu nhưng REAL bị chặn: ${(e.result||{}).error||'không rõ lý do'}`;
+        for (const e of recentErr) extra+=`\n⚠ ${new Date(e.time*1000).toLocaleTimeString('vi-VN',{hour:'2-digit',minute:'2-digit'})} ${e.symbol||'worker'}: lỗi dữ liệu, bỏ qua vòng này: ${e.error}`;
+        if (extra) { text+=extra; color='#d29922'; bg='rgba(210,153,34,.10)'; }
+        liveStatus.style.whiteSpace='pre-line';
         liveStatus.textContent=text; liveStatus.style.color=color; liveStatus.style.background=bg;
     }
     if (btn) {
