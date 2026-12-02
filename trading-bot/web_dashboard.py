@@ -3254,6 +3254,30 @@ function renderDashboard(d) {
             </div>
           </div>
 
+          <!-- ENTRY FILTERS (ARMED) -->
+          <div style="border-left:2px solid #f0883e;padding-left:10px;margin-bottom:12px">
+            <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;margin-bottom:6px">
+              <input type="checkbox" id="p0-armed-dist-enabled" style="width:14px;height:14px">
+              <span style="color:#f0883e;font-weight:600">Entry: bỏ vùng quá sát giá lúc ARMED</span>
+            </label>
+            <div style="font-size:10px;color:#8b949e;margin-bottom:2px">Vùng phải cách giá tối thiểu (%)</div>
+            <input type="number" id="p0-armed-dist-pct" min="0" max="10" step="0.1"
+                   style="width:74px;background:#161b22;border:1px solid #30363d;border-radius:4px;
+                          padding:4px 6px;color:#e6edf3;font-size:12px">
+            <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;margin:10px 0 6px">
+              <input type="checkbox" id="p0-armed-delay-enabled" style="width:14px;height:14px">
+              <span style="color:#f0883e;font-weight:600">Entry: bỏ lệnh khi giá lao tới vùng quá nhanh</span>
+            </label>
+            <div style="font-size:10px;color:#8b949e;margin-bottom:2px">Chạm vùng trước số phút này → bỏ</div>
+            <input type="number" id="p0-armed-delay-min" min="0" max="60" step="1"
+                   style="width:74px;background:#161b22;border:1px solid #30363d;border-radius:4px;
+                          padding:4px 6px;color:#e6edf3;font-size:12px">
+            <div style="font-size:10px;color:#484f58;margin-top:6px;line-height:1.5">
+              Backtest 47 lệnh ARMED cũ (có trailing): sát giá &lt;1% → +0.37% lên <b style="color:#8b949e">+0.52%/lệnh</b>;
+              chạm trong 5 phút → <b style="color:#8b949e">+0.46%/lệnh</b>. Đổi lại ít lệnh hơn ~17%.
+            </div>
+          </div>
+
           <!-- LOCATION -->
           <div style="border-left:2px solid #58a6ff;padding-left:10px;margin-bottom:12px">
             <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;margin-bottom:6px">
@@ -5731,6 +5755,10 @@ async function loadP0Settings() {
         set('p0-pb-vol-ratio',   s.pullback_min_vol_ratio);
         set('p0-loc-enabled',    s.location_filter_enabled);
         set('p0-loc-room',       s.location_min_room_atr);
+        set('p0-armed-dist-enabled',  s.armed_min_zone_dist_enabled);
+        set('p0-armed-dist-pct',      s.armed_min_zone_dist_pct);
+        set('p0-armed-delay-enabled', s.armed_min_touch_delay_enabled);
+        set('p0-armed-delay-min',     s.armed_min_touch_delay_min);
         set('p0-regime-enabled', s.regime_filter_enabled);
         set('p0-trend-conflict', s.trend_conflict_skip);
         set('p0-conf-min',       s.entry_min_confluence);
@@ -5834,6 +5862,10 @@ async function saveP0Settings() {
         pullback_min_vol_ratio:    parseFloat(get('p0-pb-vol-ratio')),
         location_filter_enabled:   get('p0-loc-enabled'),
         location_min_room_atr:     parseFloat(get('p0-loc-room')),
+        armed_min_zone_dist_enabled:   get('p0-armed-dist-enabled'),
+        armed_min_zone_dist_pct:       parseFloat(get('p0-armed-dist-pct')),
+        armed_min_touch_delay_enabled: get('p0-armed-delay-enabled'),
+        armed_min_touch_delay_min:     parseFloat(get('p0-armed-delay-min')),
         regime_filter_enabled:     get('p0-regime-enabled'),
         trend_conflict_skip:       get('p0-trend-conflict'),
         entry_min_confluence:      parseInt(get('p0-conf-min')),
@@ -7893,6 +7925,10 @@ def api_p0_settings_get():
             "pullback_min_vol_ratio":    getattr(_cfg, "PULLBACK_MIN_VOL_RATIO",    0.8),
             "location_filter_enabled":   getattr(_cfg, "LOCATION_FILTER_ENABLED",   False),
             "location_min_room_atr":     getattr(_cfg, "LOCATION_MIN_ROOM_ATR",     0.8),
+            "armed_min_zone_dist_enabled": getattr(_cfg, "ARMED_MIN_ZONE_DIST_ENABLED", True),
+            "armed_min_zone_dist_pct":     getattr(_cfg, "ARMED_MIN_ZONE_DIST_PCT",     1.0),
+            "armed_min_touch_delay_enabled": getattr(_cfg, "ARMED_MIN_TOUCH_DELAY_ENABLED", True),
+            "armed_min_touch_delay_min":   getattr(_cfg, "ARMED_MIN_TOUCH_DELAY_SEC", 300) / 60,
             "regime_filter_enabled":     getattr(_cfg, "REGIME_FILTER_ENABLED",     True),
             "trend_conflict_skip":       getattr(_cfg, "TREND_CONFLICT_SKIP",       False),
             "entry_min_confluence":      getattr(_cfg, "ENTRY_MIN_CONFLUENCE",      4),
@@ -7948,6 +7984,14 @@ def api_p0_settings_save():
             _cfg.LOCATION_FILTER_ENABLED = bool(data["location_filter_enabled"])
         if "location_min_room_atr" in data:
             _cfg.LOCATION_MIN_ROOM_ATR  = max(0.0, min(5.0, float(data["location_min_room_atr"])))
+        if "armed_min_zone_dist_enabled" in data:
+            _cfg.ARMED_MIN_ZONE_DIST_ENABLED = bool(data["armed_min_zone_dist_enabled"])
+        if "armed_min_zone_dist_pct" in data:
+            _cfg.ARMED_MIN_ZONE_DIST_PCT = max(0.0, min(10.0, float(data["armed_min_zone_dist_pct"])))
+        if "armed_min_touch_delay_enabled" in data:
+            _cfg.ARMED_MIN_TOUCH_DELAY_ENABLED = bool(data["armed_min_touch_delay_enabled"])
+        if "armed_min_touch_delay_min" in data:
+            _cfg.ARMED_MIN_TOUCH_DELAY_SEC = int(max(0.0, min(60.0, float(data["armed_min_touch_delay_min"]))) * 60)
         if "regime_filter_enabled" in data:
             _cfg.REGIME_FILTER_ENABLED  = bool(data["regime_filter_enabled"])
         if "trend_conflict_skip" in data:
@@ -7984,6 +8028,10 @@ def api_p0_settings_save():
             "PULLBACK_MIN_VOL_RATIO":    str(round(getattr(_cfg, "PULLBACK_MIN_VOL_RATIO", 0.8), 2)),
             "LOCATION_FILTER_ENABLED":   str(getattr(_cfg, "LOCATION_FILTER_ENABLED", False)),
             "LOCATION_MIN_ROOM_ATR":     str(round(getattr(_cfg, "LOCATION_MIN_ROOM_ATR", 0.8), 2)),
+            "ARMED_MIN_ZONE_DIST_ENABLED": str(getattr(_cfg, "ARMED_MIN_ZONE_DIST_ENABLED", True)),
+            "ARMED_MIN_ZONE_DIST_PCT":   str(round(getattr(_cfg, "ARMED_MIN_ZONE_DIST_PCT", 1.0), 2)),
+            "ARMED_MIN_TOUCH_DELAY_ENABLED": str(getattr(_cfg, "ARMED_MIN_TOUCH_DELAY_ENABLED", True)),
+            "ARMED_MIN_TOUCH_DELAY_SEC": str(int(getattr(_cfg, "ARMED_MIN_TOUCH_DELAY_SEC", 300))),
             "REGIME_FILTER_ENABLED":     str(getattr(_cfg, "REGIME_FILTER_ENABLED", True)),
             "TREND_CONFLICT_SKIP":       str(getattr(_cfg, "TREND_CONFLICT_SKIP", False)),
             "ENTRY_MIN_CONFLUENCE":      str(getattr(_cfg, "ENTRY_MIN_CONFLUENCE", 4)),

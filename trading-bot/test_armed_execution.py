@@ -62,6 +62,40 @@ class ArmedChaseGuardTests(unittest.TestCase):
         self.assertTrue(self.bot._armed_chase_reason(info, 97.5))
 
 
+class ArmedEntryFilterTests(unittest.TestCase):
+    def setUp(self):
+        import bot
+        self.bot = bot
+
+    def test_zone_closer_than_one_percent_is_skipped(self):
+        with patch.object(self.bot.config, "ARMED_MIN_ZONE_DIST_ENABLED", True, create=True), \
+             patch.object(self.bot.config, "ARMED_MIN_ZONE_DIST_PCT", 1.0, create=True):
+            self.assertTrue(self.bot._armed_zone_too_close(100.5, 100.0))
+            self.assertEqual(self.bot._armed_zone_too_close(102.0, 100.0), "")
+
+    def test_zone_distance_filter_can_be_disabled(self):
+        with patch.object(self.bot.config, "ARMED_MIN_ZONE_DIST_ENABLED", False, create=True):
+            self.assertEqual(self.bot._armed_zone_too_close(100.1, 100.0), "")
+
+    def test_touch_within_delay_is_rejected_then_allowed(self):
+        with patch.object(self.bot.config, "ARMED_MIN_TOUCH_DELAY_ENABLED", True, create=True), \
+             patch.object(self.bot.config, "ARMED_MIN_TOUCH_DELAY_SEC", 300, create=True):
+            record = self.bot._new_armed_record(
+                "SHORT", 2.05, 2.0, 2.13, 1.74, 4.0, 93.0, "SELL", "BUY",
+            )
+        created = record["ts"]
+        self.assertTrue(self.bot._armed_touched_too_early(record, now=created + 240))
+        self.assertEqual(self.bot._armed_touched_too_early(record, now=created + 301), "")
+
+    def test_delay_disabled_never_rejects(self):
+        with patch.object(self.bot.config, "ARMED_MIN_TOUCH_DELAY_ENABLED", False, create=True):
+            record = self.bot._new_armed_record(
+                "LONG", 100.0, 101.0, 98.0, 108.0, 4.0, 80.0, "BUY", "SELL",
+            )
+        self.assertNotIn("no_touch_until", record)
+        self.assertEqual(self.bot._armed_touched_too_early(record), "")
+
+
 class ArmedWsExecuteTests(unittest.TestCase):
     """The WS path must read exchange/notifier from shared state (no NameError)."""
 
@@ -109,6 +143,23 @@ class ArmedWsExecuteTests(unittest.TestCase):
         self.assertEqual(len(placed), 1)
         self.assertEqual(self.exchange.sl_calls, [("SNXXUSDT", "BUY", 6.64, 2.13)])
         self.assertNotIn("SNXXUSDT", self.bot.state["armed_entries"])
+
+    def test_ws_touch_four_minutes_after_arming_does_not_enter(self):
+        # SNXX: armed then touched after 4 minutes → skipped by filter 2.
+        bot = self.bot
+        info = _short_info()
+        info["ts"] = 1000.0
+        info["no_touch_until"] = 1300.0
+        with bot.lock:
+            bot.state["armed_entries"] = {"SNXXUSDT": dict(info)}
+        placed = []
+        with patch.object(bot, "_armed_is_expired", return_value=False), \
+             patch.object(bot.time, "time", return_value=1240.0), \
+             patch.object(bot, "_place_entry_order_safely",
+                          side_effect=lambda *a, **k: placed.append(1) or {"orderId": 1}):
+            bot._armed_execute("SNXXUSDT", info, 2.052)
+        self.assertEqual(placed, [])
+        self.assertNotIn("SNXXUSDT", bot.state["armed_entries"])
 
     def test_ws_trigger_after_zone_broken_does_not_enter(self):
         placed = self._run(2.099)

@@ -27,6 +27,14 @@ ENTRY_MIN_CONFLUENCE_EDGE = 2
 ENTRY_OFFSET_ENABLED = True
 ENTRY_OFFSET_PCT = 0.003
 
+# ARMED entry filters (backtest 47 ARMED setups with live trailing exits).
+# 1) Skip zones closer than this to price when the setup is armed.
+ARMED_MIN_ZONE_DIST_ENABLED = True
+ARMED_MIN_ZONE_DIST_PCT = 1.0
+# 2) Skip when price reaches the zone sooner than this after arming.
+ARMED_MIN_TOUCH_DELAY_ENABLED = True
+ARMED_MIN_TOUCH_DELAY_SEC = 300
+
 # Pending orders on these symbols are preserved by automatic cleanup.
 # The web dashboard persists runtime changes to a JSON sidecar file.
 PROTECTED_PENDING_ORDER_COINS = [

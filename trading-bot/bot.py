@@ -2237,6 +2237,51 @@ def _armed_chase_reason(info, price: float) -> str:
     return ""
 
 
+def _armed_zone_too_close(entry: float, price: float) -> str:
+    """Entry filter 1: skip zones inside normal noise of the current price."""
+    if not getattr(config, "ARMED_MIN_ZONE_DIST_ENABLED", True):
+        return ""
+    try:
+        entry, price = float(entry), float(price)
+    except (TypeError, ValueError):
+        return ""
+    if entry <= 0 or price <= 0:
+        return ""
+    minimum = float(getattr(config, "ARMED_MIN_ZONE_DIST_PCT", 1.0))
+    distance = abs(entry - price) / price * 100
+    if distance < minimum:
+        return f"vùng entry chỉ cách giá {distance:.2f}% < {minimum:.2f}%"
+    return ""
+
+
+def _armed_touched_too_early(info, now: float | None = None) -> str:
+    """Entry filter 2: a zone hit within minutes is being broken, not defended."""
+    until = float(info.get("no_touch_until", 0) or 0)
+    if until <= 0:
+        return ""
+    now = time.time() if now is None else float(now)
+    if now < until:
+        age = now - float(info.get("ts", now) or now)
+        return f"giá lao tới vùng chỉ sau {age/60:.1f} phút — vùng đang bị phá"
+    return ""
+
+
+def _new_armed_record(signal, entry_price, raw_entry, sl, tp, rr, score,
+                      side, close_side) -> dict:
+    now = time.time()
+    record = {
+        "signal": signal, "entry_price": entry_price,
+        "raw_entry": raw_entry if raw_entry > 0 else entry_price,
+        "sl": sl, "tp": tp, "rr": rr, "score": score,
+        "side": side, "close_side": close_side, "ts": now,
+    }
+    if getattr(config, "ARMED_MIN_TOUCH_DELAY_ENABLED", True):
+        delay = float(getattr(config, "ARMED_MIN_TOUCH_DELAY_SEC", 300))
+        if delay > 0:
+            record["no_touch_until"] = now + delay
+    return record
+
+
 def _armed_execute(sym, info, trigger_price):
     """Thực thi armed entry — chạy trong thread riêng, không block WS."""
     try:
@@ -2260,6 +2305,10 @@ def _armed_execute(sym, info, trigger_price):
                 logger.info(f"[Armed] ⏰ EXPIRED {sym} before WS execution")
                 return
             armed.pop(sym, None)
+            early = _armed_touched_too_early(info)
+            if early:
+                logger.info(f"[Armed] ❌ {sym} bỏ (WS): {early}")
+                return
             chase = _armed_chase_reason(info, trigger_price)
             if chase:
                 logger.info(f"[Armed] ❌ {sym} bỏ (WS): {chase}")
@@ -4693,6 +4742,11 @@ def scan_engine(exchange, notifier):
                                 except Exception:
                                     pass
 
+                                # Filter 2: chưa qua thời gian chờ thì chưa đặt
+                                # LIMIT lên sàn (LIMIT sẽ khớp ngay khi chạm sớm).
+                                if time.time() < float(a_info.get("no_touch_until", 0) or 0):
+                                    continue
+
                                 # Kiểm tra entry còn hợp lệ với mark price (85%-115%)
                                 cur_mark = exchange.get_ticker_price(a_sym)
                                 entry_p  = a_info["entry_price"]
@@ -4781,6 +4835,12 @@ def scan_engine(exchange, notifier):
                             hit = True
 
                         if hit:
+                            early = _armed_touched_too_early(a_info)
+                            if early:
+                                with lock:
+                                    state.get("armed_entries", {}).pop(a_sym, None)
+                                logger.info(f"[Armed] ❌ {a_sym} bỏ (REST): {early}")
+                                continue
                             chase = _armed_chase_reason(a_info, cur_p)
                             if chase:
                                 with lock:
@@ -5150,6 +5210,12 @@ def scan_engine(exchange, notifier):
                     if rr < min_rr:
                         skip_reason = f"RR={rr:.2f} < {min_rr}"
 
+                # ═══ Entry filter 1: vùng quá sát giá → giá dao động thường cũng quét SL ═══
+                if not skip_reason:
+                    too_close = _armed_zone_too_close(entry_price, cur_price)
+                    if too_close:
+                        skip_reason = f"entry_filter: {too_close}"
+
                 # ═══ BƯỚC 8-9: Đặt LIMIT (max 2) hoặc lưu armed backup ═══
                 if not skip_reason:
                     # ═══ CHECK: coin đã có position hoặc LIMIT order chưa? ═══
@@ -5190,7 +5256,25 @@ def scan_engine(exchange, notifier):
                     except Exception:
                         limit_entry_count = 0
 
-                    if limit_entry_count < 2:
+                    delay_on = (
+                        getattr(config, "ARMED_MIN_TOUCH_DELAY_ENABLED", True)
+                        and float(getattr(config, "ARMED_MIN_TOUCH_DELAY_SEC", 300)) > 0
+                    )
+                    if delay_on:
+                        # Entry filter 2: giữ ARMED (WS theo dõi) trong thời gian
+                        # chờ. Chạm sớm → bỏ. Qua thời gian chờ → Promote đặt LIMIT.
+                        armed[best.symbol] = _new_armed_record(
+                            best.signal, entry_price, raw_entry, sl, tp, rr,
+                            best.score, side, close_side,
+                        )
+                        order_type_used = "ARMED"
+                        logger.info(
+                            f"[Armed] {best.symbol} {best.signal} entry={entry_price:.6f} "
+                            f"sl={sl:.6f} — chờ "
+                            f"{float(getattr(config, 'ARMED_MIN_TOUCH_DELAY_SEC', 300))/60:.0f} phút "
+                            f"trước khi cho khớp"
+                        )
+                    elif limit_entry_count < 2:
                         # Đặt LIMIT trực tiếp trên Binance (khớp instant khi giá tới)
                         order_type_used = "LIMIT"
                         try:
@@ -5207,22 +5291,18 @@ def scan_engine(exchange, notifier):
                             logger.info(f"[LiqLimit] LIMIT {side} {best.symbol} @ {entry_price:.6f} qty={qty}")
                         except Exception as e:
                             # LIMIT fail → lưu armed backup
-                            armed[best.symbol] = {
-                                "signal": best.signal, "entry_price": entry_price,
-                                "raw_entry": raw_entry if raw_entry > 0 else entry_price,
-                                "sl": sl, "tp": tp, "rr": rr, "score": best.score,
-                                "side": side, "close_side": close_side, "ts": time.time(),
-                            }
+                            armed[best.symbol] = _new_armed_record(
+                                best.signal, entry_price, raw_entry, sl, tp, rr,
+                                best.score, side, close_side,
+                            )
                             order_type_used = "ARMED"
                             logger.info(f"[Armed] LIMIT failed, armed backup: {best.symbol} {e}")
                     else:
                         # Đã có 2 LIMIT → lưu armed (WS trigger khi giá tới)
-                        armed[best.symbol] = {
-                            "signal": best.signal, "entry_price": entry_price,
-                            "raw_entry": raw_entry if raw_entry > 0 else entry_price,
-                            "sl": sl, "tp": tp, "rr": rr, "score": best.score,
-                            "side": side, "close_side": close_side, "ts": time.time(),
-                        }
+                        armed[best.symbol] = _new_armed_record(
+                            best.signal, entry_price, raw_entry, sl, tp, rr,
+                            best.score, side, close_side,
+                        )
                         order_type_used = "ARMED"
                         logger.info(f"[Armed] {best.symbol} {best.signal} entry={entry_price:.6f} sl={sl:.6f} (WS backup)")
 
