@@ -1457,7 +1457,7 @@ function renderIntradayPaper(data, livePositions=[], botRunning=false) {
     if (candidateRoot) {
         const rows = Object.entries(candidates).sort((a,b) => Number(b[1].eligible)-Number(a[1].eligible) || Number(b[1].return_pct||0)-Number(a[1].return_pct||0));
         candidateRoot.innerHTML = rows.slice(0,20).map(([sym,c]) => {
-            const eligible=!!c.eligible, active=realSymbols.has(sym), seg=Array.isArray(c.segments)?c.segments.map(x=>typeof x==='object'?Number(x.return_pct||0).toFixed(1):Number(x).toFixed(1)).join('/'):'—';
+            const eligible=!!c.eligible && ['verified_1y_retest','auto_90d_retest'].includes(c.source), active=realSymbols.has(sym), seg=Array.isArray(c.segments)?c.segments.map(x=>typeof x==='object'?Number(x.return_pct||0).toFixed(1):Number(x).toFixed(1)).join('/'):'—';
             return `<span style="display:inline-flex;align-items:center;gap:4px;margin:2px;padding:3px 6px;border:1px solid ${eligible?'#238636':'#30363d'};border-radius:10px;color:${eligible?'#3fb950':'#8b949e'}">
               ${_macroEsc(sym.replace('USDT',''))} ${eligible?'PASS':'FAIL'} · ${Number(c.return_pct||0).toFixed(1)}% · seg ${seg}
               ${eligible?`<button class="btn btn-sm ${active?'btn-red':'btn-green'}" style="padding:1px 5px" onclick="setIntradayRealSymbol('${_macroEsc(sym)}',${!active})">${active?'REAL ON':'REAL OFF'}</button>`:''}
@@ -2883,7 +2883,7 @@ function renderDashboard(d) {
           Coin đã chọn · M5 · biên 13:00–14:00 UTC · phá biên rồi chờ retest theo trend 4h · SL mép đối diện · TP 2R · giữ tối đa 2h.<br>
           <b>Bật theo dõi</b> = tìm tín hiệu + paper + tự lọc coin, không vào Binance. <b>Bật REAL</b> = tự bật theo dõi và đặt lệnh thật cho coin REAL ON.<br>
           Backtest 1 năm sau phí, vốn $100, $10 margin ×5, capacity theo config: train +9.33%, PF 1.152, DD 8.78%; OOS +4.36%, 144 lệnh, win 45.83%, PF 1.170, DD 4.32%, 3/4 tháng dương.<br>
-          REAL chỉ cho ETH/LINK đã dương ở cả train và OOS; kết quả lịch sử không đảm bảo tương lai.
+          REAL tự bật cho mọi coin pass backtest chiến lược retest (ETH/LINK test 1 năm; coin khác test 90 ngày: lời cả 3 đoạn 30 ngày, PF ≥ 1.05, ≥ 8 lệnh/đoạn, DD ≤ 15%). Lần quét sau fail thì tự tắt. Kết quả lịch sử không đảm bảo tương lai.
         </div>
         <div id="intraday-live-status" style="font-size:12px;font-weight:700;padding:7px 10px;border-radius:6px;margin:6px 0;background:#161b22;color:#d29922">Đang tải trạng thái REAL...</div>
         <div class="control-row">

@@ -33,6 +33,23 @@ PERSISTENCE_FILE = os.path.join(
 )
 DEFAULT_SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "LINKUSDT", "AVAXUSDT")
 VERIFIED_REAL_SYMBOLS = ("ETHUSDT", "LINKUSDT")
+# Candidate sources tested on the CURRENT retest strategy. Results from older
+# strategy versions (auto_90d_fixed, verified_1y breakout) never go REAL.
+REAL_SOURCES = ("verified_1y_retest", "auto_90d_retest")
+AUTO_SCAN_TOP_N = 30
+# 5m klines limit=1500 cost weight 10. 0.5s between pages keeps the scan near
+# 1200 weight/min, half of Binance's 2400/min IP limit shared with the bot.
+SCAN_PAGE_SLEEP = 1.0
+# The live bot alone reaches ~1000 weight/min at peaks and Binance already
+# answered 429 below 2400. The scan is optional work: it pauses while the IP
+# is busy and never competes with trading calls.
+SCAN_MAX_USED_WEIGHT = 900
+SCAN_BUSY_SLEEP = 5.0
+
+
+def _real_allowed(candidate) -> bool:
+    candidate = candidate or {}
+    return bool(candidate.get("eligible")) and candidate.get("source") in REAL_SOURCES
 SYMBOL_RE = re.compile(r"^[A-Z0-9]{2,20}USDT$")
 ENTRY_COST_RATE = 0.0006  # 0.05% taker + 0.01% slippage
 STOP_COST_RATE = 0.0006
@@ -141,9 +158,7 @@ class IntradayPaperService:
             # previous 10x/20x setting; never carry that risk into REAL.
             self._data["margin_usdt"] = max(1.0, min(500.0, float(self._data.get("margin_usdt", 10.0))))
             self._data["leverage"] = max(1, min(20, int(self._data.get("leverage", 5))))
-            # REAL eligibility is strategy-specific. Remove symbols verified for
-            # the old breakout entry; they remain available for paper scanning.
-            self._data["real_symbols"] = list(VERIFIED_REAL_SYMBOLS)
+            self._data.setdefault("real_off", [])
             verified = {
                 "ETHUSDT": {"eligible": True, "source": "verified_1y_retest", "train_pnl": 5.90, "oos_pnl": 1.44},
                 "LINKUSDT": {"eligible": True, "source": "verified_1y_retest", "train_pnl": 1.01, "oos_pnl": 2.83},
@@ -152,6 +167,18 @@ class IntradayPaperService:
                 if symbol not in self._data["symbols"]:
                     self._data["symbols"].append(symbol)
                 self._data["candidates"][symbol] = verified[symbol]
+            # REAL = every coin that passed the current retest strategy test,
+            # minus coins the user switched off. Old-strategy results drop out.
+            self._sync_real_symbols_locked()
+
+    def _sync_real_symbols_locked(self):
+        off = set(self._data.get("real_off", []))
+        candidates = self._data.get("candidates", {})
+        real = {sym for sym, c in candidates.items() if _real_allowed(c) and sym not in off}
+        self._data["real_symbols"] = sorted(real)
+        for symbol in self._data["real_symbols"]:
+            if symbol not in self._data["symbols"]:
+                self._data["symbols"].append(symbol)
 
     def start(self):
         with self._lock:
@@ -219,7 +246,8 @@ class IntradayPaperService:
             if symbol in self._data["open"]:
                 return {"ok": False, "error": "Không thể xóa khi có paper trade đang mở"}
             self._data["symbols"] = [x for x in self._data["symbols"] if x != symbol]
-            self._data["real_symbols"] = [x for x in self._data["real_symbols"] if x != symbol]
+            self._data["real_off"] = sorted(set(self._data.get("real_off", [])) | {symbol})
+            self._sync_real_symbols_locked()
             self._data["status"].pop(symbol, None)
             self._persist_locked()
         return {"ok": True, "symbol": symbol}
@@ -228,13 +256,12 @@ class IntradayPaperService:
         symbol = str(symbol or "").strip().upper()
         with self._lock:
             candidate = self._data.get("candidates", {}).get(symbol, {})
-            if enabled and candidate.get("source") != "verified_1y_retest":
-                return {"ok": False, "error": "Coin chưa pass train + OOS một năm cho chiến lược retest"}
-            real = set(self._data.get("real_symbols", []))
-            real.add(symbol) if enabled else real.discard(symbol)
-            self._data["real_symbols"] = sorted(real)
-            if enabled and symbol not in self._data["symbols"]:
-                self._data["symbols"].append(symbol)
+            if enabled and not _real_allowed(candidate):
+                return {"ok": False, "error": "Coin chưa pass backtest của chiến lược retest hiện tại"}
+            off = set(self._data.get("real_off", []))
+            off.discard(symbol) if enabled else off.add(symbol)
+            self._data["real_off"] = sorted(off)
+            self._sync_real_symbols_locked()
             self._persist_locked()
         return {"ok": True, "symbol": symbol, "real_active": bool(enabled)}
 
@@ -343,11 +370,24 @@ class IntradayPaperService:
             out[i] = alpha * values[i] + (1.0 - alpha) * out[i - 1]
         return out
 
+    def _wait_for_api_headroom(self, max_wait=600.0):
+        cls = type(self.exchange)
+        waited = 0.0
+        while waited < max_wait and not self._stop.is_set():
+            weight = int(getattr(cls, "used_weight_1m", 0) or 0)
+            fresh = self._now() - float(getattr(cls, "used_weight_at", 0.0) or 0.0) < 60
+            cooling = float(getattr(cls, "_rl_until", 0.0) or 0.0) > time.time()
+            if not cooling and not (fresh and weight > SCAN_MAX_USED_WEIGHT):
+                return
+            self._sleep(SCAN_BUSY_SLEEP)
+            waited += SCAN_BUSY_SLEEP
+
     def _fetch_candidate_bars(self, symbol, days=90):
         end_ms = int(self._now() * 1000)
         cursor = end_ms - days * 86_400_000
         rows = []
         while cursor < end_ms and not self._stop.is_set():
+            self._wait_for_api_headroom()
             batch = self.exchange._get("/fapi/v1/klines", {
                 "symbol": symbol, "interval": "5m", "startTime": cursor,
                 "endTime": end_ms, "limit": 1500,
@@ -359,7 +399,7 @@ class IntradayPaperService:
             if next_cursor <= cursor:
                 break
             cursor = next_cursor
-            self._sleep(0.12)
+            self._sleep(SCAN_PAGE_SLEEP)
         return rows
 
     def _backtest_candidate(self, rows):
@@ -481,7 +521,7 @@ class IntradayPaperService:
                 if volume >= 20_000_000 and spread <= 0.0008:
                     ranked.append((volume, symbol, spread))
             ranked.sort(reverse=True)
-            selected = ranked[:15]
+            selected = ranked[:AUTO_SCAN_TOP_N]
             for index, (volume, symbol, spread) in enumerate(selected, 1):
                 with self._lock:
                     if not self._data.get("enabled"):
@@ -500,7 +540,10 @@ class IntradayPaperService:
                     if old.get("source") != "verified_1y_retest":
                         self._data["candidates"][symbol] = result
                     if result.get("eligible") and symbol not in self._data["symbols"]:
-                        self._data["symbols"].append(symbol)  # paper probation only
+                        self._data["symbols"].append(symbol)
+                    # Passing coins go REAL automatically; coins that fail a
+                    # later scan drop out of REAL (paper keeps watching them).
+                    self._sync_real_symbols_locked()
                     self._persist_locked()
             with self._lock:
                 self._data["selector"].update({
@@ -728,7 +771,7 @@ class IntradayPaperService:
             with open(PERSISTENCE_FILE, "r", encoding="utf-8") as handle:
                 saved = json.load(handle)
             if isinstance(saved, dict):
-                for key in ("enabled", "real_enabled", "symbols", "real_symbols", "candidates", "selector", "margin_usdt", "leverage", "open", "closed", "sessions", "status", "real_events", "errors", "updated_at"):
+                for key in ("enabled", "real_enabled", "symbols", "real_symbols", "real_off", "candidates", "selector", "margin_usdt", "leverage", "open", "closed", "sessions", "status", "real_events", "errors", "updated_at"):
                     if key in saved:
                         self._data[key] = saved[key]
         except FileNotFoundError:

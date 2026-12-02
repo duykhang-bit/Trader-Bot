@@ -127,3 +127,61 @@ class IntradayWorkerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IntradayRealSelectionTests(unittest.TestCase):
+    def make(self):
+        tmp = tempfile.mkdtemp()
+        patcher = mock.patch.object(intraday_paper, "PERSISTENCE_FILE", os.path.join(tmp, "j.json"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        cfg = SimpleNamespace(INTRADAY_PAPER_ENABLED=True)
+        return intraday_paper.IntradayPaperService(cfg, FakeExchange(), now_fn=lambda: NOW)
+
+    def test_passing_coins_go_real_and_survive_restart(self):
+        svc = self.make()
+        with svc._lock:
+            svc._data["candidates"]["NEARUSDT"] = {"eligible": True, "source": "auto_90d_retest"}
+            svc._data["candidates"]["SSVUSDT"] = {"eligible": True, "source": "auto_90d_fixed"}
+            svc._sync_real_symbols_locked()
+            svc._persist_locked()
+        self.assertEqual(svc._data["real_symbols"], ["ETHUSDT", "LINKUSDT", "NEARUSDT"])
+        again = intraday_paper.IntradayPaperService(SimpleNamespace(INTRADAY_PAPER_ENABLED=True), FakeExchange(), now_fn=lambda: NOW)
+        self.assertIn("NEARUSDT", again._data["real_symbols"])
+        self.assertNotIn("SSVUSDT", again._data["real_symbols"])
+
+    def test_user_off_sticks_and_failed_scan_drops_out(self):
+        svc = self.make()
+        with svc._lock:
+            svc._data["candidates"]["NEARUSDT"] = {"eligible": True, "source": "auto_90d_retest"}
+            svc._sync_real_symbols_locked()
+        self.assertTrue(svc.set_real_symbol("NEARUSDT", False)["ok"])
+        with svc._lock:
+            svc._sync_real_symbols_locked()
+        self.assertNotIn("NEARUSDT", svc._data["real_symbols"])
+        self.assertTrue(svc.set_real_symbol("NEARUSDT", True)["ok"])
+        self.assertIn("NEARUSDT", svc._data["real_symbols"])
+        with svc._lock:
+            svc._data["candidates"]["NEARUSDT"] = {"eligible": False, "source": "auto_90d_retest"}
+            svc._sync_real_symbols_locked()
+        self.assertNotIn("NEARUSDT", svc._data["real_symbols"])
+        self.assertFalse(svc.set_real_symbol("SSVUSDT", True)["ok"])
+
+
+class ScanHeadroomTests(unittest.TestCase):
+    def test_scan_waits_while_ip_weight_is_high(self):
+        class Ex(FakeExchange):
+            used_weight_1m = 1500
+            used_weight_at = NOW
+            _rl_until = 0.0
+        tmp = tempfile.mkdtemp()
+        with mock.patch.object(intraday_paper, "PERSISTENCE_FILE", os.path.join(tmp, "j.json")):
+            svc = intraday_paper.IntradayPaperService(SimpleNamespace(), Ex(), now_fn=lambda: NOW)
+            sleeps = []
+            def sleep(sec):
+                sleeps.append(sec)
+                if len(sleeps) == 3:
+                    Ex.used_weight_1m = 300
+            svc._sleep = sleep
+            svc._wait_for_api_headroom()
+        self.assertEqual(len(sleeps), 3)

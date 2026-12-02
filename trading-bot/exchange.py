@@ -47,6 +47,9 @@ class BinanceFutures:
     _rl_lock = threading.Lock()
     _rl_until = 0.0
     RL_MAX_PREWAIT = 120.0
+    # Last X-MBX-USED-WEIGHT-1M seen on any response (IP-wide).
+    used_weight_1m = 0
+    used_weight_at = 0.0
 
     @classmethod
     def _rate_limit_wait(cls):
@@ -78,6 +81,13 @@ class BinanceFutures:
             req_params = self._sign(dict(params)) if signed else params
             try:
                 resp = self.session.request(method, url, params=req_params, timeout=10)
+                try:
+                    weight = (resp.headers or {}).get("X-MBX-USED-WEIGHT-1M")
+                    if weight is not None:
+                        BinanceFutures.used_weight_1m = int(weight)
+                        BinanceFutures.used_weight_at = time.time()
+                except (TypeError, ValueError, AttributeError):
+                    pass
                 if resp.status_code in (418, 429):
                     wait = self._note_rate_limit(resp, attempt)
                     logger.warning(f"Rate limited{label} ({resp.status_code}), waiting {wait:.0f}s...")
