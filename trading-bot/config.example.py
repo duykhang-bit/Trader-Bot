@@ -10,12 +10,22 @@ CROSS_SECTIONAL_ENABLED = False
 # train was negative, so forward paper validation is required before REAL.
 
 # --- Opportunity universe pre-filter ---
-ACTIVE_UNIVERSE_SIZE = 15
-UNIVERSE_MIN_QUOTE_VOLUME = 20_000_000
+ACTIVE_UNIVERSE_SIZE = 30
+OPPORTUNITY_CORE_SIZE = 15
+UNIVERSE_MIN_QUOTE_VOLUME = 5_000_000
 UNIVERSE_MAX_SPREAD_PCT = 0.08
 UNIVERSE_MIN_RANGE_PCT = 1.0
 UNIVERSE_MAX_RANGE_PCT = 25.0
 UNIVERSE_MAX_ABS_CHANGE_PCT = 20.0
+
+# Balanced scan funnel: keep safety gates without starving the candidate list.
+LOCATION_FILTER_ENABLED = False
+PULLBACK_SELF_RELATIVE = True
+PULLBACK_SELF_MIN_RATIO = 0.7
+ENTRY_MIN_CONFLUENCE = 4
+ENTRY_MIN_CONFLUENCE_EDGE = 2
+ENTRY_OFFSET_ENABLED = True
+ENTRY_OFFSET_PCT = 0.003
 
 # Pending orders on these symbols are preserved by automatic cleanup.
 # The web dashboard persists runtime changes to a JSON sidecar file.

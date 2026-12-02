@@ -1,7 +1,10 @@
 import unittest
 from types import SimpleNamespace
 
-from opportunity_universe import rank_opportunity_universe
+from opportunity_universe import (
+    rank_opportunity_universe,
+    select_rotating_universe,
+)
 
 
 class OpportunityUniverseTests(unittest.TestCase):
@@ -58,6 +61,31 @@ class OpportunityUniverseTests(unittest.TestCase):
         books = [self.book(row["symbol"]) for row in tickers]
         result = rank_opportunity_universe(tickers, books, top_n=2, cfg=self.cfg)
         self.assertEqual(result[0], "LIQUIDUSDT")
+
+    def test_rotation_keeps_core_and_covers_every_eligible_tail(self):
+        ranked = [f"C{i}USDT" for i in range(45)]
+        offset = 0
+        cycles = []
+        for _ in range(2):
+            selected, offset = select_rotating_universe(
+                ranked, top_n=30, core_size=15,
+                rotation_offset=offset,
+            )
+            cycles.append(selected)
+        self.assertEqual(cycles[0][:15], ranked[:15])
+        self.assertEqual(cycles[1][:15], ranked[:15])
+        self.assertEqual(len(cycles[0]), 30)
+        self.assertEqual(len(cycles[1]), 30)
+        self.assertEqual(set(cycles[0][15:]) | set(cycles[1][15:]),
+                         set(ranked[15:]))
+
+    def test_rotation_deduplicates_and_handles_small_universe(self):
+        selected, next_offset = select_rotating_universe(
+            ["AUSDT", "AUSDT", "BUSDT"],
+            top_n=30, core_size=15, rotation_offset=99,
+        )
+        self.assertEqual(selected, ["AUSDT", "BUSDT"])
+        self.assertEqual(next_offset, 0)
 
 
 if __name__ == "__main__":

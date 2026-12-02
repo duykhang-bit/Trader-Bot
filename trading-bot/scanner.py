@@ -14,7 +14,10 @@ from indicators import (
     get_smart_entry_signal, compute_signal_score,
 )
 from pump_detector import PumpDetector, PumpSignal, scan_for_pump_tops
-from opportunity_universe import rank_opportunity_universe
+from opportunity_universe import (
+    rank_opportunity_universe,
+    select_rotating_universe,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -228,11 +231,13 @@ def get_active_universe(base_url: str = "https://testnet.binancefuture.com",
 
 _opportunity_universe: List[str] = []
 _opportunity_universe_ts = 0.0
+_opportunity_rotation_offset = 0
 
 
-def get_ranked_opportunity_universe(base_url: str, top_n: int = 15) -> List[str]:
-    """Use two batch requests to choose markets before expensive chart calls."""
+def get_ranked_opportunity_universe(base_url: str, top_n: int = 30) -> List[str]:
+    """Keep a liquid core and rotate spare slots through eligible markets."""
     global _opportunity_universe, _opportunity_universe_ts
+    global _opportunity_rotation_offset
     if time.time() - _opportunity_universe_ts < 180 and _opportunity_universe:
         return list(_opportunity_universe)
     try:
@@ -244,15 +249,25 @@ def get_ranked_opportunity_universe(base_url: str, top_n: int = 15) -> List[str]
         tickers.raise_for_status()
         books = requests.get(f"{base_url}/fapi/v1/ticker/bookTicker", timeout=10)
         books.raise_for_status()
-        selected = rank_opportunity_universe(
+        rank_limit = (len(allowed) if allowed is not None
+                      else max(int(top_n) * 4, int(top_n)))
+        ranked = rank_opportunity_universe(
             tickers.json(), books.json(), allowed_symbols=allowed,
-            top_n=top_n, cfg=_cfg,
+            top_n=rank_limit, cfg=_cfg,
+        )
+        selected, _opportunity_rotation_offset = select_rotating_universe(
+            ranked,
+            top_n=top_n,
+            core_size=int(getattr(_cfg, "OPPORTUNITY_CORE_SIZE", 15)),
+            rotation_offset=_opportunity_rotation_offset,
         )
         if not selected:
             raise ValueError("no market passed opportunity filters")
         _opportunity_universe = selected
         _opportunity_universe_ts = time.time()
-        logger.info(f"🎯 Opportunity universe ({len(selected)}): {selected}")
+        logger.info(
+            f"🎯 Opportunity universe ({len(selected)}, rotating): {selected}"
+        )
         return list(selected)
     except Exception as exc:
         logger.warning(f"Opportunity pre-filter failed: {exc}")
@@ -1186,7 +1201,7 @@ def scan_market(exchange, config, min_score: float = 40.0, notifier=None) -> Opt
     base_url = getattr(config, "LIVE_BASE_URL", "https://demo-fapi.binance.com")
 
     active = get_ranked_opportunity_universe(
-        base_url, top_n=int(getattr(config, "ACTIVE_UNIVERSE_SIZE", 15))
+        base_url, top_n=int(getattr(config, "ACTIVE_UNIVERSE_SIZE", 30))
     )
     logger.info(f"🔍 Scanning {len(active)} coins (trend-first)...")
     candidates = []
@@ -1486,7 +1501,7 @@ def scan_market(exchange, config, min_score: float = 40.0, notifier=None) -> Opt
                     logger.debug(f"  [VolConfirm] {symbol}: {_ve}")
 
             # ═══ GATE B: LOCATION — còn room tới S/R 1H hay đã sát kháng cự/hỗ trợ? ═══
-            if getattr(config, "LOCATION_FILTER_ENABLED", True):
+            if getattr(config, "LOCATION_FILTER_ENABLED", False):
                 try:
                     _atr_1h = float(calculate_atr(df_1h["high"], df_1h["low"],
                                                   df_1h["close"]).iloc[-1])
@@ -1531,7 +1546,7 @@ def scan_market(exchange, config, min_score: float = 40.0, notifier=None) -> Opt
 
             # ═══ GATE C: CONFLUENCE — cần đủ số tín hiệu đồng thuận ═══
             # Lưu ý: EMA9/21 + price/EMA50 luôn tự cấp 2 điểm cho 1 bên → ngưỡng 3 quá dễ.
-            _min_conf = getattr(config, "ENTRY_MIN_CONFLUENCE", 5)
+            _min_conf = getattr(config, "ENTRY_MIN_CONFLUENCE", 4)
             if css_score < _min_conf:
                 _pending_watch[symbol] = {
                     "signal": bias, "score": final_score, "bias": bias,

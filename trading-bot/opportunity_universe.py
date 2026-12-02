@@ -8,12 +8,32 @@ from typing import Iterable
 _EXCLUDED = {"USDCUSDT", "BUSDUSDT", "TUSDUSDT", "FDUSDUSDT", "USDTUSDT"}
 
 
+def select_rotating_universe(ranked: Iterable[str], *, top_n: int,
+                             core_size: int,
+                             rotation_offset: int = 0) -> tuple[list[str], int]:
+    """Keep the best liquid markets while rotating the remaining slots."""
+    unique = list(dict.fromkeys(str(symbol).upper() for symbol in ranked if symbol))
+    limit = max(1, int(top_n))
+    if len(unique) <= limit:
+        return unique, 0
+    core_count = min(max(0, int(core_size)), limit, len(unique))
+    core = unique[:core_count]
+    tail = unique[core_count:]
+    slots = min(limit - core_count, len(tail))
+    if slots <= 0:
+        return core[:limit], int(rotation_offset) % max(1, len(tail))
+    start = int(rotation_offset) % len(tail)
+    rotated = [tail[(start + index) % len(tail)] for index in range(slots)]
+    next_offset = (start + slots) % len(tail)
+    return core + rotated, next_offset
+
+
 def rank_opportunity_universe(tickers: Iterable[dict], books: Iterable[dict], *,
                               allowed_symbols=None, top_n=15, cfg=None) -> list[str]:
     """Rank liquid markets without rewarding an already-finished daily pump."""
     allowed = ({str(value).upper() for value in allowed_symbols}
                if allowed_symbols is not None else None)
-    min_volume = float(getattr(cfg, "UNIVERSE_MIN_QUOTE_VOLUME", 20_000_000))
+    min_volume = float(getattr(cfg, "UNIVERSE_MIN_QUOTE_VOLUME", 5_000_000))
     max_spread = float(getattr(cfg, "UNIVERSE_MAX_SPREAD_PCT", 0.08))
     min_range = float(getattr(cfg, "UNIVERSE_MIN_RANGE_PCT", 1.0))
     max_range = float(getattr(cfg, "UNIVERSE_MAX_RANGE_PCT", 25.0))
