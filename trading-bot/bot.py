@@ -2212,11 +2212,39 @@ def _recalculate_armed_risk(exchange, symbol: str, signal: str, entry: float):
         return None
 
 
+def _armed_chase_reason(info, price: float) -> str:
+    """Reject an ARMED fill when price already ran deep toward the planned SL.
+
+    A touch that executes late (or gaps) far past the planned entry means the
+    liquidity zone is being broken, not defended. Entering there is a chase.
+    """
+    try:
+        entry = float(info.get("entry_price", 0) or 0)
+        planned_sl = float(info.get("sl", 0) or 0)
+        price = float(price or 0)
+    except (TypeError, ValueError):
+        return ""
+    risk = abs(planned_sl - entry)
+    if entry <= 0 or risk <= 0 or price <= 0:
+        return ""
+    adverse = price - entry if info.get("signal") == "SHORT" else entry - price
+    limit = float(getattr(config, "ARMED_MAX_CHASE_RISK_FRACTION", 0.5))
+    if adverse > risk * limit:
+        return (
+            f"price {price:.6g} đã chạy {adverse / risk:.0%} quãng entry→SL "
+            f"(entry {entry:.6g}, SL {planned_sl:.6g}) — vùng bị phá, không đuổi"
+        )
+    return ""
+
+
 def _armed_execute(sym, info, trigger_price):
     """Thực thi armed entry — chạy trong thread riêng, không block WS."""
     try:
-        exc  = _ws_exchange_ref[0]
-        noti = _ws_notifier_ref[0]
+        # FIX: trước đây đọc _ws_exchange_ref (biến local của price_ws_streamer)
+        # → NameError mỗi tick, đường WS chưa bao giờ chạy, lệnh phải chờ REST
+        # fallback ~60s và khớp trễ. Đọc thẳng từ shared state.
+        exc  = state.get("_exchange")
+        noti = state.get("_notifier")
         if not exc or not noti:
             return
         if not state.get("running", False) or state.get("paused", False):
@@ -2232,6 +2260,10 @@ def _armed_execute(sym, info, trigger_price):
                 logger.info(f"[Armed] ⏰ EXPIRED {sym} before WS execution")
                 return
             armed.pop(sym, None)
+            chase = _armed_chase_reason(info, trigger_price)
+            if chase:
+                logger.info(f"[Armed] ❌ {sym} bỏ (WS): {chase}")
+                return
 
             # Check max positions
             n_open = len(state.get("open_positions", []))
@@ -4749,6 +4781,12 @@ def scan_engine(exchange, notifier):
                             hit = True
 
                         if hit:
+                            chase = _armed_chase_reason(a_info, cur_p)
+                            if chase:
+                                with lock:
+                                    state.get("armed_entries", {}).pop(a_sym, None)
+                                logger.info(f"[Armed] ❌ {a_sym} bỏ (REST): {chase}")
+                                continue
                             valid, reason = _revalidate_armed_setup(
                                 exchange, a_sym, a_info["signal"]
                             )
