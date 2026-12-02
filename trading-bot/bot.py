@@ -5417,8 +5417,49 @@ def pump_scan_engine(exchange, notifier):
                                                 exchange, symbol, "pump_nhe", nhe_peak,
                                                 cur_p_nhe, sig.entry_price,
                                             )
-                                            if not prepared or prepared[1].action != "MARKET":
-                                                _finish_pump_reservation(prepared, placed=False)
+                                            if not prepared:
+                                                continue
+                                            decision_nhe = prepared[1]
+                                            if decision_nhe.action == "LIMIT":
+                                                placed_limit_nhe = _place_reserved_pump_order(
+                                                    exchange, prepared, symbol, qty_nhe,
+                                                    order_type="LIMIT",
+                                                    price=decision_nhe.price,
+                                                    limit_metadata={
+                                                        "cycle_peak": nhe_peak,
+                                                        "sl_price": sig.sl_price,
+                                                        "tp1_price": sig.tp1_price,
+                                                        "trade_note": f"pump_nhe_limit_s{sig.score}",
+                                                    },
+                                                )
+                                                if not placed_limit_nhe:
+                                                    continue
+                                                actual_limit_nhe = float(
+                                                    placed_limit_nhe.get("price", 0)
+                                                    or decision_nhe.price
+                                                )
+                                                logger.info(
+                                                    f"[PumpNhe] Retest GTX LIMIT SHORT placed: "
+                                                    f"{symbol} @ {actual_limit_nhe:.6g}"
+                                                )
+                                                try:
+                                                    notifier.telegram.send(
+                                                        f"⏳ <b>PUMP NHẸ — LIMIT SHORT CHỜ RETEST</b>\n"
+                                                        f"━━━━━━━━━━━━━━━━━━━━━━━\n"
+                                                        f"🪙 {symbol}  📈 +{sig.pump_pct:.1f}%  "
+                                                        f"Score {sig.score}/{nhe_score}\n"
+                                                        f"📌 SELL LIMIT: <b>${actual_limit_nhe:.6g}</b>\n"
+                                                        f"🛑 SL: <b>${sig.sl_price:.6g}</b>\n"
+                                                        f"🎯 TP: <b>${sig.tp1_price:.6g}</b>\n"
+                                                        f"⏰ {datetime.now().strftime('%H:%M:%S')}"
+                                                    )
+                                                except Exception:
+                                                    pass
+                                                continue
+                                            if decision_nhe.action != "MARKET":
+                                                _finish_pump_reservation(
+                                                    prepared, placed=False
+                                                )
                                                 continue
                                             placed_order = _place_reserved_pump_order(
                                                 exchange, prepared, symbol, qty_nhe,
@@ -6249,11 +6290,13 @@ def _protect_pump_limit_fill_once(exchange, notifier, sym, info):
     )
     with lock:
         state.get("pump_limit_orders", {}).pop(sym, None)
+        state.setdefault("pump_trade_symbols", set()).add(sym)
         _append_trade({
             "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "symbol": sym, "side": "SHORT", "entry": fill_price,
             "sl": sl_price, "tp": tp_price, "qty": qty,
-            "status": "OPEN", "note": "pump_limit_filled",
+            "status": "OPEN",
+            "note": info.get("trade_note", "pump_limit_filled"),
         })
 
 

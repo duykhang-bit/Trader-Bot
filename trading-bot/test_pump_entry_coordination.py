@@ -192,6 +192,7 @@ class PumpExchangeIntegrationTests(unittest.TestCase):
         )
         with self.bot.lock:
             self.bot.state["pump_limit_orders"] = {}
+            self.bot.state["pump_trade_symbols"] = set()
 
     def _prepared(self, symbol="AAAUSDT"):
         coordinator = self.bot._pump_entry_coordinator
@@ -511,6 +512,7 @@ class PumpExchangeIntegrationTests(unittest.TestCase):
         self.assertEqual(exchange.sl_calls, [("AAAUSDT", "BUY", 0.6, 113.0)])
         self.assertEqual(exchange.tp_calls, [("AAAUSDT", "BUY", 0.6, 90.0)])
         self.assertNotIn("AAAUSDT", bot.state["pump_limit_orders"])
+        self.assertIn("AAAUSDT", bot.state["pump_trade_symbols"])
         self.assertEqual(
             bot._pump_entry_coordinator.snapshot("AAAUSDT"),
             PumpEntryState.IN_TRADE,
