@@ -6,3 +6,4 @@ __pycache__/
 *.log
 launchd-backup/
 pip.log
+output/state.json
