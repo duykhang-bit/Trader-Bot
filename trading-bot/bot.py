@@ -8672,6 +8672,15 @@ if __name__ == "__main__":
                 _cross_saved.get("symbol")
             )
     cross_sectional.start()
+    # Funding-extreme fade: PAPER ONLY (theo dõi, không đặt lệnh thật).
+    try:
+        from funding_fade import FundingFadeService
+        funding_fade = FundingFadeService(exchange)
+        state["_funding_fade_service"] = funding_fade
+        funding_fade.start()
+        atexit.register(funding_fade.stop)
+    except Exception as exc:
+        logger.warning(f"[FundingFade] start failed: {exc}")
     atexit.register(cross_sectional.stop)
 
     # Copy Binance lead traders (public positions). Entries go through the

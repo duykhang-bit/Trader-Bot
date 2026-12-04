@@ -1511,6 +1511,20 @@ function _crossSectionalTime(value) {
     const timestamp = _crossSectionalNumber(value);
     return timestamp > 0 ? new Date(timestamp * 1000).toLocaleString() : '—';
 }
+function renderFundingFade(d) {
+    const root = document.getElementById('funding-fade-content');
+    if (!root) return;
+    if (!d || d.available === false) { root.textContent = 'Chưa chạy'; return; }
+    const s = d.stats || {}, nm = x => (x||'').replace('USDT',''), sd = x => x < 0 ? 'SHORT' : 'LONG';
+    const fmtT = ms => new Date(Number(ms)).toLocaleString('vi-VN',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+    const armed = Object.values(d.armed||{}), open = Object.values(d.open||{}), closed = (d.closed||[]).slice(-10).reverse();
+    let h = `<div style="margin:4px 0">Đã đóng <b>${s.trades||0}</b> · thắng <b>${s.wins||0}</b> (${Number(s.win_rate||0).toFixed(0)}%) · tổng <b style="color:${(s.sum_pct||0)>=0?'#3fb950':'#f85149'}">${Number(s.sum_pct||0).toFixed(2)}%</b> giá · TB ${Number(s.avg_pct||0).toFixed(2)}%/lệnh · đang canh ${armed.length} · đang giữ ${open.length}</div>`;
+    if (armed.length) h += `<div>⏳ Đang canh: ${armed.map(a=>`${_macroEsc(nm(a.symbol))} ${sd(a.side)} (funding ${a.rates.map(r=>(r*100).toFixed(2)+'%').join(', ')})`).join(' · ')}</div>`;
+    if (open.length) h += `<div>📄 Đang giữ (giấy): ${open.map(t=>`${_macroEsc(nm(t.symbol))} ${sd(t.side)} @ ${t.entry} từ ${fmtT(t.entry_ms)}`).join(' · ')}</div>`;
+    if (closed.length) h += `<table style="margin-top:6px"><tr><th>Đóng lúc</th><th>Coin</th><th>Side</th><th>Lý do</th><th>PnL (% giá)</th></tr>` +
+        closed.map(c=>`<tr><td>${fmtT(c.exit_ms)}</td><td>${_macroEsc(nm(c.symbol))}</td><td>${sd(c.side)}</td><td>${_macroEsc(c.reason)}</td><td style="color:${c.pnl_pct>=0?'#3fb950':'#f85149'}">${Number(c.pnl_pct).toFixed(2)}%</td></tr>`).join('') + `</table>`;
+    root.innerHTML = h;
+}
 function renderCrossSectional(data) {
     _crossSectionalData = data || {available:false,enabled:false,real_enabled:false,history:[]};
     const root = document.getElementById('cross-sectional-content');
@@ -2915,6 +2929,14 @@ function renderDashboard(d) {
         </div>
         <div id="intraday-candidates" style="font-size:10px;margin:5px 0"></div>
         <div id="intraday-paper-list" style="margin-top:8px"><span style="color:#6e7681;font-size:11px">Đang tải...</span></div>
+    </div>`;
+    html += `<div class="section" id="funding-fade-section">
+        <h2>💸 Funding Fade <span style="font-size:10px;color:#d29922;font-weight:400">CHỈ THEO DÕI · không đặt lệnh thật</span></h2>
+        <div style="font-size:10px;color:#8b949e;margin-bottom:6px">
+          Funding ≥ +0.15% (hoặc ≤ −0.15%) 2 kỳ liên tiếp → chờ nến 1h quay đầu ngược phe đông (tối đa 12h) → vào giá open nến kế. TP 3% · SL 10% · giữ tối đa 48h · phí 0.08%/chiều + funding thật.
+          Backtest 01–11/2026 (118 coin): thắng 72% / 75%, TB +0.25% / +0.37% mỗi lệnh. Chạy theo dõi 2–3 tuần rồi mới quyết định REAL.
+        </div>
+        <div id="funding-fade-content" style="font-size:11px;color:#8b949e">Đang tải...</div>
     </div>`;
     html += `<div class="section" id="cross-sectional-section">
         <h2>↕ Cross-Sectional 8H <span id="cross-sectional-mode" style="font-size:10px;color:#d29922;font-weight:400">TẮT · REAL TẮT</span></h2>
@@ -5333,6 +5355,7 @@ async function refresh(){
             renderAutoLiqZone(d.auto_liq_zone);
             renderIntradayPaper(d.intraday_paper, d.open_positions, d.running);
             renderCrossSectional(d.cross_sectional);
+            renderFundingFade(d.funding_fade);
             renderGridCopy(d.grid_copy);
             renderRiskAlert(d.risk_alert);
             restoreLiqAnalysis();
@@ -5386,6 +5409,7 @@ function _patchDashboard(d) {
     renderAutoLiqZone(d.auto_liq_zone);
     renderIntradayPaper(d.intraday_paper, d.open_positions, d.running);
     renderCrossSectional(d.cross_sectional);
+    renderFundingFade(d.funding_fade);
     renderGridCopy(d.grid_copy);
     renderRiskAlert(d.risk_alert);
     renderCopyTrading(d.copy_trading, d.running);
@@ -6209,6 +6233,7 @@ def api_state():
         "auto_liq_zone": _get_auto_liq_zone_safe(),
         "intraday_paper": _get_intraday_paper_safe(),
         "cross_sectional": _get_cross_sectional_safe(),
+        "funding_fade": _get_funding_fade_safe(),
         "copy_trading": _get_copy_trading_safe(),
         "grid_copy": _get_grid_copy_safe(),
         "risk_alert": _get_risk_alert_safe(),
@@ -6776,6 +6801,15 @@ def _get_intraday_paper_safe():
         }
     except Exception as exc:
         return {"enabled": False, "mode": "PAPER_ONLY", "errors": [str(exc)]}
+
+
+def _get_funding_fade_safe():
+    try:
+        with _lock:
+            service = _state.get("_funding_fade_service") if _state else None
+        return service.snapshot() if service else {"available": False}
+    except Exception as exc:
+        return {"available": False, "error": str(exc)}
 
 
 def _get_cross_sectional_safe():
