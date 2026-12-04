@@ -35,10 +35,15 @@ KEYWORDS = (
     "coinbase", "blackrock", "treasury", "recession", "jobs", "payroll", "missile", "strike", "ceasefire", "oil", "opec", "liquidat",
     "tiền số", "tiền mã hóa", "tiền ảo", "chiến tranh", "thuế", "lãi suất", "lạm phát", "xung đột", "tên lửa", "ngừng bắn", "trừng phạt",
 )
-MAX_PER_DAY = 10
-MIN_GAP_MIN = 30
+MAX_PER_DAY = 6
+MAX_PER_DAY_BIG_MOVE = 12  # BTC biến động mạnh thì được vượt trần và bỏ qua nhịp rải đều
+DAY_START_H, DAY_END_H = 6, 24  # rải đều hạn mức trong khung 6h-24h, không dồn vào buổi trưa
+BIG_MOVE_1H = 3.0   # % trong 1 giờ
+BIG_MOVE_24H = 7.0  # % trong 24 giờ
+MIN_GAP_MIN = 90
+MIN_GAP_BIG_MOVE_MIN = 30
 QUIET_HOURS = range(1, 6)  # 1h-5h59 sáng không đăng
-MIN_SCORE = 8
+MIN_SCORE = 9  # chỉ tin tác động lớn; 7-8 điểm là tin thường, không đăng
 MAX_AGE_MIN = 120
 
 
@@ -100,15 +105,29 @@ def btc_snapshot() -> dict:
     return {"price": round(last), "chg_1h": round((last - h1) / h1 * 100, 2), "chg_24h": round((last - h24) / h24 * 100, 2)}
 
 
-def can_post(st: dict) -> tuple[bool, str]:
+def big_move() -> bool:
+    try:
+        b = btc_snapshot()
+    except Exception as e:
+        log.warning("Không đọc được biến động BTC: %s", e)
+        return False
+    return abs(b["chg_1h"]) >= BIG_MOVE_1H or abs(b["chg_24h"]) >= BIG_MOVE_24H
+def can_post(st: dict, big: bool = False) -> tuple[bool, str]:
     now = dt.datetime.now()
     if now.hour in QUIET_HOURS:
         return False, "giờ nghỉ đêm"
     recent = [dt.datetime.fromisoformat(b["at"]) for b in st.get("breaking", [])]
     today = [t for t in recent if t.date() == now.date()]
-    if len(today) >= MAX_PER_DAY:
-        return False, f"đã đủ {MAX_PER_DAY} tin nóng hôm nay"
-    if recent and (now - max(recent)).total_seconds() < MIN_GAP_MIN * 60:
+    cap = MAX_PER_DAY_BIG_MOVE if big else MAX_PER_DAY
+    if len(today) >= cap:
+        return False, f"đã đủ {cap} tin nóng hôm nay"
+    if not big:
+        frac = min(1.0, max(0.0, (now.hour + now.minute / 60 - DAY_START_H) / (DAY_END_H - DAY_START_H)))
+        allowed = max(1, -(-MAX_PER_DAY * frac // 1))  # làm tròn lên: hạn mức mở dần theo giờ
+        if len(today) >= allowed:
+            return False, f"rải đều trong ngày: giờ này tối đa {int(allowed)} tin, đã đăng {len(today)}"
+    gap = MIN_GAP_BIG_MOVE_MIN if big else MIN_GAP_MIN
+    if recent and (now - max(recent)).total_seconds() < gap * 60:
         return False, "vừa đăng tin nóng gần đây"
     return True, ""
 
@@ -118,7 +137,7 @@ def choose(cfg: dict, cands: list[dict], posted: list[dict]) -> dict | None:
     prev = "\n".join(f"- {p['title']} (key: {p.get('key')})" for p in posted[-15:]) or "(chưa có)"
     raw = bot.gemini(cfg, f"""Bạn là biên tập viên tin tức cho Page crypto Việt Nam. Chọn 1 tin QUAN TRỌNG NHẤT với người trade crypto từ danh sách.
 Thang điểm: 9-10 = tác động lớn tới thị trường (chiến tranh/xung đột leo thang, Fed/lãi suất bất ngờ, Trump/thuế quan lớn, ETF/SEC quyết định lớn,
-hack/sàn sập trên 100 triệu đô, BTC biến động mạnh trên 4%, số liệu vĩ mô lệch dự báo lớn); 7-8 = đáng chú ý; dưới 7 = tin vặt, quảng cáo, dự án nhỏ, ý kiến cá nhân.
+hack/sàn sập trên 100 triệu đô, BTC biến động mạnh trên 4%, số liệu vĩ mô lệch dự báo lớn); 7-8 = đáng chú ý nhưng KHÔNG đăng; dưới 7 = tin vặt, quảng cáo, dự án nhỏ, ý kiến cá nhân.
 KHÔNG chọn tin trùng sự kiện với các tin đã đăng dưới đây. KHÔNG chọn tin chỉ là công bố số liệu lịch vĩ mô Mỹ (NFP, CPI, PPI, thất nghiệp, GDP...) vì bot khác đã đăng loại này.
 TIN ĐÃ ĐĂNG GẦN ĐÂY:
 {prev}
@@ -126,7 +145,7 @@ TIN ĐÃ ĐĂNG GẦN ĐÂY:
 DANH SÁCH TIN MỚI:
 {lst}
 
-Trả về JSON: {{"pick": số thứ tự hoặc -1 nếu không có tin nào >= 8 điểm, "score": 0-10, "key": "slug ngắn tiếng Anh của sự kiện", "related": [số thứ tự các tin khác cùng sự kiện], "why": "1 câu"}}""",
+Trả về JSON: {{"pick": số thứ tự hoặc -1 nếu không có tin nào >= 9 điểm, "score": 0-10, "key": "slug ngắn tiếng Anh của sự kiện", "related": [số thứ tự các tin khác cùng sự kiện], "why": "1 câu"}}""",
                      temperature=0.2, json_mode=True, rules=False)
     j = bot.extract_json(raw)
     if not j or not isinstance(j.get("pick"), int) or not (0 <= j["pick"] < len(cands)):
@@ -203,19 +222,28 @@ Trả về JSON đúng dạng:
 {{"card_headline": "1 câu tiếng Việt 15-30 từ kiểu tiêu đề báo, nêu đúng sự kiện + con số chính, không emoji",
  "photo_queries": ["3 từ khoá TIẾNG ANH tìm ảnh Wikimedia: tên người / tổ chức / quốc kỳ / toà nhà / vật thể cụ thể trong tin, vd 'Donald Trump', 'Flag of Iran', 'Binance logo', 'Bitcoin coin'"],
  "hook": "câu hook ≤ 9 từ (hiện chữ to trên màn hình)", "hook_sub": "≤ 7 từ",
- "hook_say": "lời đọc cảnh hook, 1-2 câu ngắn, gây tò mò",
+ "hook_say": "câu đầu video: nêu thẳng sự việc + con số chính, 1-2 câu ngắn, KHÔNG úp mở",
  "what": ["3 ý ≤ 10 từ: chuyện gì xảy ra, có tên/con số cụ thể từ bài"], "what_say": "lời đọc kể chi tiết sự việc, 2-3 câu",
  "facts": ["2-3 con số / chi tiết đáng chú ý nhất trong bài, ≤ 8 từ, phải có số"], "facts_say": "lời đọc giải thích ý nghĩa các con số",
  "why": ["3 ý ≤ 10 từ: vì sao quan trọng với crypto (cơ chế)"], "why_say": "lời đọc giải thích cơ chế, 2-3 câu",
- "btc_say": "1 câu đọc giá BTC lúc này ({video.vn_num(btc['price'])} đô, {btc['chg_1h']:+} phần trăm 1 giờ)",
+ "btc_say": "1 câu đọc giá BTC lúc này ({video.vn_num(btc['price'])} đô, {'tăng' if btc['chg_1h'] >= 0 else 'giảm'} {abs(btc['chg_1h'])} phần trăm 1 giờ)",
  "todo": ["2-3 việc anh em nên làm ≤ 9 từ"], "todo_say": "lời đọc",
- "cta": "≤ 6 từ kêu follow", "cta_say": "1 câu kêu follow Page tự nhiên"}}
-Lời đọc: câu ngắn, như đang kể chuyện, không đọc tiêu đề mục, không emoji, số đọc kiểu tiếng Việt.
+ "cta": "≤ 6 từ kêu follow", "cta_say": "1 câu ngắn kêu follow Page, không rao"}}
+{bot.SPOKEN_STYLE}
+Không đọc tiêu đề mục, không emoji, số đọc kiểu tiếng Việt.
 KHÔNG tự đưa ra mức giá, stop loss, mục tiêu giá nào ngoài giá BTC đã cho.
 
 BÀI TIN NÓNG:
 {post}""", temperature=0.9, json_mode=True)
     j = bot.extract_json(raw)
+    if j:
+        says = [str(v) for kk, v in j.items() if kk.endswith("_say")]
+        bad = bot.spoken_filler(says) or ("lời đọc quá dài, cắt gọn" if bot.spoken_too_long(says) else None) \
+            or ("what_say đang nhắc lại hook_say, phải kể thêm chi tiết MỚI (ai, ở đâu, vì sao)" if bot.spoken_repeats(str(j.get("hook_say", "")), str(j.get("what_say", ""))) else None)
+        if bad:
+            log.warning("Lời đọc còn câu sáo rỗng '%s', viết lại", bad)
+            raw2 = bot.gemini(cfg, f"Viết lại JSON sau, GIỮ NGUYÊN cấu trúc và dữ kiện, chỉ sửa các trường *_say: bỏ cụm '{bad}' và mọi câu dẫn/úp mở, câu đầu nêu thẳng sự việc.\n{bot.SPOKEN_STYLE}\n{json.dumps(j, ensure_ascii=False)}", temperature=0.5, json_mode=True)
+            j = bot.extract_json(raw2) or j
     need = ("hook", "hook_say", "what", "what_say", "facts", "facts_say", "why", "why_say", "btc_say", "todo", "todo_say", "cta", "cta_say")
     if not j or not all(j.get(k) for k in need):
         return None
@@ -229,7 +257,7 @@ BÀI TIN NÓNG:
          "sub": f"{btc['chg_1h']:+.2f}% 1 giờ · {btc['chg_24h']:+.2f}% 24 giờ", "series": CHART.get("series", []),
          "color": col, "say": j["btc_say"]},
         {"type": "candles", "title": "BTC 16 giờ qua (nến 15 phút)", "ohlc": CHART.get("ohlc", []), "levels": [],
-         "sub": "Giá phản ứng thế nào với tin", "say": "Nhìn chart 16 giờ qua để thấy giá đang phản ứng ra sao."},
+         "sub": "Giá phản ứng thế nào với tin", "say": f"Trong 24 giờ qua BTC {'tăng' if btc['chg_24h'] >= 0 else 'giảm'} {str(abs(round(btc['chg_24h'], 1))).replace('.', ' phẩy ')} phần trăm."},
         {"type": "bullets", "title": "Anh em nên làm gì", "items": [[x, "g"] for x in j["todo"][:3]], "say": j["todo_say"]},
         {"type": "cta", "text": j["cta"], "say": j["cta_say"]},
     ]}
@@ -260,7 +288,18 @@ def run(dry: bool) -> int:
     if not cands:
         save_state(st)
         return 0
+    if not dry and big_move() and not bot.has_posted("daily") and dt.datetime.now().hour not in QUIET_HOURS:
+        # BTC biến động mạnh mà hôm nay chưa có kèo: đăng bản tin + kèo Auto Liq Zone ngay, không chờ 7h (vẫn 1 kèo/ngày)
+        log.info("BTC biến động mạnh, hôm nay chưa có kèo: đăng kèo ngay")
+        try:
+            bot.publish_day(cfg, bot.generate(cfg))
+        except Exception as e:
+            log.warning("Đăng kèo sớm lỗi: %s", e)
     ok, why = can_post(st)
+    if not ok and big_move():
+        ok, why = can_post(st, big=True)
+        if ok:
+            log.info("BTC biến động mạnh: vượt trần tin nóng trong ngày")
     if not ok and not dry:
         # tin vẫn được giữ lại để lượt sau xét (không đánh dấu đã xem)
         st["news_seen"] = list(seen) + [i["id"] for i in new if i not in cands]

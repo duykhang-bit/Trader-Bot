@@ -97,11 +97,21 @@ class BinanceFutures:
                 resp.raise_for_status()
                 return resp.json()
             except requests.RequestException as e:
-                if "418" in str(e) or "429" in str(e):
-                    wait = self._note_rate_limit(getattr(e, "response", None), attempt)
-                    logger.warning(f"Rate limited{label}, waiting {wait:.0f}s...")
+                # Use the real HTTP status. str(e) contains the signed URL, whose
+                # hex signature/timestamp often contains "418"/"429" by chance and
+                # used to trigger a fake global rate-limit pause for every caller.
+                err_resp = getattr(e, "response", None)
+                status = getattr(err_resp, "status_code", None)
+                if status in (418, 429):
+                    wait = self._note_rate_limit(err_resp, attempt)
+                    logger.warning(f"Rate limited{label} ({status}), waiting {wait:.0f}s...")
                     continue
                 logger.error(f"{method} {url} failed (attempt {attempt+1}/{retries}): {e}")
+                # 4xx (bad params, order does not exist, margin insufficient...)
+                # gives the same answer on retry; only timestamp errors are retried.
+                body = (getattr(err_resp, "text", "") or "").replace(" ", "")
+                if status is not None and 400 <= status < 500 and '"code":-1021' not in body:
+                    raise
                 if attempt < retries - 1:
                     time.sleep(2 ** attempt)
                 else:

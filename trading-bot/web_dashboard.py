@@ -1438,17 +1438,17 @@ function renderIntradayPaper(data, livePositions=[], botRunning=false) {
         realBtn.textContent = realEnabled ? '🔴 REAL ĐANG BẬT — TẮT' : 'Bật REAL';
     }
     if (modeLabel) {
-        modeLabel.textContent = realEnabled ? '🔴 REAL FUTURES ĐANG BẬT' : 'PAPER · REAL TẮT';
+        modeLabel.textContent = realEnabled ? '🔴 REAL FUTURES ĐANG BẬT' : 'REAL TẮT';
         modeLabel.style.color = realEnabled ? '#f85149' : '#d29922';
     }
     if (summary) {
         const months = _intradayPaperData.monthly_pnl || {};
         const latestMonth = Object.keys(months).sort().pop();
         const monthText = latestMonth ? ` · ${latestMonth}: $${Number(months[latestMonth].pnl||0).toFixed(2)}` : '';
-        summary.innerHTML = `${enabled?'🟢 Đang theo dõi':'⚫ Đang tắt'} · `
-          + `Open ảo ${open.length} · Đã đóng ${Number(_intradayPaperData.closed_count||0)} · `
-          + `Win ${Number(_intradayPaperData.win_rate||0).toFixed(1)}% · `
-          + `PnL sau phí <b style="color:${Number(_intradayPaperData.net_pnl||0)>=0?'#3fb950':'#f85149'}">$${Number(_intradayPaperData.net_pnl||0).toFixed(2)}</b>${monthText}`;
+        const ev = _intradayPaperData.real_events || [];
+        const okN = ev.filter(e=>e.ok).length, blockedN = ev.length - okN;
+        summary.innerHTML = `${realEnabled?'🔴 REAL':'⚫ REAL tắt'} · ${(_intradayPaperData.real_symbols||[]).length} coin REAL ON · `
+          + `Lệnh REAL đã vào <b>${okN}</b> · bị chặn <b style="color:${blockedN?'#f85149':'#8b949e'}">${blockedN}</b> (xem cột REAL bên dưới)`;
     }
     const candidates = _intradayPaperData.candidates || {};
     const realSymbols = new Set(_intradayPaperData.real_symbols || []);
@@ -1460,10 +1460,11 @@ function renderIntradayPaper(data, livePositions=[], botRunning=false) {
             const eligible=!!c.eligible && ['verified_1y_retest','auto_90d_retest'].includes(c.source), active=realSymbols.has(sym), seg=Array.isArray(c.segments)?c.segments.map(x=>typeof x==='object'?Number(x.return_pct||0).toFixed(1):Number(x).toFixed(1)).join('/'):'—';
             return `<span style="display:inline-flex;align-items:center;gap:4px;margin:2px;padding:3px 6px;border:1px solid ${eligible?'#238636':'#30363d'};border-radius:10px;color:${eligible?'#3fb950':'#8b949e'}">
               ${_macroEsc(sym.replace('USDT',''))} ${eligible?'PASS':'FAIL'} · ${Number(c.return_pct||0).toFixed(1)}% · seg ${seg}
-              ${eligible?`<button class="btn btn-sm ${active?'btn-red':'btn-green'}" style="padding:1px 5px" onclick="setIntradayRealSymbol('${_macroEsc(sym)}',${!active})">${active?'REAL ON':'REAL OFF'}</button>`:''}
+              <button class="btn btn-sm ${active?'btn-red':'btn-green'}" style="padding:1px 5px" onclick="setIntradayRealSymbol('${_macroEsc(sym)}',${!active})">${active?'REAL ON':'REAL OFF'}</button>
             </span>`;
         }).join('') || '<span style="color:#6e7681">Chưa có kết quả lọc.</span>';
     }
+    const realSet = new Set(_intradayPaperData.real_symbols || []);
     const liveBySymbol = Object.fromEntries((Array.isArray(livePositions)?livePositions:[]).map(p => [p.symbol,p]));
     const cards = symbols.map(sym => {
         const t = (_intradayPaperData.open||{})[sym];
@@ -1477,22 +1478,28 @@ function renderIntradayPaper(data, livePositions=[], botRunning=false) {
             const entry = live ? live.entry : t.entry, mark = live ? live.mark : t.mark;
             const rr = t && t.real ? (t.real.result||{}) : {};
             return `<div class="alq-card ${realCritical?'error':pnl>=0?'pending':'error'}">
-              <div class="alq-head"><span class="alq-title">${_macroEsc(sym)}</span><span class="alq-side ${side==='LONG'?'long':'short'}">${realCritical?'🚨 REAL CHƯA CÓ SL':isReal?'🔴 REAL':'PAPER'} ${_macroEsc(side)}</span></div>
+              <div class="alq-head"><span class="alq-title">${_macroEsc(sym)}</span><span class="alq-side ${side==='LONG'?'long':'short'}">${realCritical?'🚨 REAL CHƯA CÓ SL':'🔴 REAL'} ${_macroEsc(side)}</span></div>
               <div class="alq-target">Entry thật <b>${_alqFmtPrice(entry)}</b> · Mark ${_alqFmtPrice(mark)} · Qty ${live?Number(live.qty||0):'—'} · ${live?Number(live.lev||0)+'x':''}<br>SL ${_alqFmtPrice(rr.sl || (t&&t.stop))} · TP ${_alqFmtPrice(rr.tp || (t&&t.target))} · ${rr.protected?'🛡 Đã đặt SL/TP':''}</div>
-              <div class="alq-status">PnL ${isReal?'THẬT':'giả lập'} <b style="color:${pnl>=0?'#3fb950':'#f85149'}">$${pnl.toFixed(2)}</b>${live?` · ROE ${Number(live.pct||0).toFixed(2)}%`:''}${realError?`<br><span style="color:#f85149">${_macroEsc(realError)}</span>`:''}</div>
+              <div class="alq-status">PnL THẬT <b style="color:${pnl>=0?'#3fb950':'#f85149'}">$${pnl.toFixed(2)}</b>${live?` · ROE ${Number(live.pct||0).toFixed(2)}%`:''}${realError?`<br><span style="color:#f85149">${_macroEsc(realError)}</span>`:''}</div>
             </div>`;
         }
         return `<div class="alq-card">
           <div class="alq-head"><span class="alq-title">${_macroEsc(sym)}</span><span><span style="font-size:10px;color:#6e7681">${_macroEsc(_intradayStateText(s.state))}</span> <button style="background:none;border:none;color:#f85149;cursor:pointer" onclick="removeIntradaySymbol('${_macroEsc(sym)}')">×</button></span></div>
           <div class="alq-target">Trend ${_macroEsc(s.trend||'—')} · Range ${_alqFmtPrice(s.range_low)}–${_alqFmtPrice(s.range_high)} · Mark ${_alqFmtPrice(s.mark)}</div>
-          <div class="alq-status">Mỗi ngày tối đa 1 tín hiệu/coin · PAPER luôn ghi mô phỏng · REAL chỉ đặt Binance khi nút REAL đang bật · theo dõi 14:00–17:00 UTC</div>
+          <div class="alq-status">Mỗi ngày tối đa 1 tín hiệu/coin · ${realSet.has(sym)&&realEnabled?'🔴 REAL ON — có tín hiệu là đặt lệnh Binance':'⚫ REAL OFF'} · canh 14:00–17:00 UTC</div>
         </div>`;
     }).join('');
+    const realCell = t => {
+        const r = t.real;
+        if (!r) return '<span style="color:#6e7681">không vào (coin REAL OFF lúc đó)</span>';
+        if (r.ok) return '<span style="color:#3fb950">🔴 ĐÃ VÀO Binance</span>';
+        return `<span style="color:#f85149">⛔ bị chặn: ${_macroEsc((r.result||{}).error||'không rõ')}</span>`;
+    };
     const recent = closed.slice(-8).reverse().map(t => `<tr>
       <td>${new Date(Number(t.closed_at||0)*1000).toLocaleString()}</td><td>${_macroEsc(t.symbol)}</td><td>${_macroEsc(t.side)}</td>
-      <td>${_macroEsc(t.reason)}</td><td style="color:${Number(t.net_pnl)>=0?'#3fb950':'#f85149'}">$${Number(t.net_pnl||0).toFixed(2)}</td></tr>`).join('');
+      <td>${_macroEsc(t.reason)}</td><td>${realCell(t)}</td><td style="color:${Number(t.net_pnl)>=0?'#3fb950':'#f85149'}">$${Number(t.net_pnl||0).toFixed(2)}</td></tr>`).join('');
     root.innerHTML = `<div class="alq-grid">${cards}</div>`
-        + (recent ? `<table style="margin-top:8px"><tr><th>Đóng lúc</th><th>Coin</th><th>Side</th><th>Lý do</th><th>PnL sau phí</th></tr>${recent}</table>` : '');
+        + (recent ? `<table style="margin-top:8px"><tr><th>Đóng lúc</th><th>Coin</th><th>Side</th><th>Lý do</th><th>REAL</th><th>PnL ước tính</th></tr>${recent}</table>` : '');
 }
 
 let _crossSectionalData = {available:false,enabled:false,real_enabled:false,history:[]};
@@ -1528,7 +1535,7 @@ function renderCrossSectional(data) {
         realToggle.textContent = realEnabled ? '🔴 REAL ĐANG BẬT — TẮT' : 'Bật REAL';
     }
     if (mode) {
-        mode.textContent = !available ? 'KHÔNG KHẢ DỤNG' : realEnabled ? '🔴 REAL ĐANG BẬT' : enabled ? 'PAPER / MONITOR · REAL TẮT' : 'TẮT · REAL TẮT';
+        mode.textContent = !available ? 'KHÔNG KHẢ DỤNG' : realEnabled ? '🔴 REAL ĐANG BẬT' : 'REAL TẮT';
         mode.style.color = realEnabled ? '#f85149' : enabled ? '#3fb950' : '#d29922';
     }
     if (margin && document.activeElement !== margin) margin.value = _crossSectionalNumber(_crossSectionalData.margin_usdt, 10);
@@ -1542,15 +1549,17 @@ function renderCrossSectional(data) {
     const trade = _crossSectionalData.current_trade;
     const history = Array.isArray(_crossSectionalData.history) ? _crossSectionalData.history : [];
     const pnl = _crossSectionalNumber(_crossSectionalData.net_pnl);
-    const status = `<div style="font-size:11px;color:#8b949e;margin:7px 0">${enabled?'🟢 Đang theo dõi':'⚫ Đang tắt'} · ${realEnabled?'🔴 REAL':'PAPER'} · `
-      + `Đã đóng ${history.length} · Net PnL <b style="color:${pnl>=0?'#3fb950':'#f85149'}">$${pnl.toFixed(2)}</b></div>`;
+    const lb = _crossSectionalData.last_block;
+    const blockTxt = lb ? `<br><span style="color:#f85149">⛔ ${_crossSectionalTime(lb.time)} ${_macroEsc(lb.side||'')} ${_macroEsc(lb.symbol||'')}: có tín hiệu nhưng KHÔNG vào được — ${_macroEsc(lb.error||'')}</span>` : '';
+    const status = `<div style="font-size:11px;color:#8b949e;margin:7px 0">${realEnabled?'🔴 REAL đang chạy':'⚫ REAL tắt'} · `
+      + `Lệnh REAL đã đóng ${history.length} · PnL ước tính <b style="color:${pnl>=0?'#3fb950':'#f85149'}">$${pnl.toFixed(2)}</b>${blockTxt}</div>`;
     let current = '<div style="font-size:11px;color:#6e7681">Chưa có lệnh hiện tại.</div>';
     if (trade && typeof trade === 'object') {
         const side = _macroEsc(trade.side || '');
         const symbol = _macroEsc(trade.symbol || '');
         const real = !!(trade.real && trade.real.ok);
         current = `<div class="alq-card ${side==='LONG'?'pending':'error'}">
-          <div class="alq-head"><span class="alq-title">${symbol}</span><span class="alq-side ${side==='LONG'?'long':'short'}">${real?'🔴 REAL':'PAPER'} ${side}</span></div>
+          <div class="alq-head"><span class="alq-title">${symbol}</span><span class="alq-side ${side==='LONG'?'long':'short'}">🔴 REAL ${side}</span></div>
           <div class="alq-target">Entry <b>${_alqFmtPrice(trade.entry)}</b> · Notional $${_crossSectionalNumber(trade.notional).toFixed(2)} · ${_crossSectionalNumber(trade.leverage,1)}x · đóng dự kiến ${_macroEsc(_crossSectionalTime(trade.expires_at))}</div>
           <div class="alq-status">Score ${_crossSectionalNumber(trade.score).toFixed(3)} · Dispersion ${_crossSectionalNumber(trade.dispersion).toFixed(3)} · Protection ${trade.protection_enabled?'BẬT':'TẮT'}</div>
         </div>`;
@@ -1605,7 +1614,7 @@ function renderCopyTrading(data, botRunning) {
             if (!act) stt = `<span style="color:#d29922">⏹ Đã bỏ copy · không mở lệnh mới · ${myOpen} lệnh copy còn mở sẽ đóng khi trader đóng</span>`;
             else if (!on) stt = `<span style="color:#f85149">⚠ Copy REAL đang TẮT → trader mở lệnh mới bot sẽ KHÔNG vào. Bấm "Bật Copy REAL".</span>`;
             else if (!botRunning) stt = `<span style="color:#f85149">⚠ Bot đang Pause → chưa vào lệnh. Bấm Start Bot.</span>`;
-            else stt = `<span style="color:#3fb950">🟢 Đang canh: trader mở lệnh MỚI là bot vào theo ngay (kiểm tra mỗi 10s, lần cuối ${polled})</span>`;
+            else stt = `<span style="color:#3fb950">🟢 Đang canh: trader mở lệnh MỚI là bot vào theo ngay (kiểm tra ~${f.poll_every ? Number(f.poll_every).toFixed(0) : '?'}s/lần — trader hay trade được hỏi dày hơn, lần cuối ${polled})</span>`;
             return `<div class="alq-card"><div class="alq-head"><span class="alq-title">${esc(f.nickname)}</span>${act ? `<button class="btn btn-gray btn-sm" onclick="followCopyLeader('${esc(id)}', false)">Bỏ copy</button>` : ''}</div>
               <div style="font-size:10px;margin-bottom:3px">${stt}</div>
               <div style="font-size:10px;color:#8b949e">Vị thế trader hiện tại:</div><div style="font-size:11px">${rows}</div>
@@ -1946,7 +1955,7 @@ async function addIntradaySymbol() {
     if (!symbol) { toast('Nhập coin', false); return; }
     if (!symbol.endsWith('USDT')) symbol += 'USDT';
     const r = await apiPost('/api/intraday-paper/symbol/add', {symbol});
-    if (r.ok) { toast(`Đã thêm ${symbol} vào paper; chưa tự bật REAL`, true); document.getElementById('intraday-symbol').value=''; }
+    if (r.ok) { toast(`Đã thêm ${symbol} — REAL ON`, true); document.getElementById('intraday-symbol').value=''; }
     else toast(r.error || 'Không thể thêm coin', false);
     await refresh();
 }
@@ -2878,23 +2887,23 @@ function renderDashboard(d) {
 
     // Paper-only futures intraday monitor — never submits an exchange order.
     html += `<div class="section" id="intraday-paper-section">
-        <h2>⚡ Futures Intraday <span id="intraday-mode-label" style="font-size:10px;color:#d29922;font-weight:400">PAPER · REAL TẮT</span></h2>
+        <h2>⚡ Futures Intraday <span id="intraday-mode-label" style="font-size:10px;color:#d29922;font-weight:400">REAL TẮT</span></h2>
         <div style="font-size:10px;color:#8b949e;margin-bottom:8px">
           Coin đã chọn · M5 · biên 13:00–14:00 UTC · phá biên rồi chờ retest theo trend 4h · SL mép đối diện · TP 2R · giữ tối đa 2h.<br>
-          <b>Bật theo dõi</b> = tìm tín hiệu + paper + tự lọc coin, không vào Binance. <b>Bật REAL</b> = tự bật theo dõi và đặt lệnh thật cho coin REAL ON.<br>
+          Chỉ chạy REAL, không còn lệnh nháp. <b>Bật REAL</b> = đặt lệnh thật cho MỌI coin đang theo dõi (trừ coin bấm REAL OFF). PASS/FAIL backtest chỉ để tham khảo.<br>
           Backtest 1 năm sau phí, vốn $100, $10 margin ×5, capacity theo config: train +9.33%, PF 1.152, DD 8.78%; OOS +4.36%, 144 lệnh, win 45.83%, PF 1.170, DD 4.32%, 3/4 tháng dương.<br>
-          REAL tự bật cho mọi coin pass backtest chiến lược retest (ETH/LINK test 1 năm; coin khác test 90 ngày: lời cả 3 đoạn 30 ngày, PF ≥ 1.05, ≥ 8 lệnh/đoạn, DD ≤ 15%). Lần quét sau fail thì tự tắt. Kết quả lịch sử không đảm bảo tương lai.
+          REAL vào lệnh cho TẤT CẢ coin đang theo dõi (tắt từng coin bằng nút REAL OFF). PASS/FAIL chỉ là kết quả backtest để tham khảo, không chặn lệnh. Kết quả lịch sử không đảm bảo tương lai.
         </div>
         <div id="intraday-live-status" style="font-size:12px;font-weight:700;padding:7px 10px;border-radius:6px;margin:6px 0;background:#161b22;color:#d29922">Đang tải trạng thái REAL...</div>
         <div class="control-row">
-          <button id="intraday-paper-toggle" class="btn btn-gray btn-sm" onclick="toggleIntradayPaper()">Bật theo dõi giấy</button>
+          <button id="intraday-paper-toggle" class="btn btn-gray btn-sm" style="display:none" onclick="toggleIntradayPaper()">Bật theo dõi giấy</button>
           <button id="intraday-real-toggle" class="btn btn-red btn-sm" onclick="toggleIntradayReal()">Bật REAL</button>
           <label style="font-size:11px;color:#8b949e">Margin $</label>
           <input id="intraday-paper-margin" type="number" min="1" max="500" step="1" value="10" style="width:62px;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:3px;color:#e6edf3">
           <label style="font-size:11px;color:#8b949e">Leverage</label>
           <input id="intraday-paper-leverage" type="number" min="1" max="20" step="1" value="5" style="width:52px;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:3px;color:#e6edf3">
           <button class="btn btn-blue btn-sm" onclick="setIntradayPaperSettings()">Set</button>
-          <button class="btn btn-gray btn-sm" onclick="resetIntradayPaper()">Xóa lịch sử giấy</button>
+          
           <span id="intraday-paper-summary" style="font-size:11px;color:#8b949e"></span>
         </div>
         <div id="intraday-paper-risk" style="font-size:10px;color:#8b949e;margin:5px 0"></div>
@@ -2914,7 +2923,7 @@ function renderDashboard(d) {
           <b style="color:#f85149">Cảnh báo:</b> chỉ giai đoạn OOS lịch sử dương, train âm; không bảo đảm tương lai. <b style="color:#f85149">20x có rủi ro rất cao.</b>
         </div>
         <div class="control-row">
-          <button id="cross-sectional-toggle" class="btn btn-green btn-sm" onclick="toggleCrossSectional()">Bật theo dõi</button>
+          <button id="cross-sectional-toggle" class="btn btn-green btn-sm" style="display:none" onclick="toggleCrossSectional()">Bật theo dõi</button>
           <button id="cross-sectional-real-toggle" class="btn btn-gray btn-sm" onclick="toggleCrossSectionalReal()">Bật REAL</button>
           <label style="font-size:11px;color:#8b949e">Margin $</label>
           <input id="cross-sectional-margin" type="number" min="0.01" max="500" step="0.01" value="10" style="width:70px;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:3px;color:#e6edf3">
@@ -2950,7 +2959,7 @@ function renderDashboard(d) {
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:11px">
           <button id="copy-toggle" class="btn btn-red btn-sm" onclick="toggleCopyTrading()">Bật Copy REAL</button>
           Margin $<input id="copy-margin" type="number" min="1" max="500" step="1" value="2" style="width:52px;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:3px;color:#e6edf3">
-          Lev tối đa <input id="copy-lev" type="number" min="1" max="10" step="1" value="5" style="width:44px;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:3px;color:#e6edf3">
+          Lev tối đa <input id="copy-lev" type="number" min="1" max="50" step="1" value="5" style="width:44px;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:3px;color:#e6edf3">
           SL % <input id="copy-sl" type="number" min="0.5" max="10" step="0.5" value="3" style="width:48px;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:3px;color:#e6edf3">
           Số lệnh <input id="copy-max" type="number" min="1" max="10" step="1" value="3" style="width:40px;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:3px;color:#e6edf3">
           <button class="btn btn-blue btn-sm" onclick="saveCopySettings()">Set</button>
@@ -6938,13 +6947,26 @@ def api_quick_trade():
         order_side = "BUY" if side == "LONG" else "SELL"
         _exchange.place_market_order(symbol, order_side, qty)
 
-        # Auto SL/TP
+        # Auto SL/TP — cùng công thức lệnh scan (bot.py BƯỚC 7):
+        # SL = max(2×ATR15m, 2%) từ entry, TP = 8×ATR15m.
         import time as _t; _t.sleep(0.5)
         sl = tp = 0
         try:
-            from auto_sltp import suggest_sltp
-            s = suggest_sltp(_exchange, symbol, side, price, liq_tracker=None)
-            sl, tp = s["sl"], s["tp"]
+            from indicators import calculate_atr
+            from scanner import _klines_to_df
+            df15 = _klines_to_df(_exchange.get_klines(symbol, "15m", limit=20))
+            atr_15m = float(calculate_atr(df15["high"], df15["low"], df15["close"]).iloc[-1])
+            p = float(price)
+            dist = max(atr_15m * 2.0, p * 0.02)
+            if side == "LONG":
+                sl, tp = p - dist, p + atr_15m * 8
+            else:
+                sl, tp = p + dist, p - atr_15m * 8
+            sl, tp = round(sl, 8), round(tp, 8)
+            if tp <= 0:
+                raise ValueError("TP <= 0")
+            logger.info(f"[QuickTrade] {symbol} {side} SL/TP như scan: entry={p:.6g} "
+                        f"sl={sl:.6g}({dist/p*100:.2f}%) tp={tp:.6g} RR={abs(tp-p)/dist:.2f}")
             close_side = "SELL" if side == "LONG" else "BUY"
             try: _exchange.place_stop_loss_order(symbol, close_side, qty, sl)
             except: pass

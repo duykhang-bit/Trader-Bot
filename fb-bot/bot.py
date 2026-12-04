@@ -42,6 +42,30 @@ TRADING_BOT_DIR = Path(__file__).resolve().parent.parent / "trading-bot"
 
 
 log = logging.getLogger("bot")
+SPOKEN_STYLE = """LỜI ĐỌC (các trường *_say) PHẢI như người Việt nói chuyện thật, KHÔNG như AI hay MC:
+- Ngay sau câu đọc ngày (bot tự thêm), câu đầu tiên vào THẲNG sự việc: ai, làm gì, con số bao nhiêu. Không câu dẫn, không úp mở, không giới thiệu.
+- Cấm: "anh em cần biết", "xem hết", "điều này sẽ khiến", "chuyện gì đang xảy ra", "hôm nay mình sẽ", "cùng điểm qua", "đừng bỏ lỡ", "bạn có tin không", "bất ngờ chưa", "lưu ý rằng", "đáng chú ý là", "bên cạnh đó", "tóm lại", "có thể thấy", "trong bối cảnh", "không chỉ... mà còn".
+- Mỗi câu 6-14 từ, nói chuyện đời thường, dùng "giá", "bán", "mua", "kéo", "rớt" thay vì từ văn viết. Không lặp ý, không bình luận sáo rỗng, không khuyên chung chung.
+- KHÔNG lặp lại số hoặc ý đã nói ở cảnh trước (hook đã nêu sự việc thì cảnh sau kể chi tiết thêm, không nhắc lại nguyên văn). Không đọc dấu trừ/cộng, nói "giảm"/"tăng".
+- Độ dài: hook_say ≤ 18 từ, mỗi cảnh còn lại ≤ 28 từ, cta_say ≤ 8 từ, tổng ≤ 130 từ. Nói gọn, dừng khi hết ý, không vòng vo.
+- Mỗi cảnh chỉ nói thông tin mới, có tên/số cụ thể lấy từ dữ liệu. Không có thì nói ngắn, đừng độn câu."""
+SPOKEN_BANNED = ("anh em cần biết", "xem hết", "sẽ khiến", "chuyện gì đang xảy ra", "hôm nay mình sẽ", "cùng điểm qua", "đừng bỏ lỡ",
+                 "bạn có tin", "bất ngờ chưa", "lưu ý rằng", "đáng chú ý là", "bên cạnh đó", "tóm lại", "có thể thấy", "trong bối cảnh", "không chỉ")
+SPOKEN_MAX_WORDS = 130  # tổng lời đọc của 1 video, ~45-50 giây
+def spoken_too_long(say_texts: list[str]) -> bool:
+    return sum(len(t.split()) for t in say_texts) > SPOKEN_MAX_WORDS
+def spoken_repeats(a: str, b: str) -> bool:
+    """True nếu câu b lặp phần lớn từ của câu a (cảnh sau nhắc lại nguyên cảnh trước)."""
+    wa, wb = set(a.lower().split()), set(b.lower().split())
+    return bool(wa and wb) and len(wa & wb) / min(len(wa), len(wb)) > 0.55
+def spoken_filler(say_texts: list[str]) -> str | None:
+    """Trả về cụm sáo rỗng đầu tiên tìm thấy trong lời đọc, hoặc None."""
+    low = " ".join(say_texts).lower()
+    return next((p for p in SPOKEN_BANNED if p in low), None)
+# Chạy `python bot.py` thì module này là __main__; cards/video/breaking lại `import bot`. Đăng ký alias để không
+# nạp nhầm trading-bot/bot.py (file đó khóa single-instance và sys.exit khi bot trading đang chạy).
+if __name__ == "__main__":
+    sys.modules.setdefault("bot", sys.modules[__name__])
 
 
 # ---------- config ----------
@@ -288,7 +312,7 @@ def liq_plan(trend: str, symbol: str = "BTCUSDT") -> dict | None:
     LONG = vùng thấp nhất dưới giá, SHORT = vùng cao nhất trên giá, sau khi lọc theo LIQUIDITY_THRESHOLD."""
     try:
         if str(TRADING_BOT_DIR) not in sys.path:
-            sys.path.insert(0, str(TRADING_BOT_DIR))
+            sys.path.append(str(TRADING_BOT_DIR))
         import auto_liq_zone_orders as alz
         import config as tb_config
         from types import SimpleNamespace
@@ -575,7 +599,9 @@ def write_llm(cfg: dict, data: dict) -> str | None:
     fresh, angle = freshness("daily")
     prompt = PROMPT.format(page=PAGE_NAME, date=dt.date.today().strftime("%d/%m/%Y"), line=LINE, data=json.dumps(data, ensure_ascii=False, indent=1)) + fresh
     sl = str(data["btc"]["main_plan"]["stop_loss"])
-    text = gemini(cfg, prompt, temperature=0.95, check=lambda t: sl in t.replace(",", "").replace(".", ""))
+    promise = ("không rủi ro", "chắc chắn", "100%", "kèo thơm", "không thể thua", "chắc thắng", "tủ lạnh")
+    text = gemini(cfg, prompt, temperature=0.95, check=lambda t: sl in t.replace(",", "").replace(".", "")
+                  and not any(w in t.lower() for w in promise))
     if not text:
         return None
     remember_fresh("daily", angle, text)

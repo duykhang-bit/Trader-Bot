@@ -26,6 +26,7 @@ import os
 import threading
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -42,8 +43,30 @@ MIN_DAYS = 90
 MAX_MDD = 30.0
 MIN_COPIERS = 20
 SCAN_INTERVAL = 24 * 3600
-POLL_INTERVAL = 10
-HARD_MAX_LEVERAGE = 10
+MAX_LEADER_RPS = 1.0         # cap on Binance position requests per second (stretches the interval)
+FETCH_WORKERS = 3            # parallel position requests per poll
+CLOSE_RECHECK_DELAY = 2.0    # re-check a leader this soon after its position disappears
+# Per-leader priority: the worker spends its ~1 req/s budget on whoever is most
+# overdue, weighted by how actively the leader trades. weight 5 ≈ 5x more polls.
+ACTIVITY_WINDOW = 7 * 24 * 3600   # count leader position opens over the last 7 days
+WEIGHT_MIN = 1.0                  # leader with no recent opens
+WEIGHT_MAX = 5.0                  # very active leader / leader with an open copy
+WEIGHT_NEW = 3.0                  # just followed, no history yet
+NEW_LEADER_GRACE = 24 * 3600      # how long a new follow uses WEIGHT_NEW
+ACTIVE_OPENS = 4                  # opens/7d at which a leader gets WEIGHT_MAX
+ACCOUNT_CHECK_INTERVAL = 10  # own Binance positions/income check (unchanged cadence)
+RATE_LIMIT_CODES = (403, 418, 429)
+# Binance bapi rate limit comes back as HTTP 200 + JSON code, not an HTTP error.
+RATE_LIMIT_API_CODES = ("90801003",)
+RATE_LIMIT_PAUSE = 60        # seconds to stop polling after Binance rate-limits us
+MAX_INTERVAL_SCALE = 16.0    # adaptive slow-down cap (x base interval)
+SCALE_UP = 2.0               # interval x2 on every rate limit
+SCALE_DOWN = 0.95            # interval x0.95 per clean poll, back toward base
+MAX_BACKOFF = 120            # cap for the all-requests-failed backoff
+HARD_MAX_LEVERAGE = 50
+# SL phải chạm trước giá thanh lý: sl_pct <= SL_LIQ_FACTOR * 100 / leverage
+# (thanh lý ~100/lev %, trừ hao maintenance margin + trượt giá)
+SL_LIQ_FACTOR = 0.7
 CLOSE_CONFIRMATIONS = 2
 
 
@@ -66,6 +89,13 @@ def _http_json(url, body=None, timeout=20):
 
 def _position_key(symbol, side):
     return f"{symbol}|{side}"
+
+
+def is_rate_limited_payload(payload):
+    if not isinstance(payload, dict):
+        return False
+    return (str(payload.get("code")) in RATE_LIMIT_API_CODES
+            or "too many requests" in str(payload.get("message") or "").lower())
 
 
 def parse_leader_positions(payload):
@@ -115,6 +145,9 @@ class CopyTradingService:
         self._stop = threading.Event()
         self._thread = None
         self._scan_thread = None
+        self._error_streak = 0
+        self._rate_limited_until = 0.0
+        self._interval_scale = 1.0
         self._data = {
             "enabled": False,
             "margin_usdt": 2.0,
@@ -265,6 +298,9 @@ class CopyTradingService:
             return {"ok": False, "error": f"Leverage 1–{HARD_MAX_LEVERAGE}x"}
         if not (0.5 <= sl <= 10):
             return {"ok": False, "error": "SL 0.5–10% giá"}
+        max_sl = round(SL_LIQ_FACTOR * 100.0 / lev, 2)
+        if sl > max_sl:
+            return {"ok": False, "error": f"Lev {lev}x thì SL tối đa {max_sl}% (nếu không sẽ bị thanh lý trước khi chạm SL)"}
         if not (1 <= copies <= 10):
             return {"ok": False, "error": "Số lệnh copy 1–10"}
         with self._lock:
@@ -434,48 +470,171 @@ class CopyTradingService:
         return bots
 
     # ---------------- mirroring ----------------
+    def _request_gap(self):
+        """Seconds between two leader requests: MAX_LEADER_RPS, stretched after
+        rate limits (adaptive scale + pause) and after repeated plain failures."""
+        gap = (1.0 / MAX_LEADER_RPS) * self._interval_scale
+        now = self._now()
+        if self._rate_limited_until > now:
+            return max(gap, self._rate_limited_until - now)
+        with self._lock:
+            n = max(1, len(self._data["following"]))
+        if self._error_streak >= n:  # a whole round of leaders failed in a row
+            return min(MAX_BACKOFF, gap * (2 ** min(self._error_streak - n + 1, 7)))
+        return gap
+
+    def _leader_weight_locked(self, pid, info, now):
+        if self._open_copies_locked(pid):
+            return WEIGHT_MAX
+        opens = sum(1 for t in (info.get("activity") or []) if now - _f(t) <= ACTIVITY_WINDOW)
+        if not opens and now - _f(info.get("since")) < NEW_LEADER_GRACE:
+            return WEIGHT_NEW
+        return WEIGHT_MIN + (WEIGHT_MAX - WEIGHT_MIN) * min(1.0, opens / ACTIVE_OPENS)
+
+    def _pending_close_locked(self, pid):
+        info = self._data["following"].get(pid) or {}
+        missing = info.get("missing") or {}
+        return any(x.get("leader") == pid and x.get("status") == "OPEN"
+                   and int(missing.get(_position_key(x["symbol"], x["side"]), 0)) > 0
+                   for x in self._data["copies"].values())
+
+    def _next_leader(self):
+        """Pick who to poll now: a leader confirming a close first, otherwise
+        the one with the highest (seconds since last poll) x activity weight."""
+        now = self._now()
+        best, best_score = None, -1.0
+        with self._lock:
+            for pid, info in self._data["following"].items():
+                waited = now - _f(info.get("last_poll"))
+                if self._pending_close_locked(pid):
+                    if waited >= CLOSE_RECHECK_DELAY:
+                        return pid
+                    continue
+                score = waited * self._leader_weight_locked(pid, info, now)
+                if score > best_score:
+                    best, best_score = pid, score
+        return best
+
+    def schedule_preview(self, rounds_seconds=60.0):
+        """Expected seconds between polls per leader, for the dashboard."""
+        now = self._now()
+        with self._lock:
+            weights = {pid: self._leader_weight_locked(pid, info, now)
+                       for pid, info in self._data["following"].items()}
+        total = sum(weights.values()) or 1.0
+        rps = MAX_LEADER_RPS / self._interval_scale
+        return {pid: round(total / (w * rps), 1) for pid, w in weights.items()}
+
     def _worker(self):
+        last_account_check = 0.0
         while not self._stop.is_set():
+            wait = 1.0 / MAX_LEADER_RPS
             try:
                 with self._lock:
                     last = _f(self._data["scan"].get("last_scan"))
                     scanning = self._data["scan"].get("running")
                 if not scanning and self._now() - last >= SCAN_INTERVAL:
                     self.start_scan()
-                self.poll_once()
-                self._settle_closed()
+                # Our own Binance account (positions, income) stays at a 10s
+                # cadence so leader polling never eats the bot's fapi budget.
+                if self._now() - last_account_check >= ACCOUNT_CHECK_INTERVAL:
+                    last_account_check = self._now()
+                    self._reconcile_own_positions()
+                    self._settle_closed()
+                if self._rate_limited_until <= self._now():
+                    pid = self._next_leader()
+                    if pid is not None:
+                        self._poll_leaders([pid])
+                        with self._lock:
+                            preview = self.schedule_preview()
+                            for p, sec in preview.items():
+                                if p in self._data["following"]:
+                                    self._data["following"][p]["poll_every"] = sec
+                wait = self._request_gap()
             except Exception as exc:
                 logger.warning("[CopyTrade] worker error: %s", exc)
-            self._wake.wait(POLL_INTERVAL)
+            self._wake.wait(wait)
             self._wake.clear()
 
-    def poll_once(self):
-        self._reconcile_own_positions()
+    def _fetch_leader(self, pid):
+        """Return (positions | None, error_text, rate_limited)."""
+        try:
+            payload = self._http(POSITIONS_URL + pid)
+        except Exception as exc:
+            code = getattr(exc, "code", None)
+            return None, str(exc)[:120], code in RATE_LIMIT_CODES
+        if is_rate_limited_payload(payload):
+            return None, "Binance giới hạn tần suất — bot tự giãn nhịp hỏi, lệnh đang mở không bị ảnh hưởng", True
+        current = parse_leader_positions(payload)
+        return current, ("" if current is not None else "Binance trả dữ liệu lỗi"), False
+
+    def poll_once(self, pids=None, reconcile=True):
+        """Poll leaders (all, or only `pids`) in parallel and mirror changes.
+
+        Returns {"leaders": n polled, "pending_close": [pid, ...]} where
+        pending_close lists leaders with a copy seen missing once (not closed yet).
+        """
+        if reconcile:
+            self._reconcile_own_positions()
+        return self._poll_leaders(pids, adapt=pids is None)
+
+    def _poll_leaders(self, pids=None, adapt=True):
         with self._lock:
             following = list(self._data["following"].keys())
-        for pid in following:
-            try:
-                current = parse_leader_positions(self._http(POSITIONS_URL + pid))
-            except Exception as exc:
-                current = None
-                err = str(exc)[:120]
-            else:
-                err = "" if current is not None else "Binance trả dữ liệu lỗi"
+        if pids is not None:
+            following = [p for p in following if p in set(pids)]
+        if not following:
+            return {"leaders": 0, "pending_close": []}
+        workers = min(FETCH_WORKERS, len(following))
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="copy-fetch") as pool:
+                results = list(zip(following, pool.map(self._fetch_leader, following)))
+        else:
+            results = [(pid, self._fetch_leader(pid)) for pid in following]
+        failed = rate_limited = 0
+        for pid, (current, err, limited) in results:
             if current is None:
+                failed += 1
+                rate_limited += limited
                 with self._lock:
                     if pid in self._data["following"]:
                         self._data["following"][pid]["error"] = err
                         self._persist_locked()
                 continue
             self._handle_leader(pid, current)
+        if rate_limited:
+            self._rate_limited_until = self._now() + RATE_LIMIT_PAUSE
+            self._interval_scale = min(MAX_INTERVAL_SCALE, self._interval_scale * SCALE_UP)
+            logger.warning("[CopyTrade] Binance rate limit (%d/%d) — pause %ss, interval x%.2f",
+                           rate_limited, len(results), RATE_LIMIT_PAUSE, self._interval_scale)
+        elif adapt and not failed:
+            self._interval_scale = max(1.0, self._interval_scale * SCALE_DOWN)
+        # Rate limits are handled by the pause + adaptive scale above, not the error backoff.
+        if failed and not rate_limited:
+            self._error_streak += failed
+        elif not failed:
+            self._error_streak = 0
+        with self._lock:
+            polled = {pid for pid, _ in results}
+            pending = sorted({x.get("leader") for x in self._data["copies"].values()
+                              if x.get("status") == "OPEN" and x.get("leader") in polled
+                              and int((self._data["following"].get(x.get("leader")) or {})
+                                      .get("missing", {}).get(_position_key(x["symbol"], x["side"]), 0)) > 0})
+        return {"leaders": len(results), "pending_close": pending}
 
     def _handle_leader(self, pid, current):
         with self._lock:
             info = self._data["following"].get(pid)
             if info is None:
                 return
-            info["last_poll"] = self._now()
+            now = self._now()
+            info["last_poll"] = now
             info["error"] = ""
+            previous_keys = set((info.get("last_positions") or {}).keys())
+            opened = [k for k in current if k not in previous_keys]
+            activity = [t for t in (info.get("activity") or []) if now - _f(t) <= ACTIVITY_WINDOW]
+            activity.extend([now] * len(opened))
+            info["activity"] = activity[-200:]
             info["last_positions"] = current
             baseline = set(info.get("baseline") or [])
             # A baseline position that disappears becomes copyable next time.
@@ -545,7 +704,8 @@ class CopyTradingService:
                 self._event_locked("skip", f"{nickname}: {pos['symbol']} {pos['side']} bỏ qua — {reason}")
                 self._persist_locked()
             return
-        leverage = max(1, min(int(pos.get("leverage") or 1), int(settings["max_leverage"]), HARD_MAX_LEVERAGE))
+        # Dùng đúng đòn bẩy người dùng cài (không theo đòn bẩy của trader).
+        leverage = max(1, min(int(settings["max_leverage"]), HARD_MAX_LEVERAGE))
         signal = {
             "symbol": pos["symbol"], "side": pos["side"], "leader_entry": pos["entry"],
             "margin_usdt": float(settings["margin_usdt"]), "leverage": leverage,

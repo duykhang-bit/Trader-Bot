@@ -86,6 +86,7 @@ from notifier import Notifier
 from liquidation_tracker import LiquidationTracker
 from liq_strategy import LiqStrategy, SplitPosition
 from pump_entry_coordinator import (
+    BearishBosResult,
     PumpEntryCoordinator,
     decide_short_entry,
     detect_bearish_bos_1m,
@@ -206,6 +207,27 @@ def _prepare_pump_short(exchange, symbol: str, source: str, peak_price: float,
         )
         return None
     _pump_entry_coordinator.observe_pump(symbol, peak_price, source)
+    if not getattr(config, "PUMP_REQUIRE_BOS", False):
+        # Như trước 26/09: coin pump đủ mức là SHORT ngay, không chờ nến 1m
+        # thủng đáy (mất vài phút, giá đã rơi mất). Coordinator vẫn giữ
+        # chống vào trùng lệnh / cooldown; SL trên sàn vẫn bắt buộc.
+        bos = BearishBosResult(True, "bos_not_required", peak_price=peak_price)
+        _pump_entry_coordinator.confirm_bos(symbol, bos)
+        decision = decide_short_entry(
+            current_price=current_price,
+            planned_entry=planned_entry,
+            market_proximity_pct=getattr(config, "PUMP_MARKET_ENTRY_PROXIMITY_PCT", 0.20),
+            max_above_entry_pct=getattr(config, "PUMP_MAX_ABOVE_ENTRY_PCT", 0.75),
+            max_retest_distance_pct=getattr(config, "PUMP_MAX_RETEST_DISTANCE_PCT", 5.0),
+        )
+        if decision.action == "REJECT":
+            logger.info(f"[PumpCoord] {source} {symbol}: reject ({decision.reason})")
+            return None
+        reservation = _pump_entry_coordinator.reserve(symbol, source)
+        if reservation is None:
+            logger.info(f"[PumpCoord] {source} {symbol}: entry already reserved")
+            return None
+        return reservation, decision, bos
     try:
         from pump_detector import _to_df
         klines = exchange.get_klines(
@@ -540,6 +562,9 @@ def _managed_client_id(prefix: str, symbol: str, strategy: str,
         f"{prefix}|{symbol}|{strategy}|{timestamp}".encode("utf-8")
     ).hexdigest()[:16]
     return f"{prefix}{digest}"[:36]
+
+
+_managed_missing_counts: dict = {}
 
 
 def _remove_managed_entry(key: str) -> None:
@@ -1409,6 +1434,15 @@ def _fresh_pump_cycle_high(symbol: str, now: float | None = None) -> float:
     return high if 0 <= current_time - high_ts <= max_age else 0.0
 
 
+def _pump_peak_speed(prices, peak_ts: float, peak_price: float) -> float:
+    """% giá bay lên trong PUMP_WS_SPEED_WINDOW_SEC giây ngay trước đỉnh.
+    Đỉnh thật của pump thường là cú bay rất nhanh rồi rơi rất nhanh."""
+    window = getattr(config, "PUMP_WS_SPEED_WINDOW_SEC", 60)
+    lows = [p for t, p in prices if peak_ts - window <= t <= peak_ts]
+    lo = min(lows) if lows else peak_price
+    return (peak_price / lo - 1) * 100 if lo > 0 else 0.0
+
+
 def _ws_pump_spike_check(sym: str, price: float, exchange_ref, notifier_ref):
     """Track pump cycles and trigger a realtime SHORT after a fresh pullback.
 
@@ -1536,6 +1570,7 @@ def _ws_pump_spike_check(sym: str, price: float, exchange_ref, notifier_ref):
             "pump_pct": pump_pct,
             "ws_high": window_high,
             "ws_high_ts": high_ts,
+            "peak_speed": _pump_peak_speed(prices, high_ts, window_high),
             "below_peak_ticks": 1 if price < window_high else 0,
             "invalidated_high": 0.0,
         })
@@ -1573,6 +1608,7 @@ def _ws_pump_spike_check(sym: str, price: float, exchange_ref, notifier_ref):
         tracker["ws_high"] = price
         tracker["ws_high_ts"] = now
         tracker["below_peak_ticks"] = 0
+        tracker["peak_speed"] = _pump_peak_speed(prices, now, price)
         pump_low = float(tracker.get("pump_low", price))
         if pump_low > 0:
             tracker["pump_pct"] = (price - pump_low) / pump_low * 100
@@ -1640,6 +1676,15 @@ def _ws_pump_spike_check(sym: str, price: float, exchange_ref, notifier_ref):
         else getattr(config, "PUMP_NHE_AUTO_SHORT", False)
     )
     confirm_ticks = getattr(config, "PUMP_WS_CONFIRM_TICKS", 2)
+    min_speed = getattr(
+        config,
+        "PUMP_WS_STRONG_MIN_SPEED_PCT" if is_strong else "PUMP_WS_LIGHT_MIN_SPEED_PCT",
+        0.0,
+    )
+    if float(tracker.get("peak_speed", 0.0)) < min_speed:
+        # Đỉnh lên chậm (pump bậc thang) → chưa phải đỉnh thật, không SHORT
+        # nhịp giảm nhỏ; chờ cú bay nhanh tiếp theo.
+        return
     if (
         not auto_short
         or tracker.get("entry_pending")
@@ -1722,8 +1767,10 @@ def _ws_realtime_pump_short(sym: str, entry_price: float, ws_high: float,
             )
             return
 
-        exchange_ref.set_leverage(sym, config.LEVERAGE)
-        qty = (config.MAX_ORDER_USDT * config.LEVERAGE) / entry_price
+        # Đòn bẩy riêng cho pump realtime (SL pump xa ~9% → 15x dễ thanh lý).
+        pump_lev = int(getattr(config, "PUMP_WS_LEVERAGE", config.LEVERAGE))
+        pump_lev = int(exchange_ref.set_leverage(sym, pump_lev) or pump_lev)
+        qty = (config.MAX_ORDER_USDT * pump_lev) / entry_price
         try:
             step, _, decimals, _ = exchange_ref.get_qty_precision(sym)
             qty = max(round(int(qty / step) * step, decimals), step)
@@ -1744,6 +1791,24 @@ def _ws_realtime_pump_short(sym: str, entry_price: float, ws_high: float,
             exchange_ref, sym, f"ws_{tier}", ws_high,
             revalidated_price, entry_price,
         )
+        if prepared and prepared[1].action == "LIMIT":
+            # Giá đã rơi thấp hơn giá dự kiến = đúng chiều SHORT → vào MARKET
+            # ở giá mới nếu chưa rơi quá xa đỉnh và RR vẫn đạt.
+            max_drop_pct = getattr(
+                config,
+                "PUMP_WS_STRONG_MAX_ENTRY_DROP_PCT" if is_strong else "PUMP_WS_LIGHT_MAX_ENTRY_DROP_PCT",
+                6.0 if is_strong else 3.0,
+            )
+            drop_now = (ws_high - revalidated_price) / ws_high * 100
+            new_tp = round(revalidated_price * (1 - tp_pct / 100), 8)
+            new_rr = (revalidated_price - new_tp) / (sl_price - revalidated_price) \
+                if sl_price > revalidated_price else 0.0
+            if drop_now <= max_drop_pct and new_rr >= min_rr:
+                entry_price, tp_price, rr = revalidated_price, new_tp, new_rr
+                prepared = (prepared[0], type(prepared[1])("MARKET", revalidated_price,
+                            "falling_below_entry"), prepared[2])
+            else:
+                logger.info(f"[WS-Pump-Skip] {sym} {tier}: rơi {drop_now:.2f}% / RR={new_rr:.2f} sau khi kiểm tra lại giá")
         if not prepared or prepared[1].action != "MARKET":
             _finish_pump_reservation(prepared, placed=False)
             return
@@ -6906,7 +6971,23 @@ def limit_order_monitor(exchange, notifier):
                             )
                         elif status in _PUMP_TERMINAL_STATUSES:
                             _remove_managed_entry(ownership_key)
+                        _managed_missing_counts.pop(ownership_key, None)
                     except Exception as e:
+                        body = (getattr(getattr(e, "response", None), "text", "") or "").replace(" ", "")
+                        if '"code":-2013' in body:
+                            # Binance: order does not exist (never placed, or
+                            # cancelled/expired with zero fill > 3 days ago).
+                            # Nothing can fill, so stop polling it forever.
+                            n = _managed_missing_counts.get(ownership_key, 0) + 1
+                            _managed_missing_counts[ownership_key] = n
+                            if n >= 3:
+                                _remove_managed_entry(ownership_key)
+                                _managed_missing_counts.pop(ownership_key, None)
+                                logger.warning(
+                                    f"[LimitMonitor] {ownership_key}: Binance -2013 x3 "
+                                    f"(order does not exist) → stop tracking"
+                                )
+                            continue
                         logger.warning(
                             f"[LimitMonitor] Check managed order {ownership_key}: {e}"
                         )
@@ -8382,6 +8463,10 @@ if __name__ == "__main__":
         if not placed:
             return {"ok": False, "error": "EntryGate chặn position/pending/capacity"}
         _cache_entry(symbol, side, current, qty)
+        # Strategy was tested with fixed SL (range edge) / TP 2R / 2h exit.
+        # Profit Protection trailing would cut winners before 2R.
+        with lock:
+            state.setdefault("profit_protection_excluded_symbols", set()).add(symbol)
         time.sleep(0.3)
         sl_ok = False
         for _ in range(3):
@@ -8432,9 +8517,44 @@ if __name__ == "__main__":
                 "entry": current, "qty": qty, "leverage": effective_lev,
                 "sl": sl, "tp": tp, "client_order_id": client_id}
 
+    def _intraday_real_close(trade, reason):
+        """Follow the strategy exit on Binance: flatten only OUR intraday
+        position (same side, qty not larger than ours), then clean up."""
+        symbol = str(trade["symbol"])
+        side = str(trade["side"])
+        our_qty = float(((trade.get("real") or {}).get("result") or {}).get("qty") or 0)
+        try:
+            position = exchange.get_position(symbol) or {}
+            amount = float(position.get("positionAmt") or 0)
+            same_side = (amount > 0 and side == "LONG") or (amount < 0 and side == "SHORT")
+            closed_now = False
+            if amount and same_side and our_qty > 0 and abs(amount) <= our_qty * 1.01 + 1e-12:
+                exchange.place_market_order(
+                    symbol, "SELL" if amount > 0 else "BUY", abs(amount), reduce_only=True
+                )
+                closed_now = True
+                logger.info("[IntradayREAL] %s %s exit=%s → market close qty=%s", symbol, side, reason, abs(amount))
+            elif amount:
+                # Someone else's position on this symbol (or size changed): never touch.
+                with lock:
+                    state.get("profit_protection_excluded_symbols", set()).discard(symbol)
+                return {"ok": True, "skipped": "position không phải của Intraday, không đụng"}
+            _cancel_reduce_only_orders(exchange, symbol, "IntradayClose")
+            _remove_entry_cache(symbol)
+            with lock:
+                state.get("profit_protection_excluded_symbols", set()).discard(symbol)
+            return {"ok": True, "closed_now": closed_now, "reason": reason}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)[:200]}
     intraday_paper = IntradayPaperService(
-        config, exchange, real_entry_callback=_intraday_real_entry
+        config, exchange, real_entry_callback=_intraday_real_entry,
+        real_close_callback=_intraday_real_close,
     )
+    # After a restart, keep open intraday REAL positions out of Profit Protection.
+    for _sym, _t in (intraday_paper.snapshot().get("open") or {}).items():
+        if ((_t or {}).get("real") or {}).get("ok"):
+            with lock:
+                state.setdefault("profit_protection_excluded_symbols", set()).add(_sym)
     state["_intraday_paper_service"] = intraday_paper
     intraday_paper.start()
     atexit.register(intraday_paper.stop)
@@ -8596,6 +8716,10 @@ if __name__ == "__main__":
         qty, _ = calc_qty_precise(exchange, symbol, margin, effective_lev, current)
         if qty <= 0 or qty * current < 5:
             return {"ok": False, "error": "Notional dưới minimum Binance (coin giá cao cần margin lớn hơn)"}
+        if effective_lev < requested_lev:
+            return {"ok": False, "error": f"Binance chỉ cho {effective_lev}x với {symbol} (cài {requested_lev}x) — không vào để giữ đúng setup"}
+        if qty * current > margin * effective_lev * 1.10:
+            return {"ok": False, "error": f"Lệnh nhỏ nhất của {symbol} là ${qty*current:.2f}, vượt margin ${margin:.2f}×{effective_lev}x — không vào"}
         sl = current * (1 - sl_pct) if side == "LONG" else current * (1 + sl_pct)
         order_side = "BUY" if side == "LONG" else "SELL"
         close_side = "SELL" if side == "LONG" else "BUY"

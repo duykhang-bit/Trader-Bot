@@ -69,7 +69,7 @@ class CopyTradingTests(unittest.TestCase):
         self.svc.poll_once()
         self.assertEqual(len(self.opened), 1)
         self.assertEqual(self.opened[0]["side"], "LONG")
-        self.assertEqual(self.opened[0]["leverage"], 5)
+        self.assertEqual(self.opened[0]["leverage"], 5)  # user max_leverage=5, not leader's 25x
         self.svc.poll_once()  # still open at leader -> no duplicate
         self.assertEqual(len(self.opened), 1)
         self.http.positions = pos_payload()
@@ -198,6 +198,175 @@ class CopyTradingTests(unittest.TestCase):
         self.assertFalse(self.svc.update_settings(2, 50, 3, 3)["ok"])
         self.assertFalse(self.svc.update_settings(2, 5, 0, 3)["ok"])
         self.assertTrue(self.svc.update_settings(3, 3, 2, 2)["ok"])
+        self.assertTrue(self.svc.update_settings(2, 15, 4, 3)["ok"])
+        self.assertFalse(self.svc.update_settings(2, 51, 1, 3)["ok"])
+        self.assertFalse(self.svc.update_settings(2, 20, 4, 3)["ok"])  # SL 4% > liq-safe 3.5%
+        self.assertTrue(self.svc.update_settings(2, 20, 3.5, 3)["ok"])
+
+    def _follow_many(self, n):
+        for i in range(n):
+            self.assertTrue(self.svc.follow(str(100 + i), True)["ok"])
+
+    def test_poll_reports_pending_close_and_recheck_only_polls_that_leader(self):
+        self._follow_many(3)
+        calls = []
+        real = self.http
+        def spy(url, body=None, timeout=20):
+            calls.append(url)
+            return real(url, body, timeout)
+        self.svc._http = spy
+        # Only leader 101 opens a new position.
+        self.http.positions = pos_payload()
+        self.svc.poll_once()
+        positions = {"100": pos_payload(), "101": pos_payload(("SOLUSDT", 10, 70, 5, "BOTH")),
+                     "102": pos_payload()}
+        self.svc._http = lambda url, body=None, timeout=20: (
+            calls.append(url), positions[url.rsplit("=", 1)[1]])[1]
+        res = self.svc.poll_once()
+        self.assertEqual(res["leaders"], 3)
+        self.assertEqual(len(self.opened), 1)
+        positions["101"] = pos_payload()
+        res = self.svc.poll_once()
+        self.assertEqual(res["pending_close"], ["101"])
+        self.assertEqual(self.closed, [])
+        calls.clear()
+        res = self.svc.poll_once(pids=res["pending_close"], reconcile=False)
+        self.assertEqual(calls, [ct.POSITIONS_URL + "101"])
+        self.assertEqual(self.closed, ["SOLUSDT"])
+        self.assertEqual(res["pending_close"], [])
+
+    def test_request_gap_is_rate_cap(self):
+        self._follow_many(9)
+        self.assertEqual(self.svc._request_gap(), 1.0 / ct.MAX_LEADER_RPS)
+
+    def test_rate_limit_pauses_polling(self):
+        import urllib.error
+        self._follow_many(2)
+        def limited(url, body=None, timeout=20):
+            raise urllib.error.HTTPError(url, 429, "Too Many Requests", None, None)
+        self.svc._http = limited
+        self.svc.poll_once()
+        self.assertGreaterEqual(self.svc._request_gap(), ct.RATE_LIMIT_PAUSE - 1)
+
+    def test_binance_json_rate_limit_slows_down_then_recovers(self):
+        self._follow_many(2)
+        limited = {"code": "90801003", "message": "Too many requests. Please use WebSocket for updates.",
+                   "data": None, "success": False}
+        clock = [1000.0]
+        self.svc._now = lambda: clock[0]
+        self.svc._http = lambda url, body=None, timeout=20: limited
+        self.svc.poll_once()
+        self.assertGreaterEqual(self.svc._request_gap(), ct.RATE_LIMIT_PAUSE)
+        self.assertIn("giới hạn", self.svc.snapshot()["following"]["100"]["error"])
+        clock[0] += ct.RATE_LIMIT_PAUSE + 1
+        self.assertEqual(self.svc._request_gap(), 1.0 / ct.MAX_LEADER_RPS * ct.SCALE_UP)
+        self.svc._http = self.http
+        for _ in range(100):
+            self.svc.poll_once()
+        self.assertEqual(self.svc._request_gap(), 1.0 / ct.MAX_LEADER_RPS)
+        self.assertEqual(self.svc.snapshot()["following"]["100"]["error"], "")
+
+    def test_rate_limit_never_closes_open_copy(self):
+        self.svc.follow("123", True)
+        self.http.positions = pos_payload(("SOLUSDT", 10, 70, 5, "BOTH"))
+        self.svc.poll_once()
+        self.svc._http = lambda url, body=None, timeout=20: {"code": "90801003", "data": None}
+        for _ in range(5):
+            self.svc.poll_once()
+        self.assertEqual(self.closed, [])
+
+    def test_all_failures_back_off_then_recover(self):
+        self._follow_many(2)
+        self.http.fail = True
+        self.svc.poll_once()
+        self.assertEqual(self.svc._request_gap(), 1.0 / ct.MAX_LEADER_RPS * 2)
+        for _ in range(10):
+            self.svc.poll_once()
+        self.assertEqual(self.svc._request_gap(), ct.MAX_BACKOFF)
+        self.http.fail = False
+        self.svc.poll_once()
+        self.assertEqual(self.svc._request_gap(), 1.0 / ct.MAX_LEADER_RPS)
+
+    # ---- priority scheduler ----
+    def _sched(self, n, clock):
+        self.svc._now = lambda: clock[0]
+        self._follow_many(n)
+        with self.svc._lock:
+            for info in self.svc._data["following"].values():
+                info["since"] = clock[0] - 2 * ct.NEW_LEADER_GRACE   # not "new"
+                info["last_poll"] = clock[0]
+
+    def _simulate(self, clock, seconds):
+        counts = {}
+        for _ in range(int(seconds * ct.MAX_LEADER_RPS)):
+            clock[0] += 1.0 / ct.MAX_LEADER_RPS
+            pid = self.svc._next_leader()
+            counts[pid] = counts.get(pid, 0) + 1
+            self.svc._poll_leaders([pid])
+        return counts
+
+    def test_active_leader_polled_about_five_times_more(self):
+        clock = [10_000_000.0]
+        self._sched(9, clock)
+        with self.svc._lock:
+            self.svc._data["following"]["100"]["activity"] = [clock[0] - 3600] * ct.ACTIVE_OPENS
+        counts = self._simulate(clock, 900)
+        self.assertEqual(sum(counts.values()), 900)          # budget unchanged: 1 req/s
+        quiet = [counts[str(100 + i)] for i in range(1, 9)]
+        self.assertTrue(all(q > 0 for q in quiet))             # nobody starves
+        ratio = counts["100"] / (sum(quiet) / len(quiet))
+        self.assertGreater(ratio, 4.0)
+        self.assertLess(ratio, 6.0)
+        preview = self.svc.schedule_preview()
+        self.assertAlmostEqual(preview["100"], 13 / 5, places=1)
+        self.assertAlmostEqual(preview["101"], 13.0, places=1)
+
+    def test_new_open_counts_as_activity(self):
+        clock = [10_000_000.0]
+        self._sched(1, clock)
+        self.svc._poll_leaders(["100"])
+        self.http.positions = pos_payload(("SOLUSDT", 10, 70, 5, "BOTH"), ("ETHUSDT", 1, 2000, 5, "LONG"))
+        self.svc._poll_leaders(["100"])
+        self.assertEqual(len(self.svc.snapshot()["following"]["100"]["activity"]), 2)
+        self.svc._poll_leaders(["100"])   # same positions again → no new activity
+        self.assertEqual(len(self.svc.snapshot()["following"]["100"]["activity"]), 2)
+
+    def test_leader_with_open_copy_gets_max_weight_and_close_recheck_first(self):
+        clock = [10_000_000.0]
+        self._sched(3, clock)
+        positions = {"100": pos_payload(), "101": pos_payload(), "102": pos_payload()}
+        self.svc._http = lambda url, body=None, timeout=20: positions[url.rsplit("=", 1)[1]]
+        positions["102"] = pos_payload(("SOLUSDT", 10, 70, 5, "BOTH"))
+        self.svc._poll_leaders(["102"])
+        self.assertEqual(len(self.opened), 1)
+        with self.svc._lock:
+            self.assertEqual(self.svc._leader_weight_locked("102", self.svc._data["following"]["102"], clock[0]),
+                             ct.WEIGHT_MAX)
+        positions["102"] = pos_payload()
+        self.svc._poll_leaders(["102"])           # seen missing once
+        clock[0] += 0.5
+        self.assertNotEqual(self.svc._next_leader(), "102")   # recheck waits CLOSE_RECHECK_DELAY
+        clock[0] += ct.CLOSE_RECHECK_DELAY
+        self.assertEqual(self.svc._next_leader(), "102")      # then jumps the queue
+        self.svc._poll_leaders(["102"])
+        self.assertEqual(self.closed, ["SOLUSDT"])
+
+    def test_new_follow_starts_mid_priority(self):
+        clock = [10_000_000.0]
+        self.svc._now = lambda: clock[0]
+        self._follow_many(1)
+        with self.svc._lock:
+            w = self.svc._leader_weight_locked("100", self.svc._data["following"]["100"], clock[0])
+        self.assertEqual(w, ct.WEIGHT_NEW)
+
+
+    def test_leverage_is_user_setting_not_leader(self):
+        self.svc.update_settings(2, 15, 4, 3)
+        self.svc.follow("123", True)
+        self.http.positions = pos_payload(("SOLUSDT", 10, 70, 3, "BOTH"))  # leader 3x
+        self.svc.poll_once()
+        self.assertEqual(self.opened[0]["leverage"], 15)
+        self.assertEqual(self.opened[0]["margin_usdt"], 2.0)
 
 
 if __name__ == "__main__":

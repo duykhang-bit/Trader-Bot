@@ -211,15 +211,15 @@ def morning_story(cfg: dict, day: Path, state: dict) -> dict:
 Câu hook phải KHÁC HẲN các hook đã dùng:
 {hooks}
 Trả về JSON đúng dạng:
-{{"hook": "≤ 9 từ, chữ to trên màn hình, gây tò mò đúng sự thật", "hook_sub": "≤ 7 từ", "hook_say": "1-2 câu",
+{{"hook": "≤ 9 từ, chữ to trên màn hình, gây tò mò đúng sự thật", "hook_sub": "≤ 7 từ", "hook_say": "câu đầu video: nêu thẳng giá BTC hoặc tin chính + con số, KHÔNG úp mở",
  "price_say": "1-2 câu về giá BTC và tâm lý thị trường",
  "news": ["2-3 tin quan trọng nhất, mỗi tin ≤ 9 từ"], "news_say": "lời đọc tóm tắt các tin đó và ý nghĩa",
  "plan_sub": "≤ 10 từ: vì sao chọn hướng {side}", "plan_say": "đọc kèo: hướng {side}, entry, stop loss, chốt lời (dùng đúng entry_doc, sl_doc, tp2_doc)",
  "tip": ["2-3 lời khuyên ngắn ≤ 8 từ cho hôm nay"], "tip_say": "lời đọc",
  "cta": "≤ 6 từ", "cta_say": "1 câu: tối nay 21 giờ chấm kèo, follow Page"}}
-Lời đọc: câu ngắn, như đang kể chuyện, không emoji.
+{bot.SPOKEN_STYLE}\nKhông emoji.
 DỮ LIỆU: {json.dumps(facts, ensure_ascii=False)}""", temperature=0.9, json_mode=True,
-                     check=lambda t: video.vn_num(p["entry_from"]) in t)
+                     check=lambda t: video.vn_num(p["entry_from"]) in t and not bot.spoken_filler([t]) and len(t.split()) < 330)
     j = bot.extract_json(raw) or {}
     if j.get("hook"):
         bot.remember_fresh("reel", angle, j["hook"])
@@ -231,9 +231,9 @@ DỮ LIỆU: {json.dumps(facts, ensure_ascii=False)}""", temperature=0.9, json_m
         hook = random.choice([h for h in (f"BTC {side} hay đứng ngoài hôm nay?", f"Vùng {video.vn_num(p['entry_from'])} đang chờ giá",
                                           "3 điều cần biết trước khi vào lệnh", f"Xu hướng {b['trend_4h']}: kèo nào an toàn?")
                               if h not in state.get("hooks", [])] or [f"Kèo BTC {dt.date.today():%d/%m}"])
-        j = {"hook": hook, "hook_sub": "Bản tin sáng", "hook_say": hook + ". Xem hết để không bỏ lỡ.",
+        j = {"hook": hook, "hook_sub": "Bản tin sáng", "hook_say": hook + ".",
              "price_say": f"Bitcoin đang ở {video.vn_num(btc['price'])} đô, {btc['change_24h']:+.1f} phần trăm trong 24 giờ.",
-             "news": news[:3] or ["Thị trường chờ tin vĩ mô"], "news_say": "Đây là những tin anh em cần nắm sáng nay.",
+             "news": news[:3] or ["Thị trường chờ tin vĩ mô"], "news_say": "Tin chính sáng nay đang ở màn hình.",
              "plan_sub": f"Xu hướng 4H đang {b['trend_4h']}",
              "plan_say": f"Kèo hôm nay {side}. Entry {video.vn_num(p['entry_from'])}, stop loss {video.vn_num(p['stop_loss'])}, chốt lời {video.vn_num(p['tp2'])}.",
              "tip": ["Mỗi lệnh 1-2% tài khoản", "Luôn đặt stop loss", "Chờ giá về vùng entry"], "tip_say": "Nhớ quản lý vốn, luôn đặt stop loss.",

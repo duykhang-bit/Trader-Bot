@@ -190,10 +190,27 @@ class GridBot:
                     logger.error(f"Grid BUY after SELL failed: {e}")
 
     def stop(self):
-        """Dừng grid, hủy tất cả lệnh"""
+        """Dừng grid và chỉ hủy đúng order IDs do grid này tạo."""
         try:
-            self.exchange.cancel_all_orders(self.symbol)
-            logger.info(f"Grid {self.symbol} stopped. Total profit: ${self.total_profit:.4f}")
+            cancelled = 0
+            for price, order_id in list(self.active_orders.items()):
+                if not order_id:
+                    continue
+                try:
+                    self.exchange._delete(
+                        "/fapi/v1/order",
+                        {"symbol": self.symbol, "orderId": order_id},
+                    )
+                    self.active_orders.pop(price, None)
+                    cancelled += 1
+                except Exception as exc:
+                    logger.warning(
+                        f"Grid exact cancel failed {self.symbol}/{order_id}: {exc}"
+                    )
+            logger.info(
+                f"Grid {self.symbol} stopped; cancelled={cancelled}, "
+                f"remaining={len(self.active_orders)}, profit=${self.total_profit:.4f}"
+            )
             self.notifier.telegram.send(
                 f"⛔ GRID BOT STOPPED\n"
                 f"📊 {self.symbol}\n"

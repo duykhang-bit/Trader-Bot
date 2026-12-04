@@ -117,10 +117,13 @@ def _find_retest_signal(signal_rows, trend, range_high, range_low,
 
 class IntradayPaperService:
     def __init__(self, config, exchange, *, real_entry_callback=None,
-                 now_fn=time.time):
+                 real_close_callback=None, now_fn=time.time):
         self.config = config
         self.exchange = exchange
         self.real_entry_callback = real_entry_callback
+        # Called when the strategy exits (SL/TP/2h TIME) a trade that went REAL,
+        # so the Binance position follows the tested rules (2h max hold).
+        self.real_close_callback = real_close_callback
         self._now = now_fn
         self._sleep = time.sleep
         self._lock = threading.RLock()
@@ -145,6 +148,7 @@ class IntradayPaperService:
             "status": {},
             "real_events": [],
             "errors": [],
+            "real_close_retry": [],
             "updated_at": 0.0,
         }
         self._load()
@@ -172,13 +176,14 @@ class IntradayPaperService:
             self._sync_real_symbols_locked()
 
     def _sync_real_symbols_locked(self):
+        # Người dùng yêu cầu: mọi coin đang theo dõi đều vào lệnh REAL (trừ coin
+        # tắt tay). Backtest PASS/FAIL chỉ còn là thông tin, không chặn REAL.
         off = set(self._data.get("real_off", []))
         candidates = self._data.get("candidates", {})
-        real = {sym for sym, c in candidates.items() if _real_allowed(c) and sym not in off}
-        self._data["real_symbols"] = sorted(real)
-        for symbol in self._data["real_symbols"]:
-            if symbol not in self._data["symbols"]:
-                self._data["symbols"].append(symbol)
+        for sym, c in candidates.items():
+            if _real_allowed(c) and sym not in off and sym not in self._data["symbols"]:
+                self._data["symbols"].append(sym)
+        self._data["real_symbols"] = sorted(s for s in self._data["symbols"] if s not in off)
 
     def start(self):
         with self._lock:
@@ -233,6 +238,8 @@ class IntradayPaperService:
         with self._lock:
             if symbol not in self._data["symbols"]:
                 self._data["symbols"].append(symbol)
+            self._data["real_off"] = sorted(set(self._data.get("real_off", [])) - {symbol})
+            self._sync_real_symbols_locked()
             self._data["candidates"].setdefault(
                 symbol, {"eligible": False, "source": "manual", "reason": "Chưa qua backtest tự động"}
             )
@@ -255,9 +262,10 @@ class IntradayPaperService:
     def set_real_symbol(self, symbol, enabled):
         symbol = str(symbol or "").strip().upper()
         with self._lock:
-            candidate = self._data.get("candidates", {}).get(symbol, {})
-            if enabled and not _real_allowed(candidate):
-                return {"ok": False, "error": "Coin chưa pass backtest của chiến lược retest hiện tại"}
+            if not SYMBOL_RE.match(symbol):
+                return {"ok": False, "error": "Symbol USDT không hợp lệ"}
+            if enabled and symbol not in self._data["symbols"]:
+                self._data["symbols"].append(symbol)
             off = set(self._data.get("real_off", []))
             off.discard(symbol) if enabled else off.add(symbol)
             self._data["real_off"] = sorted(off)
@@ -288,8 +296,8 @@ class IntradayPaperService:
         if not 1 <= lev <= 20:
             return {"ok": False, "error": "Leverage phải từ 1x đến 20x"}
         with self._lock:
-            if self._data["open"]:
-                return {"ok": False, "error": "Chờ lệnh paper đang mở đóng trước khi đổi vốn"}
+            # Open paper trades keep their own margin/leverage/notional snapshot,
+            # so new settings only apply to trades opened from now on.
             self._data["margin_usdt"] = margin
             self._data["leverage"] = lev
             self._data["updated_at"] = self._now()
@@ -406,12 +414,17 @@ class IntradayPaperService:
         if len(rows) < 20_000:
             return {"eligible": False, "reason": "Thiếu 90 ngày dữ liệu", "trades": 0}
         b = np.array([[float(r[i]) for i in range(6)] for r in rows], dtype=float)
-        n4 = len(b) // 48
-        z = b[:n4 * 48].reshape(-1, 48, 6)
-        close4 = z[:, -1, 4]
+        # 4h buckets aligned to UTC 00/04/08/... like the live 4h klines. The old
+        # code chunked every 48 bars from the first fetched bar (arbitrary
+        # offset), so the tested trend differed from the trend used live.
+        bucket = (b[:, 0] // 14_400_000).astype(np.int64)
+        starts = np.r_[0, np.flatnonzero(np.diff(bucket)) + 1]
+        ends = np.r_[starts[1:] - 1, len(b) - 1]
+        close4 = b[ends, 4]
         trend4 = self._ema_series(close4, 20) - self._ema_series(close4, 50)
-        trend_idx = np.clip(np.arange(len(b)) // 48 - 1, 0, len(trend4) - 1)
-        trend = trend4[trend_idx]
+        bucket_pos = np.searchsorted(starts, np.arange(len(b)), side="right") - 1
+        # Use the previous fully closed 4h candle only (no look-ahead).
+        trend = trend4[np.clip(bucket_pos - 1, 0, len(trend4) - 1)]
         high, low, close, ts = b[:, 2], b[:, 3], b[:, 4], b[:, 0]
         # Wilder ATR14 on M5.
         prev = np.r_[close[0], close[:-1]]
@@ -574,6 +587,7 @@ class IntradayPaperService:
                     if (not selector.get("running")
                             and self._now() - _f(selector.get("last_scan")) >= 86_400):
                         self.start_auto_scan()
+                self._retry_real_closes()
                 if enabled or open_symbols:
                     for symbol in symbols:
                         if self._stop.is_set():
@@ -681,6 +695,12 @@ class IntradayPaperService:
             margin = float(self._data.get("margin_usdt", 10.0))
             leverage = int(self._data.get("leverage", 1))
         notional = margin * leverage
+        with self._lock:
+            # REAL-only: one attempt per coin per session, no paper trade.
+            self._data["sessions"][symbol] = day
+            real_enabled = bool(self._data.get("real_enabled"))
+            real_symbol = symbol in set(self._data.get("real_symbols", []))
+            self._persist_locked()
         paper = {
             "symbol": symbol, "side": side, "entry": entry, "stop": stop,
             "target": target, "margin_usdt": margin, "leverage": leverage,
@@ -689,38 +709,38 @@ class IntradayPaperService:
             "entry_fee": notional * ENTRY_COST_RATE,
             "mark": mark, "unrealized": -notional * ENTRY_COST_RATE,
         }
-        with self._lock:
-            self._data["open"][symbol] = paper
-            self._data["sessions"][symbol] = day
-            self._data["status"][symbol]["state"] = "PAPER_OPEN"
-            self._data["updated_at"] = now
-            self._persist_locked()
-        logger.info("[IntradayPaper] OPEN %s %s entry=%.8g SL=%.8g TP=%.8g", symbol, side, entry, stop, target)
-
-        with self._lock:
-            real_enabled = bool(self._data.get("real_enabled"))
-            real_symbol = symbol in set(self._data.get("real_symbols", []))
-        if real_enabled and real_symbol and self.real_entry_callback is not None:
+        if not (real_enabled and real_symbol):
+            real_result = {"ok": False, "error": "REAL đang tắt cho coin này — không vào lệnh"}
+        elif self.real_entry_callback is None:
+            real_result = {"ok": False, "error": "Chưa nối lệnh thật"}
+        else:
             try:
                 # The central EntryGate owns capacity for every strategy and
                 # enforces config.MAX_OPEN_POSITIONS; no local hard-coded cap.
-                real_result = self.real_entry_callback(copy.deepcopy(paper))
+                real_result = self.real_entry_callback(copy.deepcopy(paper)) or {}
             except Exception as exc:
                 real_result = {"ok": False, "error": str(exc)}
                 logger.exception("[IntradayREAL] entry callback failed for %s", symbol)
-            event = {
-                "time": now, "symbol": symbol, "side": side,
-                "entry": entry, "stop": stop, "target": target,
-                "ok": bool((real_result or {}).get("ok")),
-                "result": real_result or {},
-            }
-            with self._lock:
-                self._data["real_events"] = (self._data.get("real_events", []) + [event])[-200:]
-                self._data["open"][symbol]["real"] = event
-                self._data["status"][symbol]["state"] = (
-                    "REAL_OPEN" if event["ok"] else "REAL_BLOCKED"
-                )
-                self._persist_locked()
+        event = {
+            "time": now, "symbol": symbol, "side": side,
+            "entry": entry, "stop": stop, "target": target,
+            "ok": bool(real_result.get("ok")),
+            "result": real_result,
+        }
+        with self._lock:
+            self._data["real_events"] = (self._data.get("real_events", []) + [event])[-200:]
+            if event["ok"]:
+                # Track only REAL positions (exit rules SL/TP/2h follow this record).
+                paper["real"] = event
+                self._data["open"][symbol] = paper
+            self._data["status"].setdefault(symbol, {})["state"] = (
+                "REAL_OPEN" if event["ok"] else "REAL_BLOCKED"
+            )
+            self._data["updated_at"] = now
+            self._persist_locked()
+        logger.info("[IntradayREAL] signal %s %s entry=%.8g SL=%.8g TP=%.8g → %s",
+                    symbol, side, entry, stop, target,
+                    "OPEN" if event["ok"] else f"BLOCKED: {real_result.get('error')}")
 
     def _monitor_trade(self, symbol, trade, mark, now):
         side = trade["side"]
@@ -757,6 +777,35 @@ class IntradayPaperService:
             self._data["updated_at"] = now
             self._persist_locked()
         logger.info("[IntradayPaper] CLOSE %s %s reason=%s net=$%.4f", symbol, side, reason, result["net_pnl"])
+        if (trade.get("real") or {}).get("ok"):
+            self._close_real(symbol, trade, reason)
+
+    def _close_real(self, symbol, trade, reason, attempt=0):
+        if self.real_close_callback is None:
+            return
+        try:
+            res = self.real_close_callback(copy.deepcopy(trade), reason) or {}
+        except Exception as exc:
+            res = {"ok": False, "error": str(exc)[:200]}
+        with self._lock:
+            retry = [r for r in self._data.get("real_close_retry", []) if r.get("symbol") != symbol]
+            if not res.get("ok") and attempt < 30:
+                retry.append({"symbol": symbol, "trade": trade, "reason": reason,
+                              "attempt": attempt + 1, "error": res.get("error", "")})
+                logger.warning("[IntradayREAL] close %s %s failed (try %d): %s",
+                               symbol, reason, attempt + 1, res.get("error"))
+            self._data["real_close_retry"] = retry
+            for row in reversed(self._data["closed"]):
+                if row.get("symbol") == symbol and row.get("opened_at") == trade.get("opened_at"):
+                    row["real_close"] = res
+                    break
+            self._persist_locked()
+
+    def _retry_real_closes(self):
+        with self._lock:
+            pending = list(self._data.get("real_close_retry", []))
+        for row in pending:
+            self._close_real(row["symbol"], row["trade"], row["reason"], int(row.get("attempt", 1)))
 
     def _set_status(self, symbol, **values):
         with self._lock:
@@ -771,9 +820,13 @@ class IntradayPaperService:
             with open(PERSISTENCE_FILE, "r", encoding="utf-8") as handle:
                 saved = json.load(handle)
             if isinstance(saved, dict):
-                for key in ("enabled", "real_enabled", "symbols", "real_symbols", "real_off", "candidates", "selector", "margin_usdt", "leverage", "open", "closed", "sessions", "status", "real_events", "errors", "updated_at"):
+                for key in ("enabled", "real_enabled", "symbols", "real_symbols", "real_off", "candidates", "selector", "margin_usdt", "leverage", "open", "closed", "sessions", "status", "real_events", "errors", "real_close_retry", "updated_at"):
                     if key in saved:
                         self._data[key] = saved[key]
+                # REAL-only: drop paper-only trades/history from older versions.
+                real_ok = lambda t: bool(((t or {}).get("real") or {}).get("ok"))
+                self._data["open"] = {k: v for k, v in (self._data.get("open") or {}).items() if real_ok(v)}
+                self._data["closed"] = [t for t in (self._data.get("closed") or []) if real_ok(t)]
         except FileNotFoundError:
             return
         except Exception as exc:

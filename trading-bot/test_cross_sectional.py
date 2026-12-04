@@ -110,14 +110,15 @@ class ServiceTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_one_position_decision_dedupe_and_restart_persistence(self):
-        self.service.toggle(True)
+        self.service.toggle_real(True)
         first = self.service.run_once()
         self.assertEqual(first["state"], "opened")
-        self.assertEqual(self.opened, [])  # paper is always active; REAL is explicit
+        self.assertEqual(len(self.opened), 1)  # REAL-only: signal goes straight to Binance
         self.assertEqual(self.service.run_once()["state"], "holding")
 
         restarted = cs.CrossSectionalService(
-            None, self.exchange, now_fn=lambda: self.clock[0], persistence_file=self.path
+            None, self.exchange, now_fn=lambda: self.clock[0], persistence_file=self.path,
+            close_callback=lambda item: {"ok": True},
         )
         restarted._fetch_decision = lambda key: self.fail("must not decide while holding")
         self.assertEqual(restarted.run_once()["state"], "holding")
@@ -140,11 +141,30 @@ class ServiceTests(unittest.TestCase):
     def test_real_requires_explicit_toggle_and_master_enable(self):
         self.service.toggle_real(True)
         self.master_enabled = False
-        self.service.run_once()
-        trade = self.service.snapshot()["current_trade"]
-        self.assertFalse(trade["real"]["ok"])
-        self.assertIn("master", trade["real"]["error"])
+        self.assertEqual(self.service.run_once()["state"], "real_blocked")
+        snap = self.service.snapshot()
+        self.assertIsNone(snap["current_trade"])          # no paper trade
+        self.assertEqual(snap["history"], [])
+        self.assertIn("master", snap["last_block"]["error"])
         self.assertEqual(self.opened, [])
+
+    def test_monitoring_without_real_never_creates_paper_trade(self):
+        self.service.toggle(True)
+        self.assertEqual(self.service.run_once()["state"], "real_blocked")
+        self.assertIsNone(self.service.snapshot()["current_trade"])
+        self.assertEqual(self.opened, [])
+
+    def test_old_paper_history_dropped_on_load(self):
+        import json
+        with open(self.path, "w") as fh:
+            json.dump({"history": [{"symbol": "BNBUSDT", "net_pnl": 0.5, "real": {"ok": False}},
+                                   {"symbol": "ETHUSDT", "net_pnl": 0.1, "real": {"ok": True}}],
+                       "current_trade": {"symbol": "PEPE", "real": {"ok": False}, "expires_at": 0}}, fh)
+        svc = cs.CrossSectionalService(None, self.exchange, now_fn=lambda: self.clock[0],
+                                       persistence_file=self.path)
+        snap = svc.snapshot()
+        self.assertEqual([h["symbol"] for h in snap["history"]], ["ETHUSDT"])
+        self.assertIsNone(snap["current_trade"])
 
     def test_real_callbacks_receive_source_and_close_after_eight_hours(self):
         self.assertTrue(self.service.update_settings(12, 3, True)["ok"])

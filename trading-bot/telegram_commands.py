@@ -36,6 +36,55 @@ class TelegramCommandHandler:
         # Load watchlist từ file (nếu có)
         self._load_watchlist()
 
+    def _is_protected_pending_symbol(self, symbol: str) -> bool:
+        symbol = str(symbol or "").strip().upper()
+        with self.lock:
+            protected = tuple(
+                self.state.get("protected_pending_order_coins", [])
+            )
+        return any(
+            symbol == base or symbol.startswith(f"{base}_")
+            for base in protected
+        )
+
+    @staticmethod
+    def _order_is_reduce_only(order: dict) -> bool:
+        value = order.get("reduceOnly", False)
+        return value.lower() == "true" if isinstance(value, str) else bool(value)
+
+    def _guarded_symbol_cancel(self, exchange, symbol: str,
+                               close_cleanup: bool = False) -> bool:
+        """Keep registry check locked through broad or exact cancellation."""
+        with self.lock:
+            protected = self._is_protected_pending_symbol(symbol)
+            if not protected:
+                exchange.cancel_all_orders(symbol)
+                return True
+            if not close_cleanup:
+                return False
+
+            for order in exchange._get(
+                "/fapi/v1/openOrders", {"symbol": symbol}, signed=True
+            ):
+                if self._order_is_reduce_only(order):
+                    exchange._delete(
+                        "/fapi/v1/order",
+                        {"symbol": symbol, "orderId": order.get("orderId")},
+                    )
+            algo_orders = exchange._get("/fapi/v1/openAlgoOrders", signed=True)
+            if isinstance(algo_orders, list):
+                for order in algo_orders:
+                    if (
+                        order.get("symbol") == symbol
+                        and self._order_is_reduce_only(order)
+                        and order.get("algoId")
+                    ):
+                        exchange._delete(
+                            "/fapi/v1/algoOrder",
+                            {"symbol": symbol, "algoId": order.get("algoId")},
+                        )
+            return False
+
     def _save_watchlist(self):
         """Lưu watchlist vào file để giữ khi restart"""
         import json
@@ -318,8 +367,10 @@ class TelegramCommandHandler:
                     amt = float(p["positionAmt"])
                     side = "SELL" if amt > 0 else "BUY"
                     qty = abs(amt)
-                    exchange.place_market_order(sym, side, qty)
-                    exchange.cancel_all_orders(sym)
+                    exchange.place_market_order(sym, side, qty, reduce_only=True)
+                    self._guarded_symbol_cancel(
+                        exchange, sym, close_cleanup=True
+                    )
                     closed.append(sym)
                 # Reset state
                 with self.lock:
@@ -552,7 +603,11 @@ class TelegramCommandHandler:
             if not exchange:
                 return "❌ Không kết nối được exchange"
             try:
-                exchange.cancel_all_orders(symbol)
+                if not self._guarded_symbol_cancel(exchange, symbol):
+                    return (
+                        f"🛡 <b>{symbol}</b> đang được bảo vệ. "
+                        "Hãy hủy đúng order trên web/Binance nếu thật sự muốn."
+                    )
                 return f"✅ Đã hủy tất cả orders cho <b>{symbol}</b>"
             except Exception as e:
                 return f"❌ Lỗi: {e}"
@@ -565,9 +620,17 @@ class TelegramCommandHandler:
             try:
                 all_orders = exchange._get("/fapi/v1/openOrders", signed=True)
                 symbols = list(set(o.get("symbol", "") for o in all_orders))
+                protected = []
+                cancelled_symbols = []
                 for sym in symbols:
-                    exchange.cancel_all_orders(sym)
-                return f"✅ Đã hủy tất cả {len(all_orders)} orders ({len(symbols)} coins)"
+                    if self._guarded_symbol_cancel(exchange, sym):
+                        cancelled_symbols.append(sym)
+                    else:
+                        protected.append(sym)
+                return (
+                    f"✅ Đã hủy orders của {len(cancelled_symbols)} coin; "
+                    f"giữ {len(protected)} coin protected"
+                )
             except Exception as e:
                 return f"❌ Lỗi: {e}"
 
@@ -1675,15 +1738,25 @@ class TelegramCommandHandler:
                                 try:
                                     all_orders = exchange._get("/fapi/v1/openOrders", signed=True)
                                     symbols = list(set(o.get("symbol", "") for o in all_orders))
+                                    protected = []
                                     for s in symbols:
-                                        exchange.cancel_all_orders(s)
-                                    self.send(f"✅ Đã hủy tất cả {len(all_orders)} orders")
+                                        if not self._guarded_symbol_cancel(exchange, s):
+                                            protected.append(s)
+                                    self.send(
+                                        f"✅ Đã hủy coin không protected; "
+                                        f"giữ {len(protected)} coin"
+                                    )
                                 except Exception as e:
                                     self.send(f"❌ Lỗi: {e}")
                             else:
                                 try:
-                                    exchange.cancel_all_orders(target)
-                                    self.send(f"✅ Đã hủy orders cho <b>{target}</b>")
+                                    if not self._guarded_symbol_cancel(exchange, target):
+                                        self.send(
+                                            f"🛡 <b>{target}</b> đang protected; "
+                                            "hủy đúng order trên web/Binance."
+                                        )
+                                    else:
+                                        self.send(f"✅ Đã hủy orders cho <b>{target}</b>")
                                 except Exception as e:
                                     self.send(f"❌ Lỗi: {e}")
 

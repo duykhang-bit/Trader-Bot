@@ -197,6 +197,13 @@ class CrossSectionalService:
                 for key in self._data:
                     if key in saved:
                         self._data[key] = saved[key]
+                if "last_block" in saved:
+                    self._data["last_block"] = saved["last_block"]
+                # REAL-only: drop paper-only trades/history from older versions.
+                real_ok = lambda t: bool(((t or {}).get("real") or {}).get("ok"))
+                if not real_ok(self._data.get("current_trade")):
+                    self._data["current_trade"] = None
+                self._data["history"] = [t for t in self._data.get("history", []) if real_ok(t)]
         except FileNotFoundError:
             pass
         except Exception as exc:
@@ -418,7 +425,7 @@ class CrossSectionalService:
             "btc_ema72": decision["btc_ema72"],
             "btc_ema72_12h_ago": decision["btc_ema72_12h_ago"],
         }
-        real_result = None
+        real_result = {"ok": False, "error": "REAL đang tắt — không vào lệnh"}
         if real_requested:
             if not self.is_trading_enabled():
                 real_result = {"ok": False, "error": "master trading is disabled"}
@@ -430,6 +437,17 @@ class CrossSectionalService:
                 except Exception as exc:
                     logger.exception("[CrossSectional] REAL entry callback failed")
                     real_result = {"ok": False, "error": str(exc)}
+        if not (real_result or {}).get("ok"):
+            # REAL-only: no paper trade. Remember why the signal was not taken.
+            with self._lock:
+                self._event_locked("blocked", f'{signal["side"]} {signal["symbol"]}',
+                                   decision_key=key, real=copy.deepcopy(real_result))
+                self._data["last_block"] = {"time": now, "symbol": signal["symbol"],
+                                            "side": signal["side"],
+                                            "error": (real_result or {}).get("error", "")}
+                self._data["updated_at"] = now
+                self._persist_locked()
+            return {"ok": True, "state": "real_blocked", "real": copy.deepcopy(real_result)}
         trade = dict(signal)
         trade.update({
             "opened_at": now,

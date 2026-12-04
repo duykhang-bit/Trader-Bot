@@ -21,14 +21,17 @@ File này được bot nạp vào MỌI lần nhờ AI viết bài hoặc làm v
 - Không đặt câu hỏi kêu gọi bình luận, không dùng 👇💬.
 
 ## 4. Kèo giao dịch
-- Chỉ 1 kèo duy nhất, đi THEO xu hướng 4H (giảm → SHORT, tăng → LONG). Không có kèo phụ / kèo ngược chiều.
+- MỖI NGÀY phải đăng đúng 1 kèo BTC trong bản tin sáng; nếu BTC biến động mạnh (≥3%/1 giờ hoặc ≥7%/24 giờ) mà hôm đó chưa có kèo thì đăng bản tin + kèo ngay (`breaking.py`); không được bỏ phần kèo. Bài 21 giờ chỉ chấm lại kèo sáng, không tạo kèo thứ hai.
+- Kèo duy nhất phải đi THEO xu hướng 4H (giảm → SHORT, tăng → LONG). Không có kèo phụ / kèo ngược chiều.
+- Entry, stop loss và TP phải lấy trực tiếp từ code Auto Liq Zone của trading-bot; không để AI tự nghĩ hoặc tự sửa số.
 - Nói 1 câu vì sao chọn hướng đó (xu hướng EMA, RSI, vùng thanh lý).
 - Luôn nhắc quản lý vốn 1-2% tài khoản mỗi lệnh.
 
 ## 5. Video (Reels) — mỗi video PHẢI MỚI, KHÔNG LẶP
-- 3 giây đầu là HOOK: 1 câu ngắn, mạnh, gây tò mò đúng sự thật (ví dụ dạng câu hỏi, con số gây sốc, cảnh báo). Không mở đầu bằng "Xin chào", "Chào anh em".
+- Lời đọc phải mở đúng thứ tự: "Tin tức <thứ>, ngày <ngày> tháng <tháng> năm <năm>.", rồi đi thẳng vào sự việc chính. Không chèn câu chào, câu dẫn, lời giới thiệu chương trình hay câu đệm trước nội dung.
+- Sau ngày tháng là HOOK: 1 câu ngắn, gây chú ý đúng sự thật (ví dụ dạng câu hỏi, con số đáng chú ý, cảnh báo). Không mở đầu bằng "Xin chào", "Chào anh em".
 - Mỗi video đổi phong cách (màu, bố cục, chuyển cảnh, vị trí phụ đề) và đổi kiểu hook so với các video gần nhất. Không dùng lại câu hook cũ.
-- Lời đọc nhanh, năng lượng, câu ngắn (dưới 15 từ/câu), nói như đang kể chuyện với bạn, không đọc như văn bản.
+- Giọng đọc tự nhiên, rõ ràng, câu ngắn (dưới 15 từ/câu), như đang nói thẳng với người xem. Không dùng giọng hoặc cách dẫn kiểu MC TikTok, không gồng giọng, không đọc như văn bản.
 - Có phụ đề chữ to chạy theo lời đọc. Mỗi cảnh chỉ 1 ý.
 - Dài 25-55 giây. Cuối video: 1 câu kêu follow Page tự nhiên (không xin like/comment).
 - Số đọc kiểu tiếng Việt tự nhiên (ví dụ "61 nghìn 690 đô").
@@ -50,3 +53,10 @@ File này được bot nạp vào MỌI lần nhờ AI viết bài hoặc làm v
 - MỌI bài viết, video và caption phải ghi ngày đầy đủ: thứ, ngày/tháng/năm và giờ Việt Nam (ví dụ "Thứ Hai, 01/12/2026 · 09:22").
 - Tiếng Việt 100% (tên riêng giữ nguyên). Nhiều emoji màu sắc, dễ đọc lướt trên điện thoại.
 - Không dùng markdown (**, #tiêu đề).
+
+## Giọng lời đọc video (bắt buộc)
+- Video mở bằng đúng câu "Tin tức <thứ>, ngày <ngày> tháng <tháng> năm <năm>." rồi nói tin ngay. Không câu giới thiệu, không nói về giọng đọc/phong cách. TTS chỉ nhận đúng lời đọc, không kèm hướng dẫn.
+- Sau câu đọc ngày, câu tiếp theo nêu THẲNG sự việc + con số chính. Không úp mở, không câu dẫn, không giới thiệu.
+- Nói như người Việt kể chuyện đời thường, câu 6-14 từ. Cấm các cụm sáo rỗng kiểu AI: "anh em cần biết", "xem hết", "chuyện gì đang xảy ra", "đáng chú ý là", "bên cạnh đó", "tóm lại", "có thể thấy", "không chỉ... mà còn"... (danh sách trong `bot.SPOKEN_BANNED`, bot tự viết lại nếu dính).
+- Mỗi cảnh chỉ nói thông tin mới có tên/số cụ thể; không độn câu.
+

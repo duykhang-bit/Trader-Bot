@@ -44,6 +44,7 @@ DEFAULT_CFG = {
     "DECEL_CANDLES":            3,      # số nến cuối đo đà giảm tốc
     "PUMP_TOP_MIN_SCORE":       75,     # tổng điểm >= 75 → xác nhận đỉnh (tăng từ 60 để tránh vào sớm)
     "PUMP_SIGNAL_COOLDOWN_S":   300,    # 5 phút không spam cùng coin
+    "PUMP_REQUIRE_REVERSAL":    False,  # True = chờ xác nhận đảo chiều (thêm từ 26/09, làm lỡ lệnh)
 }
 
 
@@ -401,8 +402,11 @@ class PumpDetector:
             logger.info(f"[PumpDetector] {symbol}: RR={rr:.2f} < 1.5 (risk=${risk:.4g} reward=${reward:.4g}) → skip")
             return None
 
+        # Như trước 26/09: đủ điểm đỉnh là vào, không bắt chờ xác nhận đảo chiều
+        # (bật lại bằng config.PUMP_REQUIRE_REVERSAL = True).
+        need_reversal = bool(self.cfg.get("PUMP_REQUIRE_REVERSAL", False))
         is_top = (
-            reversal_confirmed
+            (reversal_confirmed or not need_reversal)
             and score >= self.cfg["PUMP_TOP_MIN_SCORE"]
             and rsi >= 72
             and pump_pct >= self.cfg["PUMP_PRICE_RISE_PCT"]   # dùng config, không hardcode 20%
@@ -423,7 +427,7 @@ class PumpDetector:
                 reasons.append(f"score={score}<{self.cfg['PUMP_TOP_MIN_SCORE']}")
             if rsi < 72:
                 reasons.append(f"RSI={rsi:.0f}<72")
-            if not reversal_confirmed:
+            if need_reversal and not reversal_confirmed:
                 reasons.append("reversal_not_confirmed")
             if not (use_limit_top or use_market):
                 reasons.append(f"no_entry_signal")

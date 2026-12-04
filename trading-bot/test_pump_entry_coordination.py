@@ -619,7 +619,38 @@ class PumpExchangeIntegrationTests(unittest.TestCase):
 
 
 class PumpDetectorReversalGateTests(unittest.TestCase):
-    def test_reversal_is_required_even_for_near_top_limit(self):
+    def test_reversal_required_only_when_enabled(self):
+        import pandas as pd
+        import pump_detector as module
+        from unittest.mock import patch
+
+        frame = pd.DataFrame({
+            "open": [90.0] * 30,
+            "high": [100.0] * 30,
+            "low": [80.0] * 30,
+            "close": [99.5] * 30,
+            "volume": [10.0] * 30,
+        })
+        detector = module.PumpDetector({
+            "PUMP_PRICE_RISE_PCT": 15,
+            "PUMP_TOP_MIN_SCORE": 60,
+            "PUMP_SIGNAL_COOLDOWN_S": 0,
+            "PUMP_REQUIRE_REVERSAL": True,
+        })
+        detector.cfg["PUMP_REQUIRE_REVERSAL"] = True
+        detector._detect_pump_move = lambda df: (25.0, 80.0, 100.0)
+        detector._score_pump_top = lambda *args: (100, [])
+        detector._confirm_reversal = lambda *args: False
+
+        with patch.object(module, "calculate_atr", return_value=pd.Series([1.0] * 30)), \
+             patch.object(module, "calculate_rsi", return_value=pd.Series([80.0] * 30)):
+            signal = detector.analyze("AAAUSDT", frame)
+
+        self.assertIsNotNone(signal)
+        self.assertEqual(signal.entry_type, "LIMIT")
+        self.assertFalse(signal.is_pump_top)
+
+    def test_default_enters_near_top_without_waiting_reversal(self):
         import pandas as pd
         import pump_detector as module
         from unittest.mock import patch
@@ -646,7 +677,7 @@ class PumpDetectorReversalGateTests(unittest.TestCase):
 
         self.assertIsNotNone(signal)
         self.assertEqual(signal.entry_type, "LIMIT")
-        self.assertFalse(signal.is_pump_top)
+        self.assertTrue(signal.is_pump_top)
 
 
 class PumpRealtimeTierTests(unittest.TestCase):
@@ -858,3 +889,85 @@ class PumpRealtimeTierTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PumpNoBosEntryTests(unittest.TestCase):
+    """Như trước 26/09: không chờ nến 1m thủng đáy, nhưng vẫn chống vào trùng."""
+    def setUp(self):
+        import bot
+        self.bot = bot
+        self.coord = PumpEntryCoordinator()
+        self.patch = __import__("unittest.mock", fromlist=["patch"]).patch.object(
+            bot, "_pump_entry_coordinator", self.coord)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def _ex(self):
+        class Ex:
+            def get_klines(self, *a, **k):
+                raise AssertionError("must not fetch 1m klines for BOS")
+        return Ex()
+
+    def test_prepare_returns_market_without_bos(self):
+        prepared = self.bot._prepare_pump_short(self._ex(), "AAAUSDT", "ws_light", 110.0, 100.0, 100.0)
+        self.assertIsNotNone(prepared)
+        self.assertEqual(prepared[1].action, "MARKET")
+
+    def test_second_entry_same_symbol_is_blocked(self):
+        first = self.bot._prepare_pump_short(self._ex(), "AAAUSDT", "ws_light", 110.0, 100.0, 100.0)
+        self.assertIsNotNone(first)
+        second = self.bot._prepare_pump_short(self._ex(), "AAAUSDT", "pump_nhe", 110.0, 100.0, 100.0)
+        self.assertIsNone(second)
+
+    def test_price_far_above_entry_rejected(self):
+        self.assertIsNone(self.bot._prepare_pump_short(self._ex(), "BBBUSDT", "ws_light", 110.0, 102.0, 100.0))
+
+
+class PumpVelocityGateTests(unittest.TestCase):
+    """Đỉnh thật = bay nhanh rồi rơi nhanh; pump bậc thang chậm không SHORT."""
+    def setUp(self):
+        import bot
+        from unittest.mock import patch
+        self.bot = bot
+        bot._pump_spike_tracker.clear(); bot._executing_symbols.clear()
+        with bot.lock:
+            self.saved = (list(bot.state.get("pump_nhe_coins", [])), list(bot.state.get("pump_watch_coins", [])),
+                          list(bot.state.get("open_positions", [])))
+            bot.state["pump_nhe_coins"] = ["AAAUSDT"]; bot.state["pump_watch_coins"] = []
+            bot.state["open_positions"] = []
+        self.triggers = []
+        cfg = {"PUMP_NHE_AUTO_SHORT": True, "PUMP_NHE_PRICE_RISE_PCT": 10.0, "PUMP_WS_LIGHT_PULLBACK_PCT": 0.6,
+               "PUMP_WS_LIGHT_PEAK_MAX_AGE_SEC": 15.0, "PUMP_WS_LIGHT_MAX_ENTRY_DROP_PCT": 3.0,
+               "PUMP_WS_CONFIRM_TICKS": 2, "PUMP_WS_SPEED_WINDOW_SEC": 60, "PUMP_WS_LIGHT_MIN_SPEED_PCT": 4.0,
+               "MAX_OPEN_POSITIONS": 5}
+        self.patches = [patch.object(bot.config, k, v, create=True) for k, v in cfg.items()]
+        class Sync:
+            def __init__(s, target=None, args=(), daemon=None, **_): s.t, s.a = target, args
+            def start(s): s.t(*s.a)
+        self.patches += [patch("threading.Thread", Sync),
+                         patch.object(bot, "_ws_spike_full_analysis", lambda *a, **k: None),
+                         patch.object(bot, "_ws_realtime_pump_short",
+                                      lambda sym, *a: (self.triggers.append(sym), bot._executing_symbols.discard(sym)))]
+        for p in self.patches: p.start()
+    def tearDown(self):
+        for p in self.patches: p.stop()
+        with self.bot.lock:
+            self.bot.state["pump_nhe_coins"], self.bot.state["pump_watch_coins"], self.bot.state["open_positions"] = self.saved
+        self.bot._pump_spike_tracker.clear(); self.bot._executing_symbols.clear()
+    def feed(self, ticks):
+        from unittest.mock import patch
+        for t, p in ticks:
+            with patch("time.time", return_value=float(t)):
+                self.bot._ws_pump_spike_check("AAAUSDT", p, None, None)
+    def test_slow_grind_pullback_does_not_short(self):
+        # +12% over 10 minutes (≈1.2%/min), then a 1% dip → not a blow-off top.
+        ticks = [(i * 10, 100 + i * 0.2) for i in range(61)]          # 100 → 112
+        ticks += [(611, 111.4), (612, 110.8), (613, 110.6)]
+        self.feed(ticks)
+        self.assertEqual(self.triggers, [])
+    def test_fast_spike_then_fast_drop_shorts(self):
+        ticks = [(i * 10, 100.0 + i * 0.05) for i in range(60)]       # slow base to ~103
+        ticks += [(600 + i, 103.0 + i * 0.9) for i in range(11)]       # +9% in 10 s
+        ticks += [(611, 111.5), (612, 110.9), (613, 110.6)]            # drop fast
+        self.feed(ticks)
+        self.assertEqual(self.triggers, ["AAAUSDT"])

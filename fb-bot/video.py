@@ -12,6 +12,7 @@ story = {
 }
 """
 import base64
+import datetime as dt
 import random
 import re
 import subprocess
@@ -313,6 +314,21 @@ def keyframes(scene: dict, dur: float) -> list[tuple[dict, float]]:
 
 
 # ---------------- giọng đọc ----------------
+def spoken_news_intro(when: dt.datetime | None = None) -> str:
+    """Câu mở đầu ngắn, tự nhiên; ngày luôn đứng trước nội dung video."""
+    now = when or dt.datetime.now()
+    return f"Tin tức {bot.WEEKDAYS[now.weekday()]}, ngày {now.day} tháng {now.month} năm {now.year}"
+
+
+def scenes_with_news_intro(scenes: list[dict], when: dt.datetime | None = None) -> list[dict]:
+    """Sao chép danh sách cảnh và chèn ngày vào đầu lời đọc cảnh đầu tiên."""
+    prepared = [dict(scene) for scene in scenes]
+    if prepared:
+        first = prepared[0].get("say", "").strip()
+        prepared[0]["say"] = f"{spoken_news_intro(when)}. {first}".strip()
+    return prepared
+
+
 def tts(cfg: dict, text: str) -> Path | None:
     key = cfg.get("GOOGLE_API_KEY")
     if not key:
@@ -322,7 +338,8 @@ def tts(cfg: dict, text: str) -> Path | None:
         try:
             r = requests.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", params={"key": key},
-                json={"contents": [{"parts": [{"text": "Đọc tiếng Việt như MC TikTok tin tức: nhanh, nhiều năng lượng, nhấn mạnh từ khóa, ngắt nghỉ tự nhiên: " + text}]}],
+                # Chỉ gửi đúng lời đọc: model TTS hay đọc to cả câu hướng dẫn nếu gửi kèm.
+                json={"contents": [{"parts": [{"text": text}]}],
                       "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}}},
                 timeout=150)
             if r.status_code != 200:
@@ -412,8 +429,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 # ---------------- ghép video ----------------
 def make_video(cfg: dict, story: dict, look: dict, out: Path) -> float:
-    look.setdefault("date", bot.full_date())
-    scenes = story["scenes"]
+    now = dt.datetime.now()
+    look.setdefault("date", bot.full_date(now))
+    scenes = scenes_with_news_intro(story["scenes"], now)
     script = " ".join(s["say"] for s in scenes)
     audio = tts(cfg, script)
     if audio is None:

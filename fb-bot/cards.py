@@ -98,8 +98,9 @@ def add_credit(text: str, photos: list[dict]) -> str:
     if not line:
         return text
     lines = text.splitlines()
-    for i, ln in enumerate(lines):
-        if ln.strip().startswith("⚠"):
+    # dòng cảnh báo cuối bài (tìm từ dưới lên, để không chèn vào giữa tin có emoji ⚠)
+    for i in range(len(lines) - 1, -1, -1):
+        if lines[i].strip().startswith("⚠"):
             return "\n".join(lines[:i] + [line] + lines[i:])
     return text + "\n" + line
 
