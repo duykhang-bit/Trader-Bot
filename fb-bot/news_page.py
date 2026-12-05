@@ -343,17 +343,20 @@ Bố cục:
 - Dòng 1 đúng y: "{head}"
 - 1 câu mở ngắn, đúng sự thật, khác các bài trước, nêu tin quan trọng nhất.
 - Mỗi tin 1 khối cách nhau 1 dòng trống: emoji (🇻🇳 CHỈ cho tin xảy ra ở Việt Nam, 🌍 hoặc cờ nước cho tin nước ngoài) + tiêu đề ngắn viết lại; 1-3 câu tóm tắt bằng lời mình; "(Nguồn: <tên nguồn>)".
+- Khối "🇻🇳 Ảnh hưởng tới người Việt:" 1-3 gạch đầu dòng, chọn 1-2 tin trong bài có liên quan rõ tới đời sống người Việt (giá cả, xăng dầu, tỷ giá, việc làm, du lịch, xuất khẩu, an toàn...) và giải thích NGẮN cơ chế ảnh hưởng bằng lời thường. Chỉ nêu ảnh hưởng hợp lý, có thể xảy ra; dùng "có thể". KHÔNG đưa con số nào không có trong dữ liệu. Không có tin nào liên quan thì bỏ khối này.
 - 3-6 hashtag cuối bài.
-Chỉ dùng chi tiết có trong dữ liệu. Không bình luận chính trị. Tối đa 1800 ký tự. Chỉ trả về nội dung bài.
+Chỉ dùng chi tiết có trong dữ liệu. Không bình luận chính trị. Tối đa 2000 ký tự. Chỉ trả về nội dung bài.
 DỮ LIỆU:
 {json.dumps(data, ensure_ascii=False, indent=1)}""",
-              check=lambda t: 400 < len(t) < 2600 and clean_ok(t) and numbers_ok(t, src)
+              check=lambda t: 400 < len(t) < 2900 and clean_ok(t) and numbers_ok(t, src)
               and sum(1 for c in chosen if c["source"].split()[0].lower() in t.lower()) >= len(chosen) - 1)
     if not post:
         log.warning("[News] AI không viết được bản tin đạt chuẩn")
         return 1
     post = spaced(head, post, "BẢN TIN")
-    story = story_for(cfg, post, st, chosen[0]["title"])
+    story = story_for(cfg, post, st, chosen[0]["title"]) or story_for(cfg, post, st, chosen[0]["title"])
+    if not story:
+        log.warning("[News] AI không viết được kịch bản video, bài này không có Reels")
     post, img, story = media(cfg, post, story, f"BẢN TIN {session.upper()}", chosen[0]["title"])
     name = f"digest_{now:%H%M}"
     render_and_publish(cfg, st, post, story, img, name, "digest", f"🗞 Bản tin {session}: {chosen[0]['title']}", dry)
@@ -361,7 +364,45 @@ DỮ LIỆU:
         st = load_state()
         st["used"] = (st.get("used", []) + [c["id"] for c in chosen])[-3000:]
         st["titles"] = (st.get("titles", []) + [c["title"] for c in chosen])[-200:]
+        st["week"] = (st.get("week", []) + [{"date": dt.date.today().isoformat(), "title": c["title"],
+                                             "desc": c["desc"], "source": c["source"]} for c in chosen])[-60:]
         save_state(st)
+    return 0
+
+
+# ---------------- trắc nghiệm tuần ----------------
+def run_quiz(dry: bool) -> int:
+    bot.setup_logging()
+    cfg = config()
+    st = load_state()
+    since = (dt.date.today() - dt.timedelta(days=7)).isoformat()
+    week = [w for w in st.get("week", []) if w["date"] >= since]
+    if len(week) < 5:
+        log.info("[News] Tuần này chưa đủ tin để làm trắc nghiệm (%d)", len(week))
+        return 0
+    src = json.dumps(week[-25:], ensure_ascii=False)
+    head = f"🧠 ĐÚNG HAY SAI? · Tin tuần qua · {bot.full_date()}"
+    post = ai(cfg, f"""Viết 1 bài Facebook "Đúng hay sai?" tiếng Việt từ các tin TUẦN QUA trong DỮ LIỆU.
+Bố cục (mỗi mục cách 1 dòng trống):
+- Dòng 1 đúng y: "{head}"
+- 1 câu mở ngắn: thử xem tuần qua mình nắm tin tới đâu.
+- 3 câu khẳng định đánh số 1️⃣ 2️⃣ 3️⃣, mỗi câu về 1 tin khác nhau. Có câu ĐÚNG và có câu SAI (câu SAI là đổi 1 chi tiết của tin thật).
+- Dòng "👉 Đáp án:" rồi 3 dòng: "1️⃣ Đúng/Sai — giải thích 1 câu theo đúng tin (Nguồn: ...)".
+- 3-5 hashtag.
+Chỉ dùng chi tiết có trong dữ liệu. Không kêu gọi bình luận. Tối đa 1500 ký tự. Chỉ trả về nội dung bài.
+DỮ LIỆU:
+{src}""", check=lambda t: "Đáp án" in t and 300 < len(t) < 2200 and clean_ok(t) and numbers_ok(t, src))
+    if not post:
+        log.warning("[News] AI không viết được bài trắc nghiệm đạt chuẩn")
+        return 1
+    post = spaced(head, post, "ĐÚNG HAY SAI")
+    img = cards.news_card("Đúng hay sai? 3 câu hỏi về tin tức tuần qua", [], accent="#a855f7", tag="TRẮC NGHIỆM",
+                          date=bot.full_date(), logo=LOGO, page_name=PAGE_NAME)
+    (day_dir() / "quiz.txt").write_text(post)
+    if dry:
+        print(post)
+        return 0
+    publish_photo(cfg, post, img, "quiz")
     return 0
 
 
@@ -427,7 +468,9 @@ DỮ LIỆU:
         log.warning("[News] AI không viết được tin nóng đạt chuẩn")
         return 1
     post = spaced(head, post, "TIN NÓNG")
-    story = story_for(cfg, post, st, pick["title"])
+    story = story_for(cfg, post, st, pick["title"]) or story_for(cfg, post, st, pick["title"])
+    if not story:
+        log.warning("[News] AI không viết được kịch bản video, tin này không có Reels")
     post, img, story = media(cfg, post, story, "TIN NÓNG", pick["title"])
     render_and_publish(cfg, st, post, story, img, f"breaking_{now:%H%M}", "breaking", f"🚨 {pick['title']}", dry)
     if not dry:
@@ -530,13 +573,15 @@ def branding(dry: bool) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("job", choices=["setup", "branding", "digest", "breaking"])
+    ap.add_argument("job", choices=["setup", "branding", "digest", "breaking", "quiz"])
     ap.add_argument("--dry", action="store_true")
     a = ap.parse_args()
     if a.job == "setup":
         return setup()
     if a.job == "branding":
         return branding(a.dry)
+    if a.job == "quiz":
+        return run_quiz(a.dry)
     return run_digest(a.dry) if a.job == "digest" else run_breaking(a.dry)
 
 

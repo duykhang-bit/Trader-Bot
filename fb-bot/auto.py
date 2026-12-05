@@ -391,6 +391,59 @@ Viết 1 bài KIẾN THỨC cho người mới về chủ đề: "{topic}".
     save_state(st)
 
 
+QUIZ_BANK = [  # (câu khẳng định, đúng?, giải thích) — kiến thức cơ bản, kiểm tra tay, không để AI tự nghĩ
+    ("Dùng đòn bẩy 10x thì giá đi ngược khoảng 10% là mất gần hết tiền ký quỹ của lệnh.", True,
+     "10x nghĩa là giá đi 1% thì lời/lỗ 10% tiền ký quỹ, nên giá ngược ~10% là gần cháy (thực tế còn sớm hơn vì phí và mức duy trì)."),
+    ("Đặt stop loss xa hơn giá thanh lý vẫn an toàn vì sàn sẽ đóng ở stop loss trước.", False,
+     "Nếu giá thanh lý gần hơn stop loss, lệnh bị thanh lý trước khi chạm stop loss; stop loss phải nằm trước giá thanh lý."),
+    ("Funding dương nghĩa là phe LONG trả phí cho phe SHORT.", True,
+     "Funding dương: người giữ LONG trả cho người giữ SHORT mỗi kỳ funding (thường 8 giờ hoặc 4 giờ)."),
+    ("Rủi ro 1% tài khoản mỗi lệnh thì thua 10 lệnh liên tiếp mất khoảng 10% tài khoản.", True,
+     "1% × 10 lệnh ≈ 10% (thực tế ít hơn chút vì mỗi lệnh tính trên số dư còn lại), tài khoản vẫn còn để gỡ."),
+    ("Tỉ lệ thắng 40% thì chắc chắn lỗ về lâu dài.", False,
+     "Nếu mỗi lệnh thắng ăn gấp 2 lệnh thua (RR 1:2), thắng 40% vẫn có lời: 0,4 × 2 − 0,6 × 1 = +0,2R mỗi lệnh trước phí."),
+    ("Cross margin dùng chung số dư cả tài khoản để giữ các lệnh khỏi bị thanh lý.", True,
+     "Cross margin lấy toàn bộ số dư làm ký quỹ chung, nên một lệnh lỗ nặng có thể kéo cả tài khoản."),
+    ("Isolated margin giới hạn mức lỗ tối đa của lệnh bằng đúng tiền ký quỹ đã đặt cho lệnh đó.", True,
+     "Lệnh isolated bị thanh lý thì chỉ mất phần ký quỹ của lệnh đó, phần còn lại của tài khoản không bị đụng."),
+    ("Lệnh market luôn khớp đúng giá đang hiển thị trên màn hình.", False,
+     "Lệnh market khớp với lệnh chờ có sẵn trong sổ lệnh; lúc biến động mạnh có thể trượt giá xa hơn giá đang thấy."),
+    ("Dời stop loss ra xa hơn khi lệnh đang lỗ là cách giảm rủi ro.", False,
+     "Dời stop loss ra xa làm khoản lỗ tối đa lớn hơn; giảm rủi ro là giảm khối lượng lệnh hoặc giữ nguyên stop loss."),
+    ("Phí giao dịch tính trên giá trị lệnh (khối lượng × giá), không phải trên tiền ký quỹ.", True,
+     "Ký quỹ 10 USDT với 10x là lệnh 100 USDT; phí 0,05% tính trên 100 USDT, tức 0,05 USDT mỗi chiều."),
+    ("Giá đã giảm 30% thì không thể giảm thêm nữa nên mua vào là an toàn.", False,
+     "Giá giảm 30% vẫn có thể giảm tiếp; giảm từ 100 về 70 rồi thêm 30% nữa là còn 49."),
+    ("Chốt lời một phần khi lệnh đã lời giúp giữ lại một phần lợi nhuận nếu giá quay đầu.", True,
+     "Chốt bớt một phần thì phần lời đó đã nằm trong tài khoản, dù phần còn lại có bị quét về hòa vốn."),
+]
+
+
+def run_quiz(cfg: dict, dry: bool) -> None:
+    """Mỗi tuần 1 bài "Đúng hay sai?" 3 câu từ ngân hàng câu hỏi đã kiểm tra, đáp án ngay cuối bài."""
+    if bot.has_posted("quiz"):
+        return
+    st = load_state()
+    k = st.get("quiz_index", 0)
+    qs = [QUIZ_BANK[(k * 3 + i) % len(QUIZ_BANK)] for i in range(3)]
+    nums = ["1️⃣", "2️⃣", "3️⃣"]
+    head = f"🧠 ĐÚNG HAY SAI? · {bot.full_date()}"
+    parts = [head, "3 câu kiến thức futures cơ bản. Thử tự trả lời trước khi xem đáp án bên dưới."]
+    parts += [f"{nums[i]} {q[0]}" for i, q in enumerate(qs)]
+    parts.append("👉 Đáp án:\n" + "\n".join(f"{nums[i]} {'Đúng' if q[1] else 'Sai'} — {q[2]}" for i, q in enumerate(qs)))
+    parts += [DISCLAIMER, "#KienThucCrypto #Futures #QuanLyVon #NhatKyTrade"]
+    text = "\n\n".join(parts)
+    import cards
+    img = cards.news_card("Đúng hay sai? 3 câu hỏi kiến thức futures tuần này", [], accent="#a855f7", tag="TRẮC NGHIỆM", date=bot.full_date())
+    if dry:
+        print(text)
+        return
+    bot.publish_free(cfg, text, [("quiz.png", img)], kind="quiz")
+    st = load_state()
+    st["quiz_index"] = k + 1
+    save_state(st)
+
+
 # ======================= 4. TIN VĨ MÔ VỪA RA =======================
 def run_macro(cfg: dict, dry: bool) -> None:
     base = cfg.get("MACRO_API", "http://127.0.0.1:5555")
@@ -494,13 +547,13 @@ def run_comments(cfg: dict, dry: bool) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("job", choices=["results", "reel", "edu", "macro", "comments"])
+    ap.add_argument("job", choices=["results", "reel", "edu", "macro", "comments", "quiz"])
     ap.add_argument("--dry", action="store_true")
     args = ap.parse_args()
     bot.setup_logging()
     cfg = bot.config()
     try:
-        {"results": run_results, "reel": run_reel, "edu": run_edu, "macro": run_macro, "comments": run_comments}[args.job](cfg, args.dry)
+        {"results": run_results, "reel": run_reel, "edu": run_edu, "macro": run_macro, "comments": run_comments, "quiz": run_quiz}[args.job](cfg, args.dry)
     except Exception:
         log.exception("Job %s lỗi", args.job)
         return 1

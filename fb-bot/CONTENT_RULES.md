@@ -27,6 +27,12 @@ File này được bot nạp vào MỌI lần nhờ AI viết bài hoặc làm v
 - Nói 1 câu vì sao chọn hướng đó (xu hướng EMA, RSI, vùng thanh lý).
 - Luôn nhắc quản lý vốn 1-2% tài khoản mỗi lệnh.
 
+## 4b. Lệnh thật của bot
+- Bot vào lệnh thật nào thì đăng 1 bài (coin, LONG/SHORT, chiến lược, entry, SL, TP chép đúng từ trading-bot) và khi đóng thì đăng kết quả thật sau phí, LỜI HAY LỖ ĐỀU ĐĂNG (`trade_posts.py`). Không đăng lệnh vào tay của admin. Tối đa 8 lệnh/ngày, không đăng 1h–6h.
+
+## 4c. Trắc nghiệm hằng tuần
+- Mỗi tuần 1 bài "Đúng hay sai?" 3 câu kiến thức trade, ĐÁP ÁN ghi ngay cuối bài. Không kêu gọi bình luận.
+
 ## 5. Video (Reels) — mỗi video PHẢI MỚI, KHÔNG LẶP
 - Lời đọc phải mở đúng thứ tự: "Tin tức <thứ>, ngày <ngày> tháng <tháng> năm <năm>.", rồi đi thẳng vào sự việc chính. Không chèn câu chào, câu dẫn, lời giới thiệu chương trình hay câu đệm trước nội dung.
 - Sau ngày tháng là HOOK: 1 câu ngắn, gây chú ý đúng sự thật (ví dụ dạng câu hỏi, con số đáng chú ý, cảnh báo). Không mở đầu bằng "Xin chào", "Chào anh em".

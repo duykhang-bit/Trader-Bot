@@ -20,6 +20,13 @@ File này được `news_page.py` nạp vào MỌI lần nhờ AI viết bài ho
 - Bản tin ngày: 5 tin, ít nhất 2 tin Việt Nam và ít nhất 2 tin thế giới. Ưu tiên tin ảnh hưởng nhiều người: chính sách, kinh tế, giá cả, thời tiết – thiên tai, giao thông, y tế, giáo dục, xung đột lớn, ngoại giao.
 - Không chọn tin vặt, tin showbiz câu view, tin quảng cáo.
 
+## 4b. Góc nhìn riêng: ảnh hưởng tới người Việt
+- Bản tin có khối "🇻🇳 Ảnh hưởng tới người Việt": giải thích ngắn tin nào có thể tác động tới giá cả, xăng dầu, tỷ giá, việc làm, du lịch, xuất khẩu, an toàn của người Việt.
+- Chỉ nêu ảnh hưởng hợp lý, dùng "có thể"; không đưa con số ngoài dữ liệu; không có liên quan rõ thì bỏ khối này.
+
+## 4c. Bài trắc nghiệm hằng tuần
+- Mỗi tuần 1 bài "Đúng hay sai?" 3 câu từ tin đã đăng trong tuần, ĐÁP ÁN ghi ngay cuối bài kèm giải thích 1 câu. Không kêu gọi bình luận.
+
 ## 5. Hình thức bài viết
 - Dòng đầu ghi ngày đầy đủ giờ Việt Nam (ví dụ "Thứ Hai, 01/12/2026 · 07:40").
 - Mỗi tin 1 khối: emoji cờ/chủ đề + tiêu đề ngắn, 1–3 câu tóm tắt, "(Nguồn: ...)". Cách nhau 1 dòng trống.

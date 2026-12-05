@@ -11,3 +11,6 @@
 - Bản tin 5 tin (≥2 Việt Nam, ≥2 thế giới) + ảnh báo tin + Reels: systemd `fbnews-digest.timer` (07:40, 12:10, 19:10 giờ VN).
 - Tin nóng (tối đa 3/ngày, cách nhau ≥150 phút, không đăng 0h–6h): `fbnews-breaking.timer` mỗi 20 phút.
 - Chạy thử: `python news_page.py digest --dry` / `breaking --dry`. State + bài trong `output/news/`.
+- Page crypto đăng LỆNH THẬT của trading-bot (vào lệnh + kết quả, lời lỗ đều đăng): `trade_posts.py`, `fbbot-trades.timer` mỗi 5 phút. Chỉ đọc file log của trading-bot.
+- Trắc nghiệm "Đúng hay sai?" hằng tuần: Page crypto Chủ Nhật 20:30 (`auto.py quiz`, ngân hàng câu đã kiểm tra), Page tin tức Thứ Bảy 20:30 (`news_page.py quiz`).
+- Mỗi Reels đăng xong tự đăng thêm lên Tin (Story) của Page.
