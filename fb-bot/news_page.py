@@ -147,6 +147,10 @@ def publish_reel(cfg: dict, vfile: Path, caption: str, kind: str) -> str:
         raise RuntimeError(f"Reels finish lỗi: {fin}")
     log_post(start["video_id"], kind)
     log.info("[News] Đã đăng Reels (%s): https://www.facebook.com/reel/%s", kind, start["video_id"])
+    try:
+        log_post(video.publish_story(cfg, vfile), kind.replace("_reel", "") + "_story")
+    except Exception as e:
+        log.warning("[News] Đăng Tin (Story) lỗi: %s", e)
     return start["video_id"]
 
 

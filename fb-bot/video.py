@@ -514,7 +514,30 @@ def publish_reel(cfg: dict, video: Path, caption: str, kind: str = "reel") -> st
         raise RuntimeError(f"Reels finish lỗi: {fin}")
     bot.log_post(vid, kind)
     log.info("Đã đăng Reels (%s): https://www.facebook.com/reel/%s", kind, vid)
+    try:
+        publish_story(cfg, video)
+    except Exception as e:
+        log.warning("Đăng Tin (Story) lỗi: %s", e)
     return vid
+
+
+def publish_story(cfg: dict, video: Path) -> str:
+    """Đăng cùng video lên Tin (Story) của Page: start → upload → finish."""
+    page, token = cfg["FB_PAGE_ID"], cfg["FB_PAGE_TOKEN"]
+    start = requests.post(f"{bot.GRAPH}/{page}/video_stories", data={"upload_phase": "start", "access_token": token}, timeout=60).json()
+    if "video_id" not in start:
+        raise RuntimeError(f"Story start lỗi: {start}")
+    data = video.read_bytes()
+    up = requests.post(start["upload_url"], headers={"Authorization": f"OAuth {token}", "offset": "0", "file_size": str(len(data))},
+                       data=data, timeout=300).json()
+    if not up.get("success"):
+        raise RuntimeError(f"Story upload lỗi: {up}")
+    fin = requests.post(f"{bot.GRAPH}/{page}/video_stories", data={"upload_phase": "finish", "video_id": start["video_id"],
+                                                                    "access_token": token}, timeout=60).json()
+    if not fin.get("success"):
+        raise RuntimeError(f"Story finish lỗi: {fin}")
+    log.info("Đã đăng Tin (Story) page %s: %s", page, fin.get("post_id") or start["video_id"])
+    return fin.get("post_id") or start["video_id"]
 
 
 def vn_num(x: float) -> str:
