@@ -127,7 +127,8 @@ def _wrap(draw, text: str, font, maxw: int) -> list[str]:
     return lines
 
 
-def news_card(headline: str, photos: list[dict], accent: str = "#f7931a", tag: str = "", date: str = "") -> bytes:
+def news_card(headline: str, photos: list[dict], accent: str = "#f7931a", tag: str = "", date: str = "",
+              logo: str = "NK", page_name: str | None = None) -> bytes:
     """Ảnh 1080x1350: khung tiêu đề tối phía trên, ảnh thật phía dưới (giống bài báo tin trên Facebook)."""
     card = Image.new("RGB", (CW, CH), "#141414")
     d = ImageDraw.Draw(card)
@@ -148,8 +149,8 @@ def news_card(headline: str, photos: list[dict], accent: str = "#f7931a", tag: s
     # đầu card: logo chữ + tag + ngày
     small = ImageFont.truetype(BOLD, 30)
     d.ellipse((45, 40, 115, 110), fill=accent)
-    d.text((80, 75), "NK", font=ImageFont.truetype(BOLD, 30), fill="#141414", anchor="mm")
-    d.text((135, 52), PAGE_NAME, font=small, fill="#ffffff")
+    d.text((80, 75), logo, font=ImageFont.truetype(BOLD, 30), fill="#141414", anchor="mm")
+    d.text((135, 52), page_name or PAGE_NAME, font=small, fill="#ffffff")
     if date:
         d.text((135, 90), date, font=ImageFont.truetype(REG, 24), fill="#a3a3a3")
     if tag:
