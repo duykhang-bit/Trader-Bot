@@ -10,7 +10,8 @@ Output : reports/strategy_lab.json (read by the /pro dashboard).
 Run    : py strategy_lab.py            (downloads + caches data in data/klines)
          py strategy_lab.py --offline  (use cached data only)
 
-Funding payments are NOT modeled; results are research, not a promise.
+Funding payments ARE modeled (data.binance.vision fundingRate archive):
+longs pay positive funding, shorts receive it. Research only, not a promise.
 """
 from __future__ import annotations
 
@@ -38,6 +39,7 @@ FIRST_MONTH = (2023, 1)
 LAST_MONTH = (2026, 11)
 SPLIT = datetime(2025, 7, 1, tzinfo=timezone.utc)   # train < SPLIT <= test
 COST_PER_SIDE = 0.0005 + 0.0002
+CARRY_CAPITAL_PER_NOTIONAL = 1.5   # $1 spot + ~$0.5 perp margin per $1 hedged
 BARS_PER_YEAR = {"1h": 24 * 365, "4h": 6 * 365, "1d": 365}
 
 
@@ -99,11 +101,53 @@ def load_symbol(sym: str, offline: bool) -> np.ndarray:
     return arr
 
 
+def load_funding(sym: str, offline: bool) -> np.ndarray:
+    """Return array [funding_time_ms, rate] from the monthly archive."""
+    cache = DATA_DIR / f"{sym}-funding.npy"
+    if cache.exists():
+        arr = np.load(cache)
+        if offline or len(arr) and arr[-1, 0] >= datetime(*LAST_MONTH, 28, tzinfo=timezone.utc).timestamp() * 1000:
+            return arr
+    if offline:
+        return np.zeros((0, 2))
+    rows = []
+    for y, m in _months():
+        url = (f"https://data.binance.vision/data/futures/um/monthly/fundingRate/"
+               f"{sym}/{sym}-fundingRate-{y}-{m:02d}.zip")
+        blob = _http_get(url)
+        if blob is None:
+            continue
+        with zipfile.ZipFile(io.BytesIO(blob)) as z:
+            text = z.read(z.namelist()[0]).decode()
+        for line in text.splitlines():
+            if not line or not line[0].isdigit():
+                continue
+            p = line.split(",")
+            rows.append([float(p[0]), float(p[-1])])
+    arr = np.array(rows, dtype=float) if rows else np.zeros((0, 2))
+    np.save(cache, arr)
+    return arr
+
+
+def attach_funding(k: np.ndarray, f: np.ndarray) -> np.ndarray:
+    """Add column 6 = funding rate settled during each 1h bar (0 otherwise)."""
+    col = np.zeros(len(k))
+    if len(f):
+        hour = (f[:, 0] // 3_600_000) * 3_600_000
+        idx = np.searchsorted(k[:, 0], hour)
+        ok = (idx < len(k)) & (k[np.minimum(idx, len(k) - 1), 0] == hour)
+        np.add.at(col, idx[ok], f[ok, 1])
+    return np.column_stack([k[:, :6], col])
+
+
 def resample(a: np.ndarray, n: int) -> np.ndarray:
     k = len(a) // n * n
-    z = a[:k].reshape(-1, n, 6)
-    return np.column_stack([z[:, 0, 0], z[:, 0, 1], z[:, :, 2].max(1),
-                            z[:, :, 3].min(1), z[:, -1, 4], z[:, :, 5].sum(1)])
+    z = a[:k].reshape(-1, n, a.shape[1])
+    cols = [z[:, 0, 0], z[:, 0, 1], z[:, :, 2].max(1),
+            z[:, :, 3].min(1), z[:, -1, 4], z[:, :, 5].sum(1)]
+    if a.shape[1] > 6:
+        cols.append(z[:, :, 6].sum(1))
+    return np.column_stack(cols)
 
 
 # ─────────────────────────── indicators ───────────────────────────
@@ -304,6 +348,47 @@ def strat_tsmom(b, lookback=30, long_only=False):
     return pos
 
 
+def strat_ma_filter(b, n=200, long_only=True):
+    """Paul Tudor Jones' rule: be long only above the N-day moving average."""
+    c = b[:, 4]
+    m = sma(c, n)
+    pos = np.where(c > m, 1.0, 0.0 if long_only else -1.0)
+    pos[:n] = 0
+    return pos
+
+
+def strat_trend_ensemble(b, lookbacks=(20, 60, 120), vol_target=0.6, long_only=True):
+    """CTA-style: average of several momentum signals, sized to a volatility target."""
+    c = b[:, 4]
+    ret = np.zeros(len(c))
+    ret[1:] = c[1:] / c[:-1] - 1
+    sig = np.zeros(len(c))
+    for n in lookbacks:
+        s = np.zeros(len(c))
+        s[n:] = np.sign(c[n:] / c[:-n] - 1)
+        sig += s / len(lookbacks)
+    if long_only:
+        sig = np.maximum(sig, 0)
+    vol = np.full(len(c), np.nan)
+    from numpy.lib.stride_tricks import sliding_window_view
+    vol[29:] = sliding_window_view(ret, 30).std(1) * np.sqrt(365)
+    size = np.clip(vol_target / np.maximum(vol, 1e-9), 0, 1.0)
+    pos = np.round(sig * size * 4) / 4        # quarter steps limit churn
+    pos[:max(lookbacks)] = 0
+    return np.nan_to_num(pos)
+
+
+def strat_ema_adx_btc(b, btc=None, fast=10, slow=100, adx_min=20, btc_ma=50):
+    """EMA+ADX long-only, but alts may only be long while BTC is above its MA."""
+    pos = strat_ema_adx(b, fast=fast, slow=slow, adx_min=adx_min, long_only=True)
+    if btc is not None:
+        bc = btc[:, 4]
+        ok = bc > ema(bc, btc_ma)
+        n = min(len(pos), len(ok))
+        pos[-n:] = pos[-n:] * ok[-n:]
+    return pos
+
+
 STRATEGIES = {
     "donchian_4h": dict(
         label="Donchian Breakout + ATR trail (4h)", tf="4h", fn=strat_donchian, kind="trend",
@@ -317,6 +402,15 @@ STRATEGIES = {
     "tsmom_1d": dict(
         label="Time-series Momentum (1d)", tf="1d", fn=strat_tsmom, kind="trend",
         grid=dict(lookback=[10, 20, 30, 60, 90], long_only=[False, True])),
+    "ma_filter_1d": dict(
+        label="Long trên MA ngày (Paul Tudor Jones)", tf="1d", fn=strat_ma_filter, kind="trend",
+        grid=dict(n=[50, 100, 200], long_only=[True])),
+    "trend_ensemble_1d": dict(
+        label="Trend ensemble + vol target (kiểu quỹ CTA)", tf="1d", fn=strat_trend_ensemble, kind="trend",
+        grid=dict(lookbacks=[(10, 30, 90), (20, 60, 120)], vol_target=[0.4, 0.8], long_only=[True, False])),
+    "ema_adx_btc_4h": dict(
+        label="EMA+ADX + bộ lọc BTC (4h)", tf="4h", fn=strat_ema_adx_btc, kind="trend", needs_btc=True,
+        grid=dict(fast=[10, 20], slow=[100], adx_min=[20], btc_ma=[50, 200])),
     "rsi2_1h": dict(
         label="RSI(2) pullback in uptrend (1h)", tf="1h", fn=strat_rsi2, kind="mean_reversion",
         grid=dict(entry=[5, 10], exit_sma=[5, 10], regime=[200], stop_atr=[3.0, 5.0], max_bars=[24, 48])),
@@ -339,6 +433,8 @@ def simulate(b, pos):
     held[1:] = pos[:-1]
     turnover = np.abs(np.diff(pos, prepend=0))
     bar = held * ret - np.roll(turnover, 1) * COST_PER_SIDE
+    if b.shape[1] > 6:
+        bar -= held * b[:, 6]          # long pays +funding, short receives it
     bar[0] = 0
     # trades: maximal runs of constant non-zero position
     trades, cur, start = [], 1.0, None
@@ -398,13 +494,14 @@ def run_strategy(key, spec, data):
     for sym, raw in data.items():
         frames[sym] = raw if tf == "1h" else resample(raw, 4 if tf == "4h" else 24)
     names = list(spec["grid"])
+    extra = {"btc": frames["BTCUSDT"]} if spec.get("needs_btc") else {}
     best = None
     for combo in itertools.product(*spec["grid"].values()):
         params = dict(zip(names, combo))
         tr_bars, tr_trades = [], []
         for sym, b in frames.items():
             k = split_bars(b)
-            pos = spec["fn"](b, **params)
+            pos = spec["fn"](b, **params, **extra)
             bar, trades = simulate(b[:k], pos[:k])
             tr_bars.append(bar)
             tr_trades.append(trades)
@@ -417,7 +514,7 @@ def run_strategy(key, spec, data):
     te_bars, te_trades, per_sym = [], [], {}
     for sym, b in frames.items():
         k = split_bars(b)
-        pos = spec["fn"](b, **params)            # indicators warm up on train data
+        pos = spec["fn"](b, **params, **extra)   # indicators warm up on train data
         bar, trades = simulate(b[k - 1:], pos[k - 1:])
         te_bars.append(bar)
         te_trades.append(trades)
@@ -431,11 +528,110 @@ def run_strategy(key, spec, data):
               "equity": round(float(e) * 100, 2)} for t, e in zip(times[::step], eq[::step])]
     return dict(
         key=key, label=spec["label"], timeframe=tf, kind=spec["kind"],
-        params={k2: v for k2, v in params.items()},
+        params={k2: (list(v) if isinstance(v, tuple) else v) for k2, v in params.items()},
         train=train_m, test=test_m, per_symbol_test=per_sym,
         symbols_profitable_test=sum(1 for v in per_sym.values() if v["total_return_pct"] > 0),
         equity_curve_test=curve,
     )
+
+
+def _daily(data):
+    return {s: resample(b, 24) for s, b in data.items()}
+
+
+def xsec_positions(D, lookback, top, long_short):
+    """Weekly rank by trailing return; long the top N (and short the bottom N)."""
+    syms = list(D)
+    n = min(len(D[s]) for s in syms)
+    C = np.vstack([D[s][-n:, 4] for s in syms])
+    P = np.zeros_like(C)
+    w = None
+    for i in range(lookback, n):
+        if w is None or i % 7 == 0:
+            r = C[:, i] / C[:, i - lookback] - 1
+            order = np.argsort(r)
+            w = np.zeros(len(syms))
+            w[order[-top:]] = 1.0
+            if long_short:
+                w[order[:top]] = -1.0
+        P[:, i] = w
+    return syms, n, P
+
+
+def run_xsec(data):
+    """Cross-sectional momentum (Liu & Tsyvinski style) on the 10-coin universe."""
+    D = _daily(data)
+    grid = [(lb, top, ls) for lb in (7, 14, 30, 60) for top in (2, 3) for ls in (False, True)]
+
+    def evaluate(lb, top, ls, part):
+        syms, n, P = xsec_positions(D, lb, top, ls)
+        k = split_bars(D[syms[0]][-n:])
+        lo, hi = (0, k) if part == "train" else (k - 1, n)
+        bars, trades = [], []
+        for j, s in enumerate(syms):
+            bar, tr = simulate(D[s][-n:][lo:hi], P[j, lo:hi])
+            bars.append(bar * len(syms) / (top * (2 if ls else 1)))   # capital only on held legs
+            trades.append(tr)
+        return portfolio(bars, trades, "1d")
+
+    best = max(grid, key=lambda g: evaluate(*g, "train")[0]["sharpe"])
+    train_m, _ = evaluate(*best, "train")
+    test_m, eq = evaluate(*best, "test")
+    return _pack("xsec_mom_1d", "Cross-sectional momentum (xếp hạng coin mạnh nhất)", "1d", "momentum",
+                 dict(lookback=best[0], top=best[1], long_short=best[2]), train_m, test_m, eq, D)
+
+
+def run_funding_carry(data):
+    """Delta-neutral cash-and-carry: long spot + short perp while funding is rich.
+
+    Price risk cancels; P&L = funding received - 4 legs of trading costs on
+    every entry/exit. This is what market-neutral desks run."""
+    D = _daily(data)
+    grid = [(thr, lb) for thr in (0.0001, 0.0002, 0.0003) for lb in (3, 7)]
+
+    def evaluate(thr, lb, part):
+        bars, trades = [], []
+        for s, b in D.items():
+            f = b[:, 6]
+            avg = np.convolve(f, np.ones(lb) / lb, mode="full")[:len(f)]
+            pos = (avg > thr * 3).astype(float)        # 3 settlements per day
+            held = np.zeros(len(f)); held[1:] = pos[:-1]
+            turn = np.abs(np.diff(pos, prepend=0))
+            bar = held * f - np.roll(turn, 1) * COST_PER_SIDE * 2
+            bar[0] = 0
+            bar /= CARRY_CAPITAL_PER_NOTIONAL
+            k = split_bars(b)
+            sl = slice(0, k) if part == "train" else slice(k - 1, len(b))
+            bars.append(bar[sl])
+            tr, cur, st = [], 0.0, None
+            for i in range(sl.start, sl.stop):
+                if held[i]:
+                    cur += f[i]
+                if pos[i] != (pos[i - 1] if i else 0):
+                    if st is not None:
+                        tr.append((int(b[i, 0]), cur - COST_PER_SIDE * 4)); st = None
+                    if pos[i]:
+                        st, cur = i, 0.0
+            trades.append(tr)
+        return portfolio(bars, trades, "1d")
+
+    best = max(grid, key=lambda g: evaluate(*g, "train")[0]["sharpe"])
+    train_m, _ = evaluate(*best, "train")
+    test_m, eq = evaluate(*best, "test")
+    return _pack("funding_carry_1d", "Funding carry trung tính (long spot + short perp)", "1d", "market_neutral",
+                 dict(funding_thr_per_8h=best[0], avg_days=best[1]), train_m, test_m, eq, D)
+
+
+def _pack(key, label, tf, kind, params, train_m, test_m, eq, D):
+    first = next(iter(D.values()))
+    k = split_bars(first)
+    times = first[k - 1:, 0][-len(eq):]
+    step = max(1, len(eq) // 200)
+    curve = [{"t": datetime.fromtimestamp(t / 1000, timezone.utc).strftime("%Y-%m-%d"),
+              "equity": round(float(e) * 100, 2)} for t, e in zip(times[::step], eq[::step])]
+    return dict(key=key, label=label, timeframe=tf, kind=kind, params=params,
+                train=train_m, test=test_m, per_symbol_test={},
+                symbols_profitable_test=None, equity_curve_test=curve)
 
 
 def main():
@@ -445,7 +641,7 @@ def main():
     t0 = time.time()
     data = {}
     for sym in SYMBOLS:
-        data[sym] = load_symbol(sym, args.offline)
+        data[sym] = attach_funding(load_symbol(sym, args.offline), load_funding(sym, args.offline))
         print(f"{sym}: {len(data[sym])} bars", flush=True)
     results = []
     for key, spec in STRATEGIES.items():
@@ -455,6 +651,14 @@ def main():
         print(f"   TEST  ret {te['total_return_pct']:>7}%  win {te['win_rate_pct']:>5}%  "
               f"PF {te['profit_factor']:>5}  DD {te['max_drawdown_pct']:>5}%  "
               f"sharpe {te['sharpe']:>5}  trades {te['trades']}", flush=True)
+        results.append(res)
+
+    for fn in (run_xsec, run_funding_carry):
+        res = fn(data)
+        te = res["test"]
+        print(f"-> {res['label']}\n   TEST  ret {te['total_return_pct']:>7}%  win {te['win_rate_pct']:>5}%  "
+              f"PF {te['profit_factor']:>5}  DD {te['max_drawdown_pct']:>5}%  sharpe {te['sharpe']:>5}  "
+              f"trades {te['trades']}", flush=True)
         results.append(res)
 
     # Buy & hold benchmark over the test window
@@ -481,7 +685,7 @@ def main():
         notes=[
             "Tham số chọn trên TRAIN, chỉ chạy TEST 1 lần (out-of-sample).",
             "Danh mục chia đều vốn cho 10 coin, đòn bẩy 1x.",
-            "Chưa tính funding fee; kết quả quá khứ không đảm bảo tương lai.",
+            "Đã tính funding fee (long trả, short nhận). Kết quả quá khứ không đảm bảo tương lai.",
         ],
         benchmark_buy_hold_test=dict(
             total_return_pct=round((bh_eq[-1] - 1) * 100, 2),

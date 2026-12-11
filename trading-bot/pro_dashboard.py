@@ -23,6 +23,9 @@ def register(app):
         if not REPORT_PATH.exists():
             return jsonify({"ok": False, "error": "Chưa có báo cáo. Chạy: py strategy_lab.py"})
         data = json.loads(REPORT_PATH.read_text(encoding="utf-8"))
+        robust = REPORT_PATH.with_name("strategy_robustness.json")
+        if robust.exists():
+            data["robustness"] = json.loads(robust.read_text(encoding="utf-8"))
         data["ok"] = True
         return jsonify(data)
 
@@ -360,7 +363,7 @@ async function loadLab(){
    +k('Chiến lược có lời',prof+' / '+S.length,'','Out-of-sample')
    +k('Win rate cao nhất',fmt(Math.max(...S.map(s=>s.test.win_rate_pct)),1)+'%','','Win rate cao ≠ có lời');
   $('lab-sub').textContent='Xếp theo Sharpe trên giai đoạn TEST · tạo lúc '+r.generated_at;
-  $('lab-table').innerHTML=S.map(s=>{const t=s.test;return `<tr><td><b>${s.label}</b><br><small style="color:var(--muted)">${s.kind==='trend'?'Theo xu hướng':'Bắt đảo chiều'}</small></td>
+  $('lab-table').innerHTML=S.map(s=>{const t=s.test;return `<tr><td><b>${s.label}</b><br><small style="color:var(--muted)">${({trend:'Theo xu hướng',mean_reversion:'Bắt đảo chiều',momentum:'Xếp hạng coin',market_neutral:'Trung tính thị trường'})[s.kind]||s.kind}</small></td>
     <td class="${cls(t.total_return_pct)}"><b>${sgn(t.total_return_pct)}%</b></td><td class="${cls(t.cagr_pct)}">${sgn(t.cagr_pct)}%</td>
     <td>${fmt(t.win_rate_pct,1)}%</td><td class="${t.profit_factor>=1?'pos':'neg'}">${fmt(t.profit_factor)}</td>
     <td class="neg">-${fmt(t.max_drawdown_pct,1)}%</td><td>${fmt(t.sharpe)}</td><td>${t.trades}</td></tr>`}).join('');
@@ -369,10 +372,14 @@ async function loadLab(){
   $('best').innerHTML=`<div class="mini"><span>Tham số</span><b>${Object.entries(best.params).map(([a,b])=>a+'='+b).join(', ')}</b></div><br>
     <div class="mini"><span>TRAIN lợi nhuận</span><b class="${cls(btr.total_return_pct)}">${sgn(btr.total_return_pct)}%</b></div><br>
     <div class="mini"><span>TEST lợi nhuận</span><b class="${cls(bt.total_return_pct)}">${sgn(bt.total_return_pct)}%</b></div><br>
-    <div class="mini"><span>Coin có lời (TEST)</span><b>${best.symbols_profitable_test} / ${r.symbols.length}</b></div><br>
+    <div class="mini"><span>Coin có lời (TEST)</span><b>${best.symbols_profitable_test??'--'} / ${r.symbols.length}</b></div><br>
     <div class="mini"><span>Max drawdown</span><b class="neg">-${fmt(bt.max_drawdown_pct,1)}%</b></div><br>
     <div class="mini"><span>Win rate</span><b>${fmt(bt.win_rate_pct,1)}%</b></div>
     <div class="bar"><span style="width:${bt.win_rate_pct}%;background:#1a73e8"></span></div>
+    <div class="mini"><span>Lời TB / Lỗ TB mỗi lệnh</span><b><span class="pos">+${fmt(bt.avg_win_pct)}%</span> / <span class="neg">${fmt(bt.avg_loss_pct)}%</span></b></div><br>
+    ${r.robustness&&r.robustness.neighbourhood?`<div class="mini"><span>Tham số lân cận có lời</span><b>${r.robustness.neighbourhood.profitable} / ${r.robustness.neighbourhood.combos}</b></div><br>
+    <div class="mini"><span>Nửa năm có lời</span><b>${r.robustness.half_years.filter(h=>h.total_return_pct>0).length} / ${r.robustness.half_years.length}</b></div><br>
+    <div class="mini"><span>Phí x2 (TEST)</span><b class="${cls(r.robustness.cost_stress_2x.total_return_pct)}">${sgn(r.robustness.cost_stress_2x.total_return_pct)}%</b></div><br>`:''}
     <small style="color:var(--muted)">Chiến lược trend thắng ít lệnh nhưng lệnh thắng lớn hơn lệnh thua (profit factor ${fmt(bt.profit_factor)}).</small>`;
   const cols=['#1a73e8','#16a34a','#f59e0b'];
   const top=S.slice(0,3).map((s,i)=>({color:cols[i],pts:s.equity_curve_test.map(p=>({x:p.t.slice(2,7),y:p.equity}))}));
