@@ -8,7 +8,7 @@ before_request hook, so this page is never public.
 import json
 from pathlib import Path
 
-from flask import jsonify, render_template_string
+from flask import jsonify, redirect
 
 REPORT_PATH = Path(__file__).resolve().parent / "reports" / "strategy_lab.json"
 
@@ -16,7 +16,7 @@ REPORT_PATH = Path(__file__).resolve().parent / "reports" / "strategy_lab.json"
 def register(app):
     @app.route("/pro")
     def pro_dashboard():
-        return render_template_string(PRO_HTML)
+        return redirect("/")
 
     @app.route("/api/strategy-lab")
     def api_strategy_lab():
@@ -33,16 +33,28 @@ PRO_HTML = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Trader Bot · Trading cockpit</title>
+<script>document.documentElement.dataset.theme=localStorage.getItem('tb-theme')||'light'</script>
 <style>
 :root{
   --bg:#f4f6fa;--card:#fff;--line:#e6e9ef;--text:#1b2430;--muted:#6b7686;--soft:#f7f8fb;
   --blue:#1a73e8;--green:#16a34a;--red:#e5484d;--orange:#f59e0b;--violet:#7c3aed;
   --shadow:0 1px 2px rgba(16,24,40,.04),0 1px 3px rgba(16,24,40,.06);
+  --surface:#fff;--grid:#eef0f4;--axis:#8a94a6;--track:#fde2e2;
+  --up-bg:#ecfdf3;--down-bg:#fef2f2;--up-bd:#bbf7d0;--down-bd:#fecaca;
+  --warn-bg:#fffbeb;--warn-bd:#fde68a;--warn-fg:#92400e;--sym-bg:#f5f8ff;--sym-bd:#c7d7fe;
 }
+[data-theme=dark]{
+  --bg:#0b0f17;--card:#121826;--surface:#121826;--line:#1f2937;--text:#e6edf3;--muted:#8b95a7;--soft:#182032;
+  --blue:#4c8dff;--green:#22c55e;--red:#f87171;
+  --shadow:0 1px 2px rgba(0,0,0,.4);--grid:#1f2937;--axis:#6b7686;--track:#3b1d24;
+  --up-bg:#0f2a1b;--down-bg:#2d1418;--up-bd:#14532d;--down-bd:#7f1d1d;
+  --warn-bg:#2a2210;--warn-bd:#5c4813;--warn-fg:#f5d48a;--sym-bg:#15213a;--sym-bd:#27406e;
+}
+body{transition:background .2s,color .2s}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",Inter,system-ui,-apple-system,sans-serif}
 a{color:inherit;text-decoration:none}
-.top{position:sticky;top:0;z-index:5;background:#fff;border-bottom:1px solid var(--line);
+.top{position:sticky;top:0;z-index:5;background:var(--surface);border-bottom:1px solid var(--line);
   display:flex;align-items:center;gap:16px;padding:10px 28px}
 .brand{display:flex;align-items:center;gap:10px;min-width:220px}
 .logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#1a73e8,#7c3aed);
@@ -54,13 +66,13 @@ a{color:inherit;text-decoration:none}
 .tab:not(.on):hover{background:var(--soft);color:var(--text)}
 .right{display:flex;align-items:center;gap:10px;min-width:220px;justify-content:flex-end}
 .chip{padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--line);background:var(--soft)}
-.chip.live{color:var(--green);border-color:#bbf7d0;background:#f0fdf4}
-.chip.off{color:var(--red);border-color:#fecaca;background:#fef2f2}
-.btn{border:1px solid var(--line);background:#fff;border-radius:8px;padding:7px 14px;font:inherit;font-weight:600;cursor:pointer}
+.chip.live{color:var(--green);border-color:var(--up-bd);background:var(--up-bg)}
+.chip.off{color:var(--red);border-color:var(--down-bd);background:var(--down-bg)}
+.btn{border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:8px;padding:7px 14px;font:inherit;font-weight:600;cursor:pointer}
 .btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}
 .btn:hover{filter:brightness(.97)}
 main{max-width:1320px;margin:0 auto;padding:22px 28px 40px}
-.hero{background:#fff;border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);
+.hero{background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);
   padding:16px 20px;display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
 .hero h1{margin:0;font-size:18px}.hero p{margin:2px 0 0;color:var(--muted);font-size:13px}
 .hero .meta{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:13px}
@@ -70,40 +82,40 @@ main{max-width:1320px;margin:0 auto;padding:22px 28px 40px}
 .kpi .lbl{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:700}
 .kpi .val{font-size:30px;font-weight:700;margin:6px 0 8px;font-variant-numeric:tabular-nums}
 .pill{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;border-radius:6px}
-.pill.up{background:#ecfdf3;color:var(--green)}.pill.down{background:#fef2f2;color:var(--red)}
+.pill.up{background:var(--up-bg);color:var(--green)}.pill.down{background:var(--down-bg);color:var(--red)}
 .pill.flat{background:var(--soft);color:var(--muted)}
 .row{display:grid;grid-template-columns:380px 1fr;gap:14px;margin-bottom:16px}
 .row2{display:grid;grid-template-columns:1fr 360px;gap:14px;margin-bottom:16px}
 .card h3{margin:0;font-size:15px}.card .sub{color:var(--muted);font-size:12px;margin:2px 0 12px}
 .head{display:flex;justify-content:space-between;align-items:flex-start}
 .badge{font-size:12px;font-weight:700;padding:3px 10px;border-radius:999px;border:1px solid}
-.badge.good{color:var(--green);border-color:#bbf7d0;background:#f0fdf4}
-.badge.warn{color:#b45309;border-color:#fde68a;background:#fffbeb}
-.badge.bad{color:var(--red);border-color:#fecaca;background:#fef2f2}
+.badge.good{color:var(--green);border-color:var(--up-bd);background:var(--up-bg)}
+.badge.warn{color:var(--orange);border-color:var(--warn-bd);background:var(--warn-bg)}
+.badge.bad{color:var(--red);border-color:var(--down-bd);background:var(--down-bg)}
 .donut{display:flex;align-items:center;gap:22px}
 .legend{flex:1}.legend div{display:flex;justify-content:space-between;margin:8px 0;font-size:13px}
 .legend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:8px}
 .seg{display:flex;gap:4px}
-.seg button{border:1px solid var(--line);background:#fff;border-radius:7px;padding:3px 10px;font:inherit;font-size:12px;cursor:pointer}
-.seg button.on{background:var(--text);color:#fff;border-color:var(--text)}
+.seg button{border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:7px;padding:3px 10px;font:inherit;font-size:12px;cursor:pointer}
+.seg button.on{background:var(--blue);color:#fff;border-color:var(--blue)}
 table{width:100%;border-collapse:collapse;font-size:13px}
 th{text-align:left;color:var(--muted);font-weight:600;font-size:12px;padding:8px 10px;border-bottom:1px solid var(--line);background:var(--soft)}
 td{padding:9px 10px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
 tr:last-child td{border-bottom:0}
-.sym{display:inline-block;font-weight:700;font-size:12px;padding:2px 8px;border-radius:6px;border:1px solid #c7d7fe;color:var(--blue);background:#f5f8ff}
+.sym{display:inline-block;font-weight:700;font-size:12px;padding:2px 8px;border-radius:6px;border:1px solid var(--sym-bd);color:var(--blue);background:var(--sym-bg)}
 .side-L{color:var(--green);font-weight:700}.side-S{color:var(--red);font-weight:700}
 .pos{color:var(--green)}.neg{color:var(--red)}
 .empty{color:var(--muted);text-align:center;padding:26px 0}
 .bar{height:8px;border-radius:99px;background:var(--soft);overflow:hidden;margin:6px 0 12px}
 .bar>span{display:block;height:100%;border-radius:99px}
 .mini{display:flex;justify-content:space-between;font-size:13px}
-.note{background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:10px;padding:10px 14px;font-size:13px;margin-bottom:14px}
+.note{background:var(--warn-bg);border:1px solid var(--warn-bd);color:var(--warn-fg);border-radius:10px;padding:10px 14px;font-size:13px;margin-bottom:14px}
 .view{display:none}.view.on{display:block}
-svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:#8a94a6}
-.foot{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid var(--line);
+svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
+.foot{position:fixed;bottom:0;left:0;right:0;background:var(--surface);border-top:1px solid var(--line);
   display:flex;justify-content:space-between;padding:6px 28px;font-size:12px;color:var(--muted)}
 .foot b{color:var(--text)}
-.toast{position:fixed;right:20px;bottom:44px;background:var(--text);color:#fff;padding:10px 16px;border-radius:10px;display:none}
+.toast{position:fixed;right:20px;bottom:44px;background:var(--text);color:var(--bg);padding:10px 16px;border-radius:10px;display:none}
 @media(max-width:1100px){.grid4{grid-template-columns:repeat(2,1fr)}.row,.row2{grid-template-columns:1fr}.tabs{display:none}}
 </style>
 </head>
@@ -114,9 +126,9 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:#8a94a6}
     <button class="tab on" data-v="overview">Overview</button>
     <button class="tab" data-v="positions">Positions</button>
     <button class="tab" data-v="lab">Strategy Lab</button>
-    <a class="tab" href="/classic">Classic ↗</a>
   </nav>
   <div class="right">
+    <button id="theme" class="btn" title="Đổi giao diện sáng/tối">🌙 Tối</button>
     <span id="run-chip" class="chip">…</span>
     <button id="toggle" class="btn">Pause</button>
     <a class="btn" href="/logout">Đăng xuất</a>
@@ -212,6 +224,10 @@ const sgn=v=>v==null?'--':(v>0?'+':'')+fmt(v);
 const cls=v=>v>0?'pos':v<0?'neg':'';
 const pill=(el,v,txt)=>{el.className='pill '+(v>0?'up':v<0?'down':'flat');el.textContent=txt};
 let range='7d';
+function paintTheme(){const d=document.documentElement.dataset.theme==='dark';$('theme').textContent=d?'☀️ Sáng':'🌙 Tối'}
+$('theme').onclick=()=>{const r=document.documentElement;r.dataset.theme=r.dataset.theme==='dark'?'light':'dark';
+  localStorage.setItem('tb-theme',r.dataset.theme);paintTheme();};
+paintTheme();
 
 async function j(url,opt){const r=await fetch(url,opt);if(r.status===401){location.href='/login';throw 0}return r.json()}
 function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';setTimeout(()=>e.style.display='none',2500)}
@@ -232,10 +248,10 @@ $('toggle').onclick=async()=>{
 function donut(win,loss){
   const s=$('donut'),tot=win+loss,R=58,C=2*Math.PI*R,pct=tot?win/tot:0;
   const col=pct>=.55?'#16a34a':pct>=.4?'#f59e0b':'#e5484d';
-  s.innerHTML=`<circle cx="75" cy="75" r="${R}" fill="none" stroke="#fde2e2" stroke-width="14"/>
+  s.innerHTML=`<circle cx="75" cy="75" r="${R}" fill="none" stroke="var(--track)" stroke-width="14"/>
    <circle cx="75" cy="75" r="${R}" fill="none" stroke="${col}" stroke-width="14" stroke-linecap="round"
     stroke-dasharray="${C*pct} ${C}" transform="rotate(-90 75 75)"/>
-   <text x="75" y="76" text-anchor="middle" style="font-size:26px;font-weight:700;fill:#1b2430">${Math.round(pct*100)}%</text>
+   <text x="75" y="76" text-anchor="middle" style="font-size:26px;font-weight:700;fill:var(--text)">${Math.round(pct*100)}%</text>
    <text x="75" y="96" text-anchor="middle" style="font-size:11px;font-weight:700;letter-spacing:.08em">WIN RATE</text>`;
   $('donut-legend').innerHTML=`<div><span><i style="background:#16a34a"></i>Lệnh thắng</span><b>${win}</b></div>
    <div><span><i style="background:#e5484d"></i>Lệnh thua</span><b>${loss}</b></div>
@@ -252,7 +268,7 @@ function lineChart(svg,series,opt={}){
   const n=Math.max(...series.map(s=>s.pts.length));
   const X=i=>P.l+(W-P.l-P.r)*(n<2?0:i/(n-1)),Y=v=>P.t+(H-P.t-P.b)*(1-(v-lo)/(hi-lo));
   let g='';
-  for(let k=0;k<=4;k++){const v=lo+(hi-lo)*k/4,y=Y(v);g+=`<line x1="${P.l}" x2="${W-P.r}" y1="${y}" y2="${y}" stroke="#eef0f4"/><text x="${P.l-8}" y="${y+4}" text-anchor="end">${fmt(v,v>1000?0:1)}</text>`}
+  for(let k=0;k<=4;k++){const v=lo+(hi-lo)*k/4,y=Y(v);g+=`<line x1="${P.l}" x2="${W-P.r}" y1="${y}" y2="${y}" stroke="var(--grid)"/><text x="${P.l-8}" y="${y+4}" text-anchor="end">${fmt(v,v>1000?0:1)}</text>`}
   if(opt.base!=null){const y=Y(opt.base);g+=`<line x1="${P.l}" x2="${W-P.r}" y1="${y}" y2="${y}" stroke="#94a3b8" stroke-dasharray="4 4"/>`}
   const lbl=series[0].pts;for(let k=0;k<5&&lbl.length;k++){const i=Math.round((lbl.length-1)*k/4);g+=`<text x="${X(i)}" y="${H-6}" text-anchor="middle">${lbl[i].x}</text>`}
   series.forEach(s=>{
