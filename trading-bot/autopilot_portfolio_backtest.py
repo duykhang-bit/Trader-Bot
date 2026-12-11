@@ -83,22 +83,22 @@ def main():
         times, bar, weights, gross, funding, fee = build_portfolio(frames, slots)
         k = int(np.searchsorted(times, split_ms))
         train = metrics(bar[:k], times[:k])
-        test = metrics(bar[k - 1:], times[k - 1:])
+        test = metrics(bar[k:], times[k:])
         candidates.append({"slots": slots, "train": train, "test": test})
         cache[slots] = (times, bar, weights, gross, funding, fee, k)
     chosen = max(candidates, key=lambda x: x["train"]["sharpe"])["slots"]
     times, bar, weights, gross, funding, fee, k = cache[chosen]
-    scenarios = [metrics(bar[k - 1:], times[k - 1:], lev) for lev in (1.0, 2.0, 3.0)]
+    scenarios = [metrics(bar[k:], times[k:], lev) for lev in (1.0, 2.0, 3.0)]
     report = {
         "strategy": "EMA20/100 + ADX20 + BTC EMA200, strongest signals",
         "initial_equity_usd": INITIAL,
         "train_chosen_slots": chosen,
         "slot_candidates": candidates,
         "test_leverage_scenarios": scenarios,
-        "test_average_exposure_pct": round(float(weights[:, k - 1:].sum(axis=0).mean() * 100), 2),
+        "test_average_exposure_pct": round(float(weights[:, k:].sum(axis=0).mean() * 100), 2),
         "test_costs": {
-            "fee_slippage_drag_pct_additive": round(float(fee[k - 1:].sum() * 100), 2),
-            "funding_drag_pct_additive": round(float(funding[k - 1:].sum() * 100), 2),
+            "fee_slippage_drag_pct_additive": round(float(fee[k:].sum() * 100), 2),
+            "funding_drag_pct_additive": round(float(funding[k:].sum() * 100), 2),
         },
         "warning": "2x/3x are sensitivity scenarios, not profit guarantees; liquidation and execution outages are not modeled.",
     }
