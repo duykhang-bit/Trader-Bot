@@ -1,0 +1,7 @@
+{
+  "experiments_completed": 0,
+  "final_test_accessed": false,
+  "reason": "missing 48 1h bars; first: 2023-02-24 00:00:00+00:00, 2023-02-24 01:00:00+00:00, 2023-02-24 02:00:00+00:00",
+  "status": "INVALID_DATA",
+  "validation_champion": null
+}

@@ -1,0 +1,140 @@
+{
+  "schema_version": 1,
+  "workflow_name": "trader-autoresearch",
+  "workflow_id": "wf_4e4a790419a9a81e",
+  "run_label": "trader-autoresearch-run-001",
+  "status": "completed",
+  "launched_at": "2026-12-11T08:42:13.791Z",
+  "completed_at": "2026-12-11T09:13:12.247Z",
+  "parent_session_id": "sess_130c5f40-992f-472a-bfde-edfbbd4ae76f",
+  "launch_client": {
+    "name": "Kiro CLI",
+    "version": "3.10.1",
+    "engine": "v3"
+  },
+  "workflow_definition": {
+    "path": ".kiro/workflows/trader-autoresearch.workflow.json",
+    "launch_commit": "58160b7c9182a255c4ba5c8650a2de55d960e4c0",
+    "launch_git_blob": "463ca439ff25d389aaa36d6754a05a7761e886f9",
+    "current_sha256": "c5484809aaf241ee6e11957ba6a486a453da4466dceaff146836dab1fc9a9d9d",
+    "updated_after_launch": true,
+    "update_reason": "Make INVALID_DATA a durable terminal path instead of pausing or fabricating a benchmark when verified archives contain gaps."
+  },
+  "inputs": {
+    "worktree": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\trader-autoresearch",
+    "artifact_root": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\trader-autoresearch\\.agents\\tasks\\trader-autoresearch",
+    "run_id": "run-001",
+    "data_cutoff": "2026-11-30",
+    "experiment_budget": "5",
+    "max_drawdown_pct": "unset"
+  },
+  "node_tree": [
+    {
+      "id": "freeze-research-contract",
+      "status": "completed",
+      "started_at": "2026-12-11T08:42:13.859Z",
+      "completed_at": "2026-12-11T08:56:30.034Z"
+    },
+    {
+      "id": "one-experiment-at-a-time",
+      "status": "completed",
+      "iterations": 1,
+      "max_iterations": 5,
+      "children": [
+        {
+          "id": "research-one",
+          "status": "completed",
+          "experiment_executed": false
+        },
+        {
+          "id": "independent-experiment-review",
+          "status": "completed",
+          "verdict": "INVALID_DATA_CONFIRMED"
+        }
+      ]
+    },
+    {
+      "id": "independent-final-gate",
+      "status": "completed",
+      "historical_output": "runs/run-001/final-review-verdict.json"
+    },
+    {
+      "id": "render-and-verify",
+      "status": "completed",
+      "initial_render_exit": 0,
+      "initial_verify_exit": 2,
+      "initial_replay_exit": 2,
+      "initial_failure": "The first workflow definition did not yet support terminal INVALID_DATA verification."
+    }
+  ],
+  "recovery_reviews": [
+    {
+      "workflow_id": "wf_06856df23038b0e9",
+      "agent": "wf-code-reviewer",
+      "status": "failed",
+      "finding": "The reviewer compared the canonical JSON payload hash field to the serialized file-byte hash and treated immutable historical review output as mutable."
+    },
+    {
+      "workflow_id": "wf_1b5aa10c6d66578e",
+      "agent": "wf-code-reviewer",
+      "status": "completed",
+      "verdict": "All terminal INVALID_DATA invariants hold.",
+      "confirmed": {
+        "risk_gate": "NO_CANDIDATE",
+        "state_phase": "FINALIZED",
+        "invalid_data": true,
+        "experiments_completed": 0,
+        "accepted_candidate_exists": false,
+        "final_read_receipt_exists": false,
+        "checksums_verified": 10,
+        "reports_verified": 4,
+        "final_test_accessed": false
+      }
+    }
+  ],
+  "terminal_outcome": {
+    "verdict": "NO_CANDIDATE",
+    "reason": "Official Binance USD-M mark-price archives contain 48 missing hourly bars for each of the ten registered symbols; the run failed closed.",
+    "experiments_completed": 0,
+    "experiment_budget": 5,
+    "final_test_reads": 0,
+    "candidate_accepted": false,
+    "runtime_autopilot_allowed": false,
+    "risk_gate_path": "risk-gate.json",
+    "risk_gate_sha256": "aa88a9c09bef9723e9dfa93b503ed8ea8112382256875f1631cb7eff1f75195b",
+    "report_manifest_path": "report-manifest.json",
+    "report_manifest_sha256": "57aa7cdf9f8a4d6055e233aecca141b2e8e22e8912a4ce8f5213e533ae8febaf"
+  },
+  "verification": {
+    "artifact_verify": {
+      "command": "py -3 -m autoresearch.cli verify --artifact-root <absolute-artifact-root> --run-id run-001",
+      "exit_code": 0,
+      "result": "verified=true, phase=FINALIZED"
+    },
+    "offline_replay": {
+      "command": "py -3 -m autoresearch.cli replay --artifact-root <absolute-artifact-root> --run-id run-001 --offline",
+      "exit_code": 0,
+      "result": "verified=true, replayed=true, offline=true"
+    },
+    "focused_tests": {
+      "command": "py -3 -m unittest -v test_autoresearch_data test_autoresearch_engine test_autoresearch_metrics test_autoresearch_gate test_trader_autoresearch_workflow",
+      "exit_code": 0,
+      "tests_run": 33,
+      "result": "OK"
+    },
+    "workflow_inspection": {
+      "workflow_id": "wf_4e4a790419a9a81e",
+      "status": "completed",
+      "top_level_nodes_completed": 4,
+      "repeat_iterations": 1,
+      "repeat_budget": 5,
+      "final_reviewer_reached": true,
+      "report_node_reached": true
+    }
+  },
+  "limitations": [
+    "No benchmark, validation metrics, Pareto performance point, leverage performance, or profit claim was generated because no complete chronological mark-price coverage could be sealed.",
+    "The immutable original final-review-verdict.json records the state before INVALID_DATA recovery; risk-gate.json and research-state.json are the terminal authorities.",
+    "No historical order-book or force-liquidation event was invented, and trade prices were not substituted for missing recorded mark prices."
+  ]
+}

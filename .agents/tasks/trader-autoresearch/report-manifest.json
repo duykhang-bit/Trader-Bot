@@ -1,0 +1,18 @@
+{
+  "benchmark": {
+    "path": "benchmark-report.md",
+    "sha256": "c13db411ef6105cd00d298f4d0009f31477c7dbfeeb45fe1861248d643cba921"
+  },
+  "provenance": {
+    "path": "data-provenance.md",
+    "sha256": "25c348e4009185c9458fd86c9a74b0371e32f0d9d1cf7d87de7fa1527cac8396"
+  },
+  "risk": {
+    "path": "risk-pareto-report.md",
+    "sha256": "54c36005ec450384febaed83f85ee34f090d297df9d377b7b8aeac55e2004f77"
+  },
+  "validation": {
+    "path": "validation-report.md",
+    "sha256": "3950e76fb5ccf18da7fbb24b4a0695759e4f2d43259e2f69ff46e0f9ea7b5723"
+  }
+}

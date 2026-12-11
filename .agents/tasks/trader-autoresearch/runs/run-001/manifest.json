@@ -1,0 +1,117 @@
+{
+  "archive_contract": "Official Binance USD-M monthly ZIP plus .CHECKSUM SHA-256",
+  "common_rows": 0,
+  "created_at": "2026-12-11T09:09:35.660737+00:00",
+  "data_cutoff": "2026-11-30",
+  "data_integrity_path": "data-integrity.json",
+  "data_integrity_sha256": "ab2ec9dd043e1d6baa76d8ac8adacc9082b136ff5ed4ab836f2a7055ab945680",
+  "experiment_budget": 5,
+  "files": {},
+  "interval": "1h",
+  "invalid_reason": "missing 48 1h bars; first: 2023-02-24 00:00:00+00:00, 2023-02-24 01:00:00+00:00, 2023-02-24 02:00:00+00:00",
+  "leverage_sensitivity": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+  ],
+  "max_drawdown_pct": null,
+  "requested_experiment_budget": 5,
+  "requested_start_date": "2023-01-01",
+  "run_id": "run-001",
+  "sources": [
+    {
+      "fields": [
+        "open_time",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "close_time",
+        "quote_volume",
+        "trade_count",
+        "taker_buy_base",
+        "taker_buy_quote",
+        "ignore"
+      ],
+      "kind": "recorded",
+      "limitation": "Candles aggregate trades; they are not order-book snapshots.",
+      "name": "trade_klines",
+      "provider": "Binance USD-M public archive"
+    },
+    {
+      "fields": [
+        "open_time",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "close_time",
+        "quote_volume",
+        "trade_count",
+        "taker_buy_base",
+        "taker_buy_quote",
+        "ignore"
+      ],
+      "kind": "recorded",
+      "limitation": "Used for historical trigger and liquidation checks.",
+      "name": "mark_price_klines",
+      "provider": "Binance USD-M public archive"
+    },
+    {
+      "fields": [
+        "funding_time",
+        "funding_rate"
+      ],
+      "kind": "recorded",
+      "limitation": "",
+      "name": "funding_rate",
+      "provider": "Binance USD-M public archive"
+    },
+    {
+      "fields": [],
+      "kind": "recorded",
+      "limitation": "Coverage is optional and must be recorded in the manifest.",
+      "name": "archived_metrics",
+      "provider": "Binance USD-M public archive when available"
+    },
+    {
+      "fields": [],
+      "kind": "unavailable",
+      "limitation": "Live order-book walls cannot be reconstructed from OHLCV.",
+      "name": "historical_orderbook",
+      "provider": "not present in the selected public archive"
+    },
+    {
+      "fields": [],
+      "kind": "unavailable",
+      "limitation": "Liquidation zones may only be labelled as estimates, never recorded events.",
+      "name": "force_liquidation_events",
+      "provider": "not present in the selected public archive"
+    }
+  ],
+  "split": null,
+  "starting_equity_usd": 200.0,
+  "status": "INVALID_DATA",
+  "symbols": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "BNBUSDT",
+    "XRPUSDT",
+    "DOGEUSDT",
+    "LINKUSDT",
+    "AVAXUSDT",
+    "ADAUSDT",
+    "LTCUSDT"
+  ],
+  "version": 1
+}

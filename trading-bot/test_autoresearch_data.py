@@ -1,12 +1,23 @@
 import hashlib
 import io
+import json
 import tempfile
 import unittest
 import zipfile
+from argparse import Namespace
 from pathlib import Path
 
 import pandas as pd
 
+from autoresearch.artifacts import ArtifactStore, hash_payload, sha256_file
+from autoresearch.cli import (
+    command_benchmark,
+    command_finalize,
+    command_render,
+    command_replay,
+    command_review,
+    command_verify,
+)
 from autoresearch.data import (
     ArchiveResource,
     BinanceArchiveClient,
@@ -14,6 +25,7 @@ from autoresearch.data import (
     FinalSplitAccessError,
     SealedDataset,
     concatenate_archives,
+    default_source_descriptors,
     lock_common_coverage,
     read_kline_zip,
     resample_closed_bars,
@@ -151,6 +163,96 @@ class AutoResearchDataTests(unittest.TestCase):
             validate_feature_request(["historical_orderbook"], {"BTCUSDT": frame})
         with self.assertRaises(FeatureUnavailableError):
             recorded_taker_flow(frame.drop(columns="taker_buy_base"), window=5)
+    def test_invalid_data_run_finishes_without_reading_final_split(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "cache" / "official" / "mark.zip"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"checksum-verified-archive")
+            archive_row = {
+                "relative_path": "official/mark.zip",
+                "path": str(source.resolve()),
+                "sha256": sha256_file(source),
+                "bytes": source.stat().st_size,
+            }
+            integrity = {
+                "status": "INVALID_DATA",
+                "recorded_at": "2026-12-11T00:00:00+00:00",
+                "error_type": "DataIntegrityError",
+                "reason": "missing recorded mark-price bars",
+                "archive_file_count": 1,
+                "archive_bytes": source.stat().st_size,
+                "archive_files": [archive_row],
+                "bar_quality": [
+                    {
+                        "dataset": "mark_price_klines",
+                        "symbol": "BTCUSDT",
+                        "rows": 2,
+                        "coverage_start": "2024-01-01T00:00:00+00:00",
+                        "coverage_end": "2024-01-01T02:00:00+00:00",
+                        "duplicate_timestamps": 0,
+                        "missing_count": 1,
+                        "missing_timestamps": ["2024-01-01T01:00:00+00:00"],
+                    }
+                ],
+                "final_test_accessed": False,
+            }
+            manifest = {
+                "version": 1,
+                "status": "INVALID_DATA",
+                "created_at": "2026-12-11T00:00:00+00:00",
+                "run_id": "run-001",
+                "requested_start_date": "2023-01-01",
+                "data_cutoff": "2026-11-30",
+                "symbols": ["BTCUSDT"],
+                "interval": "1h",
+                "sources": [row.to_dict() for row in default_source_descriptors()],
+                "files": {},
+                "common_rows": 0,
+                "split": None,
+                "experiment_budget": 5,
+                "max_drawdown_pct": None,
+                "data_integrity_path": "data-integrity.json",
+                "data_integrity_sha256": hash_payload(integrity),
+                "invalid_reason": integrity["reason"],
+            }
+            store = ArtifactStore(root, "run-001")
+            store.initialize_run(manifest, [], {})
+            store.immutable_json("data-integrity.json", integrity)
+            store.update_state(
+                {
+                    "run_id": "run-001",
+                    "phase": "INVALID_DATA",
+                    "experiment_budget": 5,
+                    "experiments_completed": 0,
+                    "pending_experiments": [],
+                    "review_pending": None,
+                    "validation_champion": None,
+                    "loop_complete": True,
+                    "stop_reason": integrity["reason"],
+                }
+            )
+            args = Namespace(
+                artifact_root=str(root),
+                run_id="run-001",
+                offline=True,
+                assert_no_runtime_candidate=False,
+            )
+            self.assertEqual(command_benchmark(args), 0)
+            self.assertEqual(command_review(args), 0)
+            self.assertEqual(command_finalize(args), 0)
+            self.assertEqual(command_render(args), 0)
+            self.assertEqual(command_verify(args), 0)
+            self.assertEqual(command_replay(args), 0)
+            self.assertFalse((store.run_dir / "final" / "final-read-receipt.json").exists())
+            self.assertEqual(json.loads((root / "risk-gate.json").read_text())["verdict"], "NO_CANDIDATE")
+            for report in (
+                "data-provenance.md",
+                "benchmark-report.md",
+                "validation-report.md",
+                "risk-pareto-report.md",
+            ):
+                self.assertTrue((root / report).is_file())
 
 
 if __name__ == "__main__":

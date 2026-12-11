@@ -2,7 +2,7 @@
   "id": "FEAT-002",
   "type": "test",
   "description": "Launch the reusable workflow once, execute the preregistered bounded research campaign, and commit reproducible benchmark/final-gate evidence. This feature depends on FEAT-001 and makes no live AutoPilot implementation decision itself beyond the machine/reviewer gate artifact.",
-  "status": "pending",
+  "status": "completed",
   "steps": [
     "Launch C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\trader-autoresearch\\.kiro\\workflows\\trader-autoresearch.workflow.json through Kiro with worktree and artifact_root set to the absolute task paths, run_id=run-001, data_cutoff=2026-11-30, experiment_budget=5, and max_drawdown_pct=unset; save the workflow ID and launch inputs in workflow-run.json.",
     "Let setup checksum the source archives, seal the 60/20/20 chronological split, baseline/gate assumptions, and an ordered cited hypothesis queue before any result. Include professional/systematic trend/volatility, cross-sectional, carry, mean-reversion, and repository liquidity/MSS/recorded-taker-flow/OHLCV-volume-profile combinations only where their historical input class is valid.",
@@ -25,5 +25,5 @@
     "Inspect the recorded workflow ID and confirm its node tree reached the final reviewer/report state within the registered budget."
   ],
   "blocked_reason": null,
-  "findings": ""
+  "findings": "Launched the saved recipe once as Kiro workflow wf_4e4a790419a9a81e with the exact absolute worktree/artifact root, run-001, cutoff 2026-11-30, budget 5, and max drawdown unset. The recorded node tree completed all top-level nodes and one of five allowed repeat iterations. Official Binance checksum-verified data failed closed before any experiment: all ten registered trade-kline series are complete, but every recorded mark-price series has 48 missing hourly bars spanning two missing UTC days (first 2023-02-24T00:00:00Z, last 2026-06-29T23:00:00Z). The run therefore sealed no chronological split, ran 0 experiments, read the final split 0 times, generated no performance/Pareto/leverage claim, and terminal risk-gate.json is NO_CANDIDATE. No accepted-candidate.json exists. Added durable INVALID_DATA handling so prepare freezes immutable source/gap evidence, benchmark records NOT_RUN_INVALID_DATA, independent review confirms the stop, finalize writes a hash-bound NO_CANDIDATE gate without a final-read receipt, all four reports render unavailable metrics honestly, and offline verify/replay succeed. Independent terminal reviewer workflow wf_1b5aa10c6d66578e confirmed all invariants, 10 sealed run checksums, 4 report hashes, no accepted candidate, and no final-data access. Required verification passed: artifact verify exit 0, offline replay exit 0, 33 focused tests passed, and Kiro inspection confirmed the completed bounded node tree. FEAT-003 must take the rejected path: do not edit any production AutoPilot/backend/dashboard/runtime file; run verify --assert-no-runtime-candidate and record that no REAL or PAPER candidate may be implemented from run-001."
 }

@@ -27,16 +27,26 @@ from .data import (
     ArchiveNotFound,
     ArchiveResource,
     BinanceArchiveClient,
+    DataIntegrityError,
     SealedDataset,
     build_manifest,
     concatenate_archives,
+    default_source_descriptors,
+    interval_timedelta,
     lock_common_coverage,
     month_range,
     resample_closed_bars,
     write_normalized_csv,
 )
 from .engine import PortfolioSimulator, SimulationResult, adverse_scenarios, leverage_sensitivity
-from .gate import RobustnessAudit, build_accepted_handoff, final_gate, pareto_rows, validation_promotion
+from .gate import (
+    GateDecision,
+    RobustnessAudit,
+    build_accepted_handoff,
+    final_gate,
+    pareto_rows,
+    validation_promotion,
+)
 from .metrics import generate_metrics, write_metrics_artifacts
 from .model import ExecutionScenario, ExperimentSpec, GateVerdict, SourceKind, SplitManifest, SplitName
 from .reporting import render_bundle, verify_bundle
@@ -213,6 +223,143 @@ def _split_rows(frame: pd.DataFrame, column: str, split: SplitManifest, name: Sp
     return frame.loc[(values >= pd.Timestamp(lower)) & (values < pd.Timestamp(upper))].copy()
 
 
+def _gate_manifest(max_drawdown: float | None) -> dict[str, Any]:
+    return {
+        "registered_at": _now(),
+        "baseline": "current_best_ema_adx_btc",
+        "approval": "higher final-test profit and no worse drawdown when max_drawdown_pct is unset",
+        "rejected_drawdown_pct": 46.0,
+        "max_drawdown_pct": max_drawdown,
+        "blocking_checks": [
+            "lookahead", "future_leakage", "final_test_reuse", "ruin", "liquidation",
+            "cost_stress", "delayed_stop_stress", "outage_stress", "parameter_stability",
+            "multiple_start_dates", "paired_block_bootstrap", "leave_one_symbol_out",
+        ],
+    }
+
+
+def _archive_inventory(cache_dir: Path) -> list[dict[str, Any]]:
+    official = cache_dir / "official"
+    if not official.exists():
+        return []
+    rows = []
+    for path in sorted(item for item in official.rglob("*") if item.is_file()):
+        if path.suffix.lower() != ".zip" and not path.name.endswith(".CHECKSUM"):
+            continue
+        rows.append(
+            {
+                "relative_path": path.relative_to(cache_dir).as_posix(),
+                "path": str(path.resolve()),
+                "sha256": sha256_file(path),
+                "bytes": path.stat().st_size,
+            }
+        )
+    return rows
+
+
+def _bar_quality_rows(
+    trades: Mapping[str, pd.DataFrame], marks: Mapping[str, pd.DataFrame], interval: str
+) -> list[dict[str, Any]]:
+    rows = []
+    for dataset, frames in (("trade_klines", trades), ("mark_price_klines", marks)):
+        for symbol, frame in sorted(frames.items()):
+            timestamps = pd.DatetimeIndex(pd.to_datetime(frame.get("open_time"), utc=True))
+            expected = (
+                pd.date_range(timestamps[0], timestamps[-1], freq=interval_timedelta(interval), tz="UTC")
+                if len(timestamps) else pd.DatetimeIndex([], tz="UTC")
+            )
+            missing = expected.difference(timestamps)
+            rows.append(
+                {
+                    "dataset": dataset,
+                    "symbol": symbol,
+                    "rows": int(len(frame)),
+                    "coverage_start": timestamps[0].isoformat() if len(timestamps) else None,
+                    "coverage_end": timestamps[-1].isoformat() if len(timestamps) else None,
+                    "duplicate_timestamps": int(timestamps.duplicated().sum()),
+                    "missing_count": int(len(missing)),
+                    "missing_timestamps": [value.isoformat() for value in missing],
+                }
+            )
+    return rows
+
+
+def _record_invalid_data_run(
+    args: argparse.Namespace,
+    artifact_root: Path,
+    cache_dir: Path,
+    budget: int,
+    max_drawdown: float | None,
+    error: Exception,
+    trades: Mapping[str, pd.DataFrame],
+    marks: Mapping[str, pd.DataFrame],
+) -> int:
+    archive_files = _archive_inventory(cache_dir)
+    integrity = {
+        "status": "INVALID_DATA",
+        "recorded_at": _now(),
+        "error_type": type(error).__name__,
+        "reason": str(error),
+        "archive_file_count": len(archive_files),
+        "archive_bytes": sum(int(row["bytes"]) for row in archive_files),
+        "archive_files": archive_files,
+        "bar_quality": _bar_quality_rows(trades, marks, "1h"),
+        "final_test_accessed": False,
+    }
+    manifest = {
+        "version": 1,
+        "status": "INVALID_DATA",
+        "created_at": _now(),
+        "run_id": args.run_id,
+        "requested_start_date": args.start_date,
+        "data_cutoff": args.data_cutoff,
+        "symbols": list(CURRENT_BEST_UNIVERSE),
+        "interval": "1h",
+        "sources": [source.to_dict() for source in default_source_descriptors()],
+        "files": {},
+        "common_rows": 0,
+        "split": None,
+        "requested_experiment_budget": int(args.experiment_budget),
+        "experiment_budget": budget,
+        "max_drawdown_pct": max_drawdown,
+        "starting_equity_usd": 200.0,
+        "leverage_sensitivity": list(range(1, 11)),
+        "archive_contract": "Official Binance USD-M monthly ZIP plus .CHECKSUM SHA-256",
+        "data_integrity_path": "data-integrity.json",
+        "data_integrity_sha256": hash_payload(integrity),
+        "invalid_reason": str(error),
+    }
+    store = ArtifactStore(artifact_root, args.run_id)
+    store.initialize_run(manifest, _default_hypotheses(), _gate_manifest(max_drawdown))
+    store.immutable_json("data-integrity.json", integrity)
+    store.update_state(
+        {
+            "run_id": args.run_id,
+            "phase": "INVALID_DATA",
+            "verdict": "INVALID_DATA",
+            "experiment_budget": budget,
+            "experiments_completed": 0,
+            "pending_experiments": [],
+            "review_pending": None,
+            "validation_champion": None,
+            "loop_complete": True,
+            "stop_reason": str(error),
+            "updated_at": _now(),
+        }
+    )
+    print(
+        json.dumps(
+            {
+                "run_id": args.run_id,
+                "status": "INVALID_DATA",
+                "reason": str(error),
+                "manifest_hash": hash_payload(manifest),
+            }
+        )
+    )
+    return 0
+
+
 def command_prepare(args: argparse.Namespace) -> int:
     artifact_root = Path(args.artifact_root).resolve()
     cache_dir = Path(args.cache_dir).resolve()
@@ -228,14 +375,19 @@ def command_prepare(args: argparse.Namespace) -> int:
     marks: dict[str, pd.DataFrame] = {}
     funding: dict[str, pd.DataFrame] = {}
     metrics: dict[str, pd.DataFrame | None] = {}
-    for symbol in CURRENT_BEST_UNIVERSE:
-        trades[symbol] = _load_months(client, symbol, "klines", "1h", months, args.offline)
-        marks[symbol] = _load_months(client, symbol, "markPriceKlines", "1h", months, args.offline)
-        funding[symbol] = _load_months(client, symbol, "fundingRate", None, months, args.offline)
-        metrics[symbol] = _load_metrics_days(
-            client, symbol, args.start_date, args.data_cutoff, args.offline
-        ) if args.include_metrics else None
-    trades, marks, common = lock_common_coverage(trades, marks, "1h", cutoff=cutoff)
+    try:
+        for symbol in CURRENT_BEST_UNIVERSE:
+            trades[symbol] = _load_months(client, symbol, "klines", "1h", months, args.offline)
+            marks[symbol] = _load_months(client, symbol, "markPriceKlines", "1h", months, args.offline)
+            funding[symbol] = _load_months(client, symbol, "fundingRate", None, months, args.offline)
+            metrics[symbol] = _load_metrics_days(
+                client, symbol, args.start_date, args.data_cutoff, args.offline
+            ) if args.include_metrics else None
+        trades, marks, common = lock_common_coverage(trades, marks, "1h", cutoff=cutoff)
+    except (ArchiveNotFound, DataIntegrityError) as exc:
+        return _record_invalid_data_run(
+            args, artifact_root, cache_dir, budget, max_drawdown, exc, trades, marks
+        )
     normalized_root = cache_dir / "normalized" / args.run_id
     file_manifest: dict[str, dict[str, Any]] = {}
     # Build the split before writing files so research commands never open a file
@@ -278,18 +430,7 @@ def command_prepare(args: argparse.Namespace) -> int:
         }
     )
     hypotheses = _default_hypotheses()
-    gate_manifest = {
-        "registered_at": _now(),
-        "baseline": "current_best_ema_adx_btc",
-        "approval": "higher final-test profit and no worse drawdown when max_drawdown_pct is unset",
-        "rejected_drawdown_pct": 46.0,
-        "max_drawdown_pct": max_drawdown,
-        "blocking_checks": [
-            "lookahead", "future_leakage", "final_test_reuse", "ruin", "liquidation",
-            "cost_stress", "delayed_stop_stress", "outage_stress", "parameter_stability",
-            "multiple_start_dates", "paired_block_bootstrap", "leave_one_symbol_out",
-        ],
-    }
+    gate_manifest = _gate_manifest(max_drawdown)
     store = ArtifactStore(artifact_root, args.run_id)
     store.initialize_run(manifest, hypotheses, gate_manifest)
     executable = [row["experiment_id"] for row in hypotheses if row.get("status") is None]
@@ -418,9 +559,23 @@ def _write_evaluation(directory: Path, result: SimulationResult, baselines: Mapp
 def command_benchmark(args: argparse.Namespace) -> int:
     store = ArtifactStore(args.artifact_root, args.run_id)
     manifest = load_json(store.run_dir / "manifest.json")
+    state = store.load_state()
     benchmark_root = store.run_dir / "benchmark"
     if benchmark_root.exists():
         raise ImmutableArtifactError("benchmark artifacts already exist")
+    if state.get("phase") == "INVALID_DATA":
+        benchmark_root.mkdir(parents=True)
+        write_json_create_once(
+            benchmark_root / "unavailable.json",
+            {
+                "status": "NOT_RUN_INVALID_DATA",
+                "reason": state.get("stop_reason"),
+                "data_integrity_sha256": manifest.get("data_integrity_sha256"),
+                "final_test_accessed": False,
+            },
+        )
+        print(json.dumps({"benchmark": "NOT_RUN_INVALID_DATA", "reason": state.get("stop_reason")}))
+        return 0
     benchmark_root.mkdir(parents=True)
     loaded = _load_splits(manifest, (SplitName.TRAIN, SplitName.VALIDATION))
     output = {}
@@ -513,6 +668,20 @@ def command_experiment(args: argparse.Namespace) -> int:
 def command_review(args: argparse.Namespace) -> int:
     store = ArtifactStore(args.artifact_root, args.run_id)
     state = store.load_state()
+    if state.get("phase") == "INVALID_DATA" and state.get("loop_complete"):
+        write_json_create_once(
+            store.run_dir / "invalid-data-review.json",
+            {
+                "verdict": "INVALID_DATA_CONFIRMED",
+                "reason": state.get("stop_reason"),
+                "experiments_completed": int(state.get("experiments_completed", 0)),
+                "final_test_accessed": False,
+                "reviewed_at": _now(),
+                "reviewer_role": "independent_experiment_reviewer",
+            },
+        )
+        print(json.dumps({"verdict": "INVALID_DATA_CONFIRMED", "run_id": args.run_id}))
+        return 0
     experiment_id = args.experiment_id or state.get("review_pending")
     if not experiment_id or state.get("review_pending") != experiment_id:
         raise ValueError("no matching experiment awaits independent review")
@@ -693,9 +862,78 @@ def _paired_block_bootstrap(
     }
 
 
+def _finalize_invalid_data(
+    store: ArtifactStore, state: dict[str, Any], manifest: Mapping[str, Any]
+) -> int:
+    final_dir = store.run_dir / "final"
+    if final_dir.exists():
+        raise ImmutableArtifactError("final artifacts already exist")
+    final_dir.mkdir(parents=True)
+    reason = str(state.get("stop_reason") or manifest.get("invalid_reason") or "invalid market data")
+    write_json_create_once(
+        final_dir / "data-invalid.json",
+        {
+            "status": "INVALID_DATA",
+            "reason": reason,
+            "final_test_accessed": False,
+            "validation_champion": None,
+            "experiments_completed": int(state.get("experiments_completed", 0)),
+        },
+    )
+    write_json_create_once(final_dir / "pareto.json", [])
+    write_json_create_once(final_dir / "leverage-sensitivity.json", [])
+    audit = RobustnessAudit(
+        chronological_split=False,
+        final_test_runs=0,
+        cost_stress_passed=False,
+        delayed_stop_stress_passed=False,
+        outage_stress_passed=False,
+        parameter_neighborhood_passed=False,
+        multiple_start_dates_passed=False,
+        statistical_test_passed=False,
+        leave_one_symbol_out_passed=False,
+        data_coverage_passed=False,
+        notes=("Final-test data was not read because recorded mark-price coverage failed closed.",),
+    )
+    decision = GateDecision(
+        verdict=GateVerdict.NO_CANDIDATE,
+        reasons=("invalid_recorded_market_data", reason, "final_test_not_accessed"),
+        candidate_profit_usd=None,
+        candidate_drawdown_pct=None,
+        baseline_profit_usd=None,
+        baseline_drawdown_pct=None,
+        max_drawdown_pct=manifest.get("max_drawdown_pct"),
+        robustness=audit,
+    )
+    final_evidence_hashes = {
+        path.relative_to(final_dir).as_posix(): sha256_file(path)
+        for path in final_dir.rglob("*") if path.is_file()
+    }
+    write_json_create_once(
+        store.artifact_root / "risk-gate.json",
+        {
+            **decision.to_dict(),
+            "final_artifact_hashes": final_evidence_hashes,
+            "reviewed_at": _now(),
+            "reviewer_role": "independent_final_reviewer",
+        },
+    )
+    state["phase"] = "FINALIZED"
+    state["terminal_verdict"] = GateVerdict.NO_CANDIDATE.value
+    state["invalid_data"] = True
+    state["updated_at"] = _now()
+    store.update_state(state)
+    store.seal_checksums()
+    print(json.dumps(decision.to_dict()))
+    return 0
+
+
 def command_finalize(args: argparse.Namespace) -> int:
     store = ArtifactStore(args.artifact_root, args.run_id)
     state = store.load_state()
+    manifest = load_json(store.run_dir / "manifest.json")
+    if state.get("phase") == "INVALID_DATA" and state.get("loop_complete"):
+        return _finalize_invalid_data(store, state, manifest)
     if state["phase"] != "READY_FOR_FINAL" or not state["loop_complete"]:
         raise ValueError("research loop has not reached a valid terminal state")
     final_dir = store.run_dir / "final"
@@ -977,12 +1215,58 @@ def _verify_metric_directory(directory: Path) -> None:
         raise ArtifactIntegrityError(f"ending equity does not reconcile in {metrics_path}")
 
 
+def _verify_invalid_sources(store: ArtifactStore, manifest: Mapping[str, Any]) -> None:
+    integrity_path = store.run_dir / str(manifest.get("data_integrity_path", "data-integrity.json"))
+    integrity = load_json(integrity_path)
+    if hash_payload(integrity) != manifest.get("data_integrity_sha256"):
+        raise ArtifactIntegrityError("invalid-data evidence hash does not match manifest")
+    if integrity.get("status") != "INVALID_DATA" or integrity.get("final_test_accessed") is not False:
+        raise ArtifactIntegrityError("invalid-data evidence is malformed")
+    rows = integrity.get("archive_files", [])
+    if int(integrity.get("archive_file_count", -1)) != len(rows):
+        raise ArtifactIntegrityError("invalid-data archive count does not reconcile")
+    if int(integrity.get("archive_bytes", -1)) != sum(int(row["bytes"]) for row in rows):
+        raise ArtifactIntegrityError("invalid-data archive bytes do not reconcile")
+    for row in rows:
+        path = Path(row["path"])
+        if not path.is_file() or path.stat().st_size != int(row["bytes"]):
+            raise ArtifactIntegrityError(f"invalid-data source archive is missing: {path}")
+        if sha256_file(path) != row["sha256"]:
+            raise ArtifactIntegrityError(f"invalid-data source archive hash mismatch: {path}")
+
+
 def command_verify(args: argparse.Namespace) -> int:
     store = ArtifactStore(args.artifact_root, args.run_id)
     manifest = load_json(store.run_dir / "manifest.json")
+    state = store.load_state()
+    if manifest.get("status") == "INVALID_DATA":
+        _verify_invalid_sources(store, manifest)
+        store.verify_registrations()
+        if state.get("phase") != "FINALIZED" or not state.get("invalid_data"):
+            raise ArtifactIntegrityError("invalid-data run is not terminal")
+        store.verify_checksums()
+        gate = load_json(Path(args.artifact_root) / "risk-gate.json")
+        if gate.get("verdict") != GateVerdict.NO_CANDIDATE.value:
+            raise ArtifactIntegrityError("invalid-data run must end with NO_CANDIDATE")
+        if (Path(args.artifact_root) / "accepted-candidate.json").exists():
+            raise ArtifactIntegrityError("invalid-data run cannot have an accepted candidate")
+        if (store.run_dir / "final" / "final-read-receipt.json").exists():
+            raise ArtifactIntegrityError("invalid-data run must not consume final-test data")
+        for relative, expected_hash in gate.get("final_artifact_hashes", {}).items():
+            path = store.run_dir / "final" / relative
+            if not path.is_file() or sha256_file(path) != expected_hash:
+                raise ArtifactIntegrityError(f"terminal invalid-data evidence hash mismatch: {relative}")
+        verify_bundle(args.artifact_root, args.run_id)
+        if args.assert_no_runtime_candidate:
+            bot_root = Path(__file__).resolve().parents[1]
+            forbidden = ("autopilot_service.py", "autopilot_execution.py", "autopilot_analytics.py")
+            present = [name for name in forbidden if (bot_root / name).exists()]
+            if present:
+                raise ArtifactIntegrityError(f"runtime candidate files exist: {', '.join(present)}")
+        print(json.dumps({"verified": True, "run_id": args.run_id, "phase": state["phase"]}))
+        return 0
     _verify_cache(manifest)
     store.verify_registrations()
-    state = store.load_state()
     if state.get("phase") == "FINALIZED":
         store.verify_checksums()
         gate = load_json(Path(args.artifact_root) / "risk-gate.json")
@@ -1069,7 +1353,8 @@ def command_replay(args: argparse.Namespace) -> int:
     store = ArtifactStore(args.artifact_root, args.run_id)
     manifest = load_json(store.run_dir / "manifest.json")
     state = store.load_state()
-    _replay_evaluations(store, manifest, state)
+    if manifest.get("status") != "INVALID_DATA":
+        _replay_evaluations(store, manifest, state)
     # Re-render in memory and compare every generated report to its source artifact.
     verify_bundle(args.artifact_root, args.run_id)
     print(json.dumps({"replayed": True, "offline": True, "run_id": args.run_id}))

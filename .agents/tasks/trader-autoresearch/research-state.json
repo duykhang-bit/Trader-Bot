@@ -1,0 +1,15 @@
+{
+  "experiment_budget": 5,
+  "experiments_completed": 0,
+  "invalid_data": true,
+  "loop_complete": true,
+  "pending_experiments": [],
+  "phase": "FINALIZED",
+  "review_pending": null,
+  "run_id": "run-001",
+  "stop_reason": "missing 48 1h bars; first: 2023-02-24 00:00:00+00:00, 2023-02-24 01:00:00+00:00, 2023-02-24 02:00:00+00:00",
+  "terminal_verdict": "NO_CANDIDATE",
+  "updated_at": "2026-12-11T09:14:42.658281+00:00",
+  "validation_champion": null,
+  "verdict": "INVALID_DATA"
+}

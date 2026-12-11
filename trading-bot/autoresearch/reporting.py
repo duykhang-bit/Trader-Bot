@@ -234,6 +234,96 @@ def render_provenance(manifest: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def render_invalid_provenance(
+    manifest: Mapping[str, Any], integrity: Mapping[str, Any]
+) -> str:
+    lines = [
+        REPORT_MARKER,
+        "# Data Provenance",
+        "",
+        f"Manifest payload SHA-256: `{hash_payload(manifest)}`",
+        f"Data-integrity payload SHA-256: `{hash_payload(integrity)}`",
+        "",
+        "Status: **INVALID_DATA**",
+        "",
+        f"Requested start: `{manifest['requested_start_date']}`",
+        f"Requested cutoff: `{manifest['data_cutoff']}`",
+        f"Verified archive files: `{integrity['archive_file_count']}`",
+        f"Verified archive bytes: `{integrity['archive_bytes']}`",
+        "",
+        f"Fail-closed reason: {integrity['reason']}",
+        "",
+        "No chronological split was sealed and no final-test row was read.",
+        "",
+        "## Historical inputs",
+        "",
+    ]
+    lines.extend(
+        _markdown_table(
+            ("Input", "Class", "Provider", "Limitation"),
+            (
+                (source["name"], source["kind"], source["provider"], source.get("limitation", ""))
+                for source in manifest["sources"]
+            ),
+        )
+    )
+    lines.extend(["", "## Bar coverage audit", ""])
+    lines.extend(
+        _markdown_table(
+            ("Dataset", "Symbol", "Rows", "Missing bars", "First missing", "Last missing"),
+            (
+                (
+                    row["dataset"],
+                    row["symbol"],
+                    row["rows"],
+                    row["missing_count"],
+                    row["missing_timestamps"][0] if row["missing_timestamps"] else "",
+                    row["missing_timestamps"][-1] if row["missing_timestamps"] else "",
+                )
+                for row in integrity.get("bar_quality", [])
+            ),
+        )
+    )
+    lines.extend(
+        [
+            "",
+            "Historical order-book and force-liquidation data were not invented.",
+            "Recorded trade/taker fields and recorded mark-price archives remain distinct from OHLCV proxies.",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def render_invalid_stage_report(
+    title: str,
+    manifest: Mapping[str, Any],
+    integrity: Mapping[str, Any],
+    state: Mapping[str, Any],
+) -> str:
+    return "\n".join(
+        [
+            REPORT_MARKER,
+            f"# {title}",
+            "",
+            f"Manifest payload SHA-256: `{hash_payload(manifest)}`",
+            f"Data-integrity payload SHA-256: `{hash_payload(integrity)}`",
+            "",
+            "Status: **NOT RUN - INVALID DATA**",
+            "",
+            f"Fail-closed reason: {integrity['reason']}",
+            "",
+            f"Experiments completed: `{state.get('experiments_completed', 0)}`",
+            f"Registered experiment budget: `{state.get('experiment_budget')}`",
+            "",
+            "No benchmark, validation performance metric, losing-month attribution, or profit claim exists for this run.",
+            "The workflow did not omit the recorded data gap, substitute trade prices for missing mark prices, or consume the final split.",
+            "Past results would not guarantee profit even if a later complete-data run produced a candidate.",
+            "",
+        ]
+    )
+
+
 def render_gate_report(
     gate: Mapping[str, Any],
     pareto: Sequence[Mapping[str, Any]],
@@ -312,8 +402,48 @@ def render_bundle(artifact_root: str | Path, run_id: str) -> dict[str, Path]:
     outputs: dict[str, Path] = {}
     manifest_path = run / "manifest.json"
     if manifest_path.exists():
+        manifest_payload = load_json(manifest_path)
+        if manifest_payload.get("status") == "INVALID_DATA":
+            integrity = load_json(run / "data-integrity.json")
+            state = load_json(root / "research-state.json")
+            provenance = root / "data-provenance.md"
+            benchmark = root / "benchmark-report.md"
+            validation = root / "validation-report.md"
+            _write_atomic_text(provenance, render_invalid_provenance(manifest_payload, integrity))
+            _write_atomic_text(
+                benchmark,
+                render_invalid_stage_report("Current-best Benchmark", manifest_payload, integrity, state),
+            )
+            _write_atomic_text(
+                validation,
+                render_invalid_stage_report("Validation Campaign", manifest_payload, integrity, state),
+            )
+            outputs.update(
+                {"provenance": provenance, "benchmark": benchmark, "validation": validation}
+            )
+            gate_path = root / "risk-gate.json"
+            pareto_path = run / "final" / "pareto.json"
+            leverage_path = run / "final" / "leverage-sensitivity.json"
+            if gate_path.exists() and pareto_path.exists() and leverage_path.exists():
+                risk = root / "risk-pareto-report.md"
+                _write_atomic_text(
+                    risk,
+                    render_gate_report(
+                        load_json(gate_path), load_json(pareto_path), load_json(leverage_path)
+                    ),
+                )
+                outputs["risk"] = risk
+            report_manifest = {
+                name: {"path": str(path.relative_to(root)), "sha256": sha256_file(path)}
+                for name, path in outputs.items()
+            }
+            _write_atomic_text(
+                root / "report-manifest.json",
+                json.dumps(report_manifest, indent=2, sort_keys=True) + "\n",
+            )
+            return outputs
         destination = root / "data-provenance.md"
-        _write_atomic_text(destination, render_provenance(load_json(manifest_path)))
+        _write_atomic_text(destination, render_provenance(manifest_payload))
         outputs["provenance"] = destination
     benchmark_metrics = run / "benchmark" / "current-best" / "validation" / "metrics.json"
     if benchmark_metrics.exists():
@@ -349,8 +479,35 @@ def render_bundle(artifact_root: str | Path, run_id: str) -> dict[str, Path]:
 def verify_bundle(artifact_root: str | Path, run_id: str) -> None:
     root = Path(artifact_root)
     run = root / "runs" / run_id
+    manifest = load_json(run / "manifest.json")
+    if manifest.get("status") == "INVALID_DATA":
+        integrity = load_json(run / "data-integrity.json")
+        state = load_json(root / "research-state.json")
+        expected = {
+            root / "data-provenance.md": render_invalid_provenance(manifest, integrity),
+            root / "benchmark-report.md": render_invalid_stage_report(
+                "Current-best Benchmark", manifest, integrity, state
+            ),
+            root / "validation-report.md": render_invalid_stage_report(
+                "Validation Campaign", manifest, integrity, state
+            ),
+            root / "risk-pareto-report.md": render_gate_report(
+                load_json(root / "risk-gate.json"),
+                load_json(run / "final" / "pareto.json"),
+                load_json(run / "final" / "leverage-sensitivity.json"),
+            ),
+        }
+        for path, content in expected.items():
+            if not path.is_file() or path.read_text(encoding="utf-8") != content:
+                raise ValueError(f"generated invalid-data report differs from machine artifacts: {path}")
+        report_manifest = load_json(root / "report-manifest.json")
+        for row in report_manifest.values():
+            path = root / row["path"]
+            if not path.is_file() or sha256_file(path) != row["sha256"]:
+                raise ValueError(f"report manifest hash mismatch: {path}")
+        return
     if (root / "data-provenance.md").exists():
-        expected = render_provenance(load_json(run / "manifest.json"))
+        expected = render_provenance(manifest)
         if (root / "data-provenance.md").read_text(encoding="utf-8") != expected:
             raise ValueError("data-provenance.md is not reproducible")
     benchmark_metrics = run / "benchmark" / "current-best" / "validation" / "metrics.json"

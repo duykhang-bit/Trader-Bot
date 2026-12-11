@@ -1,0 +1,6 @@
+{
+  "data_integrity_sha256": "ab2ec9dd043e1d6baa76d8ac8adacc9082b136ff5ed4ab836f2a7055ab945680",
+  "final_test_accessed": false,
+  "reason": "missing 48 1h bars; first: 2023-02-24 00:00:00+00:00, 2023-02-24 01:00:00+00:00, 2023-02-24 02:00:00+00:00",
+  "status": "NOT_RUN_INVALID_DATA"
+}
