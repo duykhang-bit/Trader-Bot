@@ -4556,21 +4556,19 @@ def _execute_spike_long(symbol: str, cur_price: float, sl: float, tp: float,
 # ============================================================
 def _liq_sweep_reversal_scan(exchange, config):
     """
-    Liq Pre-Position: đặt LIMIT order SẴN ở vùng liq, chờ giá tới khớp.
-    Không chờ bounce/reject → không bị trễ.
-    
-    LONG: tìm cluster liq DƯỚI giá → đặt LIMIT BUY tại đó
-      - Giá đang giảm hoặc gần cluster (≤8%)
-      - Cluster lớn (USD) = xác suất bounce cao
-      
-    SHORT: tìm cluster liq TRÊN giá → đặt LIMIT SELL tại đó
-      - Giá đang tăng hoặc gần cluster (≤8%)
-      - Cluster lớn (USD) = xác suất reject cao
-    
-    Returns: CoinScore hoặc None
+    Confirmed liquidity-sweep reversal. A cluster is context, never an entry
+    by itself. The scanner waits for a closed 15m candle to sweep through the
+    full zone and reclaim it with wick/volume rejection, then requires MSS
+    tier A/B and non-opposing orderflow. The existing liquidity entry stage
+    subsequently places a LIMIT on the retest.
+
+    Returns: confirmed CoinScore or None
     """
-    from scanner import CoinScore, _klines_to_df
+    from scanner import CoinScore, _klines_to_df_closed
     from indicators import calculate_rsi, calculate_atr
+    from liquidity_reversal import confirm_liquidity_sweep
+    from mss_engine import analyze_mss
+    from quant_orderflow import get_orderflow_signal
 
     liq_inst = state.get("liq_tracker")
     liq_api  = state.get("liq_api_cache")
@@ -4619,9 +4617,9 @@ def _liq_sweep_reversal_scan(exchange, config):
             if cur_price <= 0:
                 continue
 
-            # Lấy klines 15m
-            klines_15m = exchange.get_klines(symbol, "15m", limit=30)
-            df = _klines_to_df(klines_15m)
+            # Closed candles only: no repainting/current-candle fake reclaim.
+            klines_15m = exchange.get_klines(symbol, "15m", limit=100)
+            df = _klines_to_df_closed(klines_15m)
             close = df["close"]
             high = df["high"]
             low = df["low"]
@@ -4630,98 +4628,88 @@ def _liq_sweep_reversal_scan(exchange, config):
             atr = calculate_atr(high, low, close).iloc[-1]
             atr_pct = (atr / cur_price) * 100
 
-            # ── LONG: tìm cluster liq DƯỚI → đặt LIMIT BUY đón sẵn ──
-            cluster_below = liq_source.get_best_entry_cluster(
-                symbol=symbol, current_price=cur_price,
-                direction="LONG", min_usd=30_000, cluster_gap_pct=0.008
-            )
-            if not cluster_below:
-                cluster_below = liq_source.get_best_entry_cluster(
+            orderflow = get_orderflow_signal(df)
+            for direction in ("LONG", "SHORT"):
+                cluster = liq_source.get_best_entry_cluster(
                     symbol=symbol, current_price=cur_price,
-                    direction="LONG", min_usd=10_000, cluster_gap_pct=0.012
+                    direction=direction, min_usd=30_000,
+                    cluster_gap_pct=0.008,
                 )
-
-            if cluster_below and cluster_below["dist_pct"] <= 8.0:
-                # Giá đang giảm (đi về cluster) HOẶC gần cluster ≤ 2%
-                price_3ago = close.iloc[-4] if len(close) >= 4 else close.iloc[0]
-                going_down = cur_price < price_3ago
-                near = cluster_below["dist_pct"] <= 2.0
-
-                if going_down or near:
-                    # Score dựa trên: cluster size + khoảng cách + RSI
-                    score = 68.0
-                    if cluster_below["total_usd"] >= 50_000:
-                        score += 5
-                    if cluster_below["dist_pct"] <= 2.0:
-                        score += 5
-                    if rsi < 35:
-                        score += 7
-                    elif rsi < 45:
-                        score += 3
-
-                    candidate = CoinScore(
-                        symbol=symbol,
-                        signal="LONG",
-                        score=round(min(score, 90), 1),
-                        rsi=round(rsi, 1),
-                        trend="LIQ_PREPOSITION",
-                        atr_pct=round(atr_pct, 2),
-                        reason=(f"📍LIQ PRE-LONG | cluster ${cluster_below['total_usd']/1e3:.0f}k "
-                                f"dist={cluster_below['dist_pct']:.1f}% | "
-                                f"{'↘giá đang giảm' if going_down else '⚡gần cluster'} | RSI={rsi:.0f}")
+                if not cluster:
+                    cluster = liq_source.get_best_entry_cluster(
+                        symbol=symbol, current_price=cur_price,
+                        direction=direction, min_usd=10_000,
+                        cluster_gap_pct=0.012,
                     )
-                    if not best_candidate or candidate.score > best_candidate.score:
-                        best_candidate = candidate
+                if not cluster or cluster.get("dist_pct", 999) > 8.0:
                     continue
 
-            # ── SHORT: tìm cluster liq TRÊN → đặt LIMIT SELL đón sẵn ──
-            cluster_above = liq_source.get_best_entry_cluster(
-                symbol=symbol, current_price=cur_price,
-                direction="SHORT", min_usd=30_000, cluster_gap_pct=0.008
-            )
-            if not cluster_above:
-                cluster_above = liq_source.get_best_entry_cluster(
-                    symbol=symbol, current_price=cur_price,
-                    direction="SHORT", min_usd=10_000, cluster_gap_pct=0.012
+                confirmation = confirm_liquidity_sweep(df, cluster, direction)
+                if not confirmation.get("confirmed"):
+                    continue
+
+                opposite_pressure = (
+                    direction == "LONG" and orderflow.get("pressure") == "SELL"
+                ) or (
+                    direction == "SHORT" and orderflow.get("pressure") == "BUY"
                 )
-
-            if cluster_above and cluster_above["dist_pct"] <= 8.0:
-                # Giá đang tăng (đi về cluster) HOẶC gần cluster ≤ 2%
-                price_3ago = close.iloc[-4] if len(close) >= 4 else close.iloc[0]
-                going_up = cur_price > price_3ago
-                near = cluster_above["dist_pct"] <= 2.0
-
-                if going_up or near:
-                    score = 70.0
-                    if cluster_above["total_usd"] >= 50_000:
-                        score += 5
-                    if cluster_above["dist_pct"] <= 2.0:
-                        score += 5
-                    if rsi > 65:
-                        score += 7
-                    elif rsi > 55:
-                        score += 3
-
-                    candidate = CoinScore(
-                        symbol=symbol,
-                        signal="SHORT",
-                        score=round(min(score, 90), 1),
-                        rsi=round(rsi, 1),
-                        trend="LIQ_PREPOSITION",
-                        atr_pct=round(atr_pct, 2),
-                        reason=(f"📍LIQ PRE-SHORT | cluster ${cluster_above['total_usd']/1e3:.0f}k "
-                                f"dist={cluster_above['dist_pct']:.1f}% | "
-                                f"{'↗giá đang tăng' if going_up else '⚡gần cluster'} | RSI={rsi:.0f}")
+                if opposite_pressure:
+                    logger.info(
+                        "[LiqSweep] %s %s rejected: orderflow=%s score=%s",
+                        symbol, direction, orderflow.get("pressure"),
+                        orderflow.get("score"),
                     )
-                    if not best_candidate or candidate.score > best_candidate.score:
-                        best_candidate = candidate
+                    continue
+
+                df_5m = None
+                try:
+                    klines_5m = exchange.get_klines(symbol, "5m", limit=100)
+                    df_5m = _klines_to_df_closed(klines_5m)
+                except Exception:
+                    pass
+                mss = analyze_mss(df, df_5m, direction, config)
+                if mss.tier not in ("A", "B"):
+                    logger.info(
+                        "[LiqSweep] %s %s swept but MSS tier=%s; wait",
+                        symbol, direction, mss.tier,
+                    )
+                    continue
+
+                score = 72.0
+                if cluster.get("total_usd", 0) >= 50_000:
+                    score += 5
+                score += min(5.0, confirmation.get("wick_ratio", 0) * 10)
+                score += min(5.0, max(0.0, confirmation.get("volume_ratio", 1) - 1) * 5)
+                score += 5 if mss.tier == "A" else 2
+                if direction == "LONG" and rsi < 40:
+                    score += 3
+                elif direction == "SHORT" and rsi > 60:
+                    score += 3
+
+                candidate = CoinScore(
+                    symbol=symbol,
+                    signal=direction,
+                    score=round(min(score, 95), 1),
+                    rsi=round(rsi, 1),
+                    trend="LIQ_SWEEP_MSS",
+                    atr_pct=round(atr_pct, 2),
+                    reason=(
+                        f"LIQ SWEEP+RECLAIM {direction} | "
+                        f"cluster ${cluster['total_usd']/1e3:.0f}k | "
+                        f"wick={confirmation['wick_ratio']:.0%} "
+                        f"vol={confirmation['volume_ratio']:.1f}x | "
+                        f"MSS={mss.tier} OF={orderflow.get('pressure')}"
+                    ),
+                )
+                if not best_candidate or candidate.score > best_candidate.score:
+                    best_candidate = candidate
 
         except Exception as e:
-            logger.debug(f"[LiqPrePos] {symbol}: {e}")
+            logger.debug(f"[LiqSweep] {symbol}: {e}")
             continue
 
     if best_candidate:
-        logger.info(f"📍 [LiqPrePosition] {best_candidate.symbol} {best_candidate.signal} "
+        logger.info(f"📍 [LiqSweepConfirmed] {best_candidate.symbol} {best_candidate.signal} "
                     f"score={best_candidate.score} | {best_candidate.reason}")
 
     return best_candidate
