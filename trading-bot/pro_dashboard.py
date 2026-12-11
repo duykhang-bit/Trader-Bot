@@ -1,0 +1,350 @@
+"""Pro dashboard: clean light-theme overview at /pro.
+
+Reads the existing JSON APIs (/api/state, /api/pnl_stats, /api/equity_curve)
+plus the Strategy Lab report (reports/strategy_lab.json). The only write action
+is the existing pause/resume toggle. Auth is enforced by web_dashboard's global
+before_request hook, so this page is never public.
+"""
+import json
+from pathlib import Path
+
+from flask import jsonify, render_template_string
+
+REPORT_PATH = Path(__file__).resolve().parent / "reports" / "strategy_lab.json"
+
+
+def register(app):
+    @app.route("/pro")
+    def pro_dashboard():
+        return render_template_string(PRO_HTML)
+
+    @app.route("/api/strategy-lab")
+    def api_strategy_lab():
+        if not REPORT_PATH.exists():
+            return jsonify({"ok": False, "error": "Chưa có báo cáo. Chạy: py strategy_lab.py"})
+        data = json.loads(REPORT_PATH.read_text(encoding="utf-8"))
+        data["ok"] = True
+        return jsonify(data)
+
+
+PRO_HTML = r"""<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trader Bot · Trading cockpit</title>
+<style>
+:root{
+  --bg:#f4f6fa;--card:#fff;--line:#e6e9ef;--text:#1b2430;--muted:#6b7686;--soft:#f7f8fb;
+  --blue:#1a73e8;--green:#16a34a;--red:#e5484d;--orange:#f59e0b;--violet:#7c3aed;
+  --shadow:0 1px 2px rgba(16,24,40,.04),0 1px 3px rgba(16,24,40,.06);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",Inter,system-ui,-apple-system,sans-serif}
+a{color:inherit;text-decoration:none}
+.top{position:sticky;top:0;z-index:5;background:#fff;border-bottom:1px solid var(--line);
+  display:flex;align-items:center;gap:16px;padding:10px 28px}
+.brand{display:flex;align-items:center;gap:10px;min-width:220px}
+.logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#1a73e8,#7c3aed);
+  display:grid;place-items:center;color:#fff;font-weight:700}
+.brand b{display:block;font-size:15px}.brand small{color:var(--muted);font-size:12px}
+.tabs{flex:1;display:flex;justify-content:center;gap:4px}
+.tab{padding:7px 16px;border-radius:999px;color:var(--muted);font-weight:600;cursor:pointer;border:0;background:none;font:inherit}
+.tab.on{background:var(--blue);color:#fff}
+.tab:not(.on):hover{background:var(--soft);color:var(--text)}
+.right{display:flex;align-items:center;gap:10px;min-width:220px;justify-content:flex-end}
+.chip{padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--line);background:var(--soft)}
+.chip.live{color:var(--green);border-color:#bbf7d0;background:#f0fdf4}
+.chip.off{color:var(--red);border-color:#fecaca;background:#fef2f2}
+.btn{border:1px solid var(--line);background:#fff;border-radius:8px;padding:7px 14px;font:inherit;font-weight:600;cursor:pointer}
+.btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+.btn:hover{filter:brightness(.97)}
+main{max-width:1320px;margin:0 auto;padding:22px 28px 40px}
+.hero{background:#fff;border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);
+  padding:16px 20px;display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+.hero h1{margin:0;font-size:18px}.hero p{margin:2px 0 0;color:var(--muted);font-size:13px}
+.hero .meta{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:13px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--green);display:inline-block;margin-right:6px}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:16px 18px}
+.kpi .lbl{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:700}
+.kpi .val{font-size:30px;font-weight:700;margin:6px 0 8px;font-variant-numeric:tabular-nums}
+.pill{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;border-radius:6px}
+.pill.up{background:#ecfdf3;color:var(--green)}.pill.down{background:#fef2f2;color:var(--red)}
+.pill.flat{background:var(--soft);color:var(--muted)}
+.row{display:grid;grid-template-columns:380px 1fr;gap:14px;margin-bottom:16px}
+.row2{display:grid;grid-template-columns:1fr 360px;gap:14px;margin-bottom:16px}
+.card h3{margin:0;font-size:15px}.card .sub{color:var(--muted);font-size:12px;margin:2px 0 12px}
+.head{display:flex;justify-content:space-between;align-items:flex-start}
+.badge{font-size:12px;font-weight:700;padding:3px 10px;border-radius:999px;border:1px solid}
+.badge.good{color:var(--green);border-color:#bbf7d0;background:#f0fdf4}
+.badge.warn{color:#b45309;border-color:#fde68a;background:#fffbeb}
+.badge.bad{color:var(--red);border-color:#fecaca;background:#fef2f2}
+.donut{display:flex;align-items:center;gap:22px}
+.legend{flex:1}.legend div{display:flex;justify-content:space-between;margin:8px 0;font-size:13px}
+.legend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:8px}
+.seg{display:flex;gap:4px}
+.seg button{border:1px solid var(--line);background:#fff;border-radius:7px;padding:3px 10px;font:inherit;font-size:12px;cursor:pointer}
+.seg button.on{background:var(--text);color:#fff;border-color:var(--text)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;color:var(--muted);font-weight:600;font-size:12px;padding:8px 10px;border-bottom:1px solid var(--line);background:var(--soft)}
+td{padding:9px 10px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+tr:last-child td{border-bottom:0}
+.sym{display:inline-block;font-weight:700;font-size:12px;padding:2px 8px;border-radius:6px;border:1px solid #c7d7fe;color:var(--blue);background:#f5f8ff}
+.side-L{color:var(--green);font-weight:700}.side-S{color:var(--red);font-weight:700}
+.pos{color:var(--green)}.neg{color:var(--red)}
+.empty{color:var(--muted);text-align:center;padding:26px 0}
+.bar{height:8px;border-radius:99px;background:var(--soft);overflow:hidden;margin:6px 0 12px}
+.bar>span{display:block;height:100%;border-radius:99px}
+.mini{display:flex;justify-content:space-between;font-size:13px}
+.note{background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:10px;padding:10px 14px;font-size:13px;margin-bottom:14px}
+.view{display:none}.view.on{display:block}
+svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:#8a94a6}
+.foot{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid var(--line);
+  display:flex;justify-content:space-between;padding:6px 28px;font-size:12px;color:var(--muted)}
+.foot b{color:var(--text)}
+.toast{position:fixed;right:20px;bottom:44px;background:var(--text);color:#fff;padding:10px 16px;border-radius:10px;display:none}
+@media(max-width:1100px){.grid4{grid-template-columns:repeat(2,1fr)}.row,.row2{grid-template-columns:1fr}.tabs{display:none}}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><div class="logo">TB</div><div><b>Trader Bot</b><small>Trading cockpit</small></div></div>
+  <nav class="tabs">
+    <button class="tab on" data-v="overview">Overview</button>
+    <button class="tab" data-v="positions">Positions</button>
+    <button class="tab" data-v="lab">Strategy Lab</button>
+    <a class="tab" href="/classic">Classic ↗</a>
+  </nav>
+  <div class="right">
+    <span id="run-chip" class="chip">…</span>
+    <button id="toggle" class="btn">Pause</button>
+    <a class="btn" href="/logout">Đăng xuất</a>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div><h1>Tổng quan giao dịch</h1><p>Số dư, PnL, vị thế đang mở và kết quả backtest chiến lược.</p></div>
+    <div class="meta"><span><span class="dot" id="live-dot"></span>Cập nhật <b id="updated">--</b></span>
+      <span>Scan #<b id="scan">0</b></span><button class="btn primary" onclick="refreshAll()">Làm mới</button></div>
+  </section>
+  <div id="warn" class="note" style="display:none"></div>
+
+  <!-- OVERVIEW -->
+  <div class="view on" id="v-overview">
+    <div class="grid4">
+      <div class="card kpi"><div class="lbl">Wallet balance</div><div class="val" id="k-bal">--</div><span class="pill flat" id="k-bal-sub">USDT</span></div>
+      <div class="card kpi"><div class="lbl">PnL hôm nay</div><div class="val" id="k-today">--</div><span class="pill flat" id="k-today-sub">--</span></div>
+      <div class="card kpi"><div class="lbl">Tổng PnL (net)</div><div class="val" id="k-total">--</div><span class="pill flat" id="k-total-sub">--</span></div>
+      <div class="card kpi"><div class="lbl">Vị thế mở</div><div class="val" id="k-open" style="color:var(--blue)">--</div><span class="pill flat" id="k-open-sub">--</span></div>
+    </div>
+
+    <div class="row">
+      <div class="card">
+        <div class="head"><div><h3>Sức khỏe chiến lược</h3><div class="sub" id="donut-sub">Tỷ lệ thắng trên các lệnh đã đóng</div></div>
+          <span id="health" class="badge warn">--</span></div>
+        <div class="donut"><svg id="donut" width="150" height="150" viewBox="0 0 150 150"></svg>
+          <div class="legend" id="donut-legend"></div></div>
+      </div>
+      <div class="card">
+        <div class="head"><div><h3>Đường equity</h3><div class="sub">Số dư ví dựng lại từ các sự kiện tài chính</div></div>
+          <div class="seg" id="range"><button data-r="1d">1D</button><button data-r="7d" class="on">7D</button><button data-r="30d">30D</button><button data-r="90d">90D</button></div></div>
+        <svg id="equity" width="100%" height="220"></svg>
+      </div>
+    </div>
+
+    <div class="row2">
+      <div class="card">
+        <div class="head"><div><h3>Lệnh đóng gần đây</h3><div class="sub">15 chu kỳ mới nhất</div></div></div>
+        <table><thead><tr><th>Coin</th><th>Side</th><th>Entry</th><th>Close</th><th>PnL</th><th>Thời gian</th></tr></thead>
+          <tbody id="trades"></tbody></table>
+      </div>
+      <div class="card">
+        <div class="head"><div><h3>PnL theo ngày</h3><div class="sub">7 ngày gần nhất</div></div><span class="chip live">● LIVE</span></div>
+        <div id="daily"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- POSITIONS -->
+  <div class="view" id="v-positions">
+    <div class="card" style="margin-bottom:16px">
+      <div class="head"><div><h3>Vị thế đang mở</h3><div class="sub">Giá mark và PnL chưa chốt</div></div></div>
+      <table><thead><tr><th>Coin</th><th>Side</th><th>Qty</th><th>Entry</th><th>Mark</th><th>Lev</th><th>PnL</th><th>%</th></tr></thead>
+        <tbody id="positions"></tbody></table>
+    </div>
+    <div class="card">
+      <div class="head"><div><h3>Lệnh chờ</h3><div class="sub">Pending orders trên sàn</div></div></div>
+      <table><thead><tr><th>Coin</th><th>Side</th><th>Type</th><th>Giá</th><th>Qty</th></tr></thead>
+        <tbody id="pending"></tbody></table>
+    </div>
+  </div>
+
+  <!-- STRATEGY LAB -->
+  <div class="view" id="v-lab">
+    <div class="note" id="lab-note">Đang tải báo cáo…</div>
+    <div class="grid4" id="lab-kpi"></div>
+    <div class="row2">
+      <div class="card">
+        <div class="head"><div><h3>Xếp hạng chiến lược (out-of-sample)</h3><div class="sub" id="lab-sub"></div></div></div>
+        <table><thead><tr><th>Chiến lược</th><th>Lợi nhuận TEST</th><th>CAGR</th><th>Win rate</th><th>Profit factor</th><th>Max DD</th><th>Sharpe</th><th>Lệnh</th></tr></thead>
+          <tbody id="lab-table"></tbody></table>
+      </div>
+      <div class="card">
+        <div class="head"><div><h3>Chiến lược tốt nhất</h3><div class="sub" id="best-sub"></div></div></div>
+        <div id="best"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="head"><div><h3>Equity giai đoạn TEST (vốn 100)</h3><div class="sub">Top 3 chiến lược, so với mốc 100</div></div><div class="legend" id="lab-legend" style="flex:0;display:flex;gap:14px"></div></div>
+      <svg id="lab-chart" width="100%" height="260"></svg>
+    </div>
+  </div>
+</main>
+<div class="foot"><span>Nguồn dữ liệu: <b id="src">--</b></span><span id="clock"></span></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const fmt=(v,d=2)=>v==null||isNaN(v)?'--':Number(v).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
+const sgn=v=>v==null?'--':(v>0?'+':'')+fmt(v);
+const cls=v=>v>0?'pos':v<0?'neg':'';
+const pill=(el,v,txt)=>{el.className='pill '+(v>0?'up':v<0?'down':'flat');el.textContent=txt};
+let range='7d';
+
+async function j(url,opt){const r=await fetch(url,opt);if(r.status===401){location.href='/login';throw 0}return r.json()}
+function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';setTimeout(()=>e.style.display='none',2500)}
+
+document.querySelectorAll('.tab[data-v]').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));b.classList.add('on');
+  document.querySelectorAll('.view').forEach(v=>v.classList.remove('on'));$('v-'+b.dataset.v).classList.add('on');
+  if(b.dataset.v==='lab')loadLab();
+});
+document.querySelectorAll('#range button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('#range button').forEach(x=>x.classList.remove('on'));b.classList.add('on');range=b.dataset.r;loadEquity();
+});
+$('toggle').onclick=async()=>{
+  if(!confirm('Đổi trạng thái bot (Pause/Resume)?'))return;
+  const r=await j('/api/toggle',{method:'POST'});toast(r.msg||'OK');loadState();
+};
+
+function donut(win,loss){
+  const s=$('donut'),tot=win+loss,R=58,C=2*Math.PI*R,pct=tot?win/tot:0;
+  const col=pct>=.55?'#16a34a':pct>=.4?'#f59e0b':'#e5484d';
+  s.innerHTML=`<circle cx="75" cy="75" r="${R}" fill="none" stroke="#fde2e2" stroke-width="14"/>
+   <circle cx="75" cy="75" r="${R}" fill="none" stroke="${col}" stroke-width="14" stroke-linecap="round"
+    stroke-dasharray="${C*pct} ${C}" transform="rotate(-90 75 75)"/>
+   <text x="75" y="76" text-anchor="middle" style="font-size:26px;font-weight:700;fill:#1b2430">${Math.round(pct*100)}%</text>
+   <text x="75" y="96" text-anchor="middle" style="font-size:11px;font-weight:700;letter-spacing:.08em">WIN RATE</text>`;
+  $('donut-legend').innerHTML=`<div><span><i style="background:#16a34a"></i>Lệnh thắng</span><b>${win}</b></div>
+   <div><span><i style="background:#e5484d"></i>Lệnh thua</span><b>${loss}</b></div>
+   <div><span><i style="background:#cbd5e1"></i>Tổng lệnh</span><b>${tot}</b></div>`;
+  const h=$('health');h.textContent=pct>=.55?'Healthy':pct>=.4?'Watch':'Critical';h.className='badge '+(pct>=.55?'good':pct>=.4?'warn':'bad');
+}
+
+function lineChart(svg,series,opt={}){
+  const W=svg.clientWidth||800,H=+svg.getAttribute('height'),P={l:52,r:14,t:12,b:26};
+  const all=series.flatMap(s=>s.pts.map(p=>p.y));
+  if(!all.length){svg.innerHTML=`<text x="${W/2}" y="${H/2}" text-anchor="middle">Chưa có dữ liệu</text>`;return}
+  let lo=Math.min(...all,opt.base??Infinity),hi=Math.max(...all,opt.base??-Infinity);if(hi===lo){hi+=1;lo-=1}
+  const pad=(hi-lo)*.08;lo-=pad;hi+=pad;
+  const n=Math.max(...series.map(s=>s.pts.length));
+  const X=i=>P.l+(W-P.l-P.r)*(n<2?0:i/(n-1)),Y=v=>P.t+(H-P.t-P.b)*(1-(v-lo)/(hi-lo));
+  let g='';
+  for(let k=0;k<=4;k++){const v=lo+(hi-lo)*k/4,y=Y(v);g+=`<line x1="${P.l}" x2="${W-P.r}" y1="${y}" y2="${y}" stroke="#eef0f4"/><text x="${P.l-8}" y="${y+4}" text-anchor="end">${fmt(v,v>1000?0:1)}</text>`}
+  if(opt.base!=null){const y=Y(opt.base);g+=`<line x1="${P.l}" x2="${W-P.r}" y1="${y}" y2="${y}" stroke="#94a3b8" stroke-dasharray="4 4"/>`}
+  const lbl=series[0].pts;for(let k=0;k<5&&lbl.length;k++){const i=Math.round((lbl.length-1)*k/4);g+=`<text x="${X(i)}" y="${H-6}" text-anchor="middle">${lbl[i].x}</text>`}
+  series.forEach(s=>{
+    const d=s.pts.map((p,i)=>`${i?'L':'M'}${X(i).toFixed(1)},${Y(p.y).toFixed(1)}`).join('');
+    if(s.fill)g+=`<path d="${d}L${X(s.pts.length-1)},${H-P.b}L${X(0)},${H-P.b}Z" fill="${s.color}" opacity=".08"/>`;
+    g+=`<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.2" stroke-linejoin="round"/>`;
+  });
+  svg.innerHTML=g;
+}
+
+async function loadState(){
+  const s=await j('/api/state');
+  if(s.error){$('warn').style.display='block';$('warn').textContent='Bot chưa khởi tạo: '+s.error;return}
+  $('k-bal').textContent=fmt(s.wallet_balance);
+  pill($('k-bal-sub'),0,'Khả dụng '+fmt(s.available_balance)+' USDT');
+  $('k-today').textContent=sgn(s.today_net_pnl);$('k-today').className='val '+cls(s.today_net_pnl);
+  pill($('k-today-sub'),s.unrealized,'Chưa chốt '+sgn(s.unrealized));
+  $('k-total').textContent=sgn(s.total_pnl);$('k-total').className='val '+cls(s.total_pnl);
+  pill($('k-total-sub'),-s.commission,'Phí '+fmt(s.commission)+' · Funding '+fmt(s.funding));
+  $('k-open').textContent=(s.open_positions||[]).length;
+  pill($('k-open-sub'),0,(s.pending_orders||[]).length+' lệnh chờ');
+  const run=s.running;$('run-chip').textContent=run?'● Đang chạy':'● Tạm dừng';$('run-chip').className='chip '+(run?'live':'off');
+  $('toggle').textContent=run?'Pause':'Resume';
+  $('updated').textContent=new Date().toLocaleTimeString('vi-VN');$('scan').textContent=s.scan_no;
+  $('src').textContent=(s.financial_source||'--')+(s.stale?' (stale)':'')+(s.synced_at?' · sync '+s.synced_at:'');
+  donut(s.wins||0,s.losses||0);
+  $('donut-sub').textContent=`Win rate ${fmt(s.win_rate,1)}% trên ${s.closed_cycles||0} chu kỳ đã đóng`;
+  const w=[...(s.financial_warnings||[]),...(s.errors||[])];
+  $('warn').style.display=w.length?'block':'none';$('warn').textContent=w.join(' · ');
+
+  const t=s.trades_history||[];
+  $('trades').innerHTML=t.length?t.map(x=>`<tr><td><span class="sym">${(x.symbol||'').replace('USDT','')}</span></td>
+    <td class="side-${(x.side||'')[0]}">${x.side||''}</td><td>${fmt(x.entry,4)}</td><td>${fmt(x.close,4)}</td>
+    <td class="${cls(x.pnl)}"><b>${sgn(x.pnl)}</b></td><td>${x.time||''}</td></tr>`).join(''):'<tr><td colspan="6" class="empty">Chưa có lệnh đóng</td></tr>';
+
+  const p=s.open_positions||[];
+  $('positions').innerHTML=p.length?p.map(x=>`<tr><td><span class="sym">${x.symbol.replace('USDT','')}</span></td>
+    <td class="side-${x.side[0]}">${x.side}</td><td>${fmt(x.qty,4)}</td><td>${fmt(x.entry,4)}</td><td>${fmt(x.mark,4)}</td>
+    <td>${x.lev}x</td><td class="${cls(x.pnl)}"><b>${sgn(x.pnl)}</b></td><td class="${cls(x.pct)}">${sgn(x.pct)}%</td></tr>`).join(''):'<tr><td colspan="8" class="empty">Không có vị thế mở</td></tr>';
+  const po=s.pending_orders||[];
+  $('pending').innerHTML=po.length?po.map(o=>`<tr><td><span class="sym">${(o.symbol||'').replace('USDT','')}</span></td>
+    <td>${o.side||''}</td><td>${o.type||o.orderType||''}</td><td>${fmt(o.price||o.stopPrice||o.triggerPrice,4)}</td><td>${fmt(o.origQty||o.quantity,4)}</td></tr>`).join(''):'<tr><td colspan="5" class="empty">Không có lệnh chờ</td></tr>';
+}
+
+async function loadEquity(){
+  const e=await j('/api/equity_curve?range='+range);
+  lineChart($('equity'),[{color:'#1a73e8',fill:1,pts:(e.points||[]).map(p=>({x:p.time.slice(5,10),y:p.balance}))}]);
+}
+
+async function loadDaily(){
+  const d=await j('/api/pnl_stats');const rows=(d.daily||[]).slice(0,7);
+  const mx=Math.max(1,...rows.map(r=>Math.abs(r.pnl||0)));
+  $('daily').innerHTML=rows.length?rows.map(r=>`<div class="mini"><span>${r.label} · ${r.trades} lệnh</span><b class="${cls(r.pnl)}">${sgn(r.pnl)}</b></div>
+   <div class="bar"><span style="width:${Math.abs(r.pnl||0)/mx*100}%;background:${(r.pnl||0)>=0?'#16a34a':'#e5484d'}"></span></div>`).join(''):'<div class="empty">Chưa có dữ liệu</div>';
+}
+
+let labLoaded=false;
+async function loadLab(){
+  if(labLoaded)return;const r=await j('/api/strategy-lab');
+  if(!r.ok){$('lab-note').textContent=r.error;return}labLoaded=true;
+  $('lab-note').innerHTML=`<b>Kết quả backtest</b> · ${r.symbols.length} coin · TRAIN ${r.train_window} · TEST ${r.test_window} · phí+trượt giá ${r.cost_round_trip_pct}%/vòng. `+r.notes.join(' ');
+  const S=r.strategies,best=S[0],bh=r.benchmark_buy_hold_test,prof=S.filter(s=>s.test.total_return_pct>0).length;
+  const k=(l,v,c,sub)=>`<div class="card kpi"><div class="lbl">${l}</div><div class="val ${c}">${v}</div><span class="pill flat">${sub}</span></div>`;
+  $('lab-kpi').innerHTML=k('Tốt nhất (TEST)',sgn(best.test.total_return_pct)+'%',cls(best.test.total_return_pct),best.label)
+   +k('Buy & Hold (TEST)',sgn(bh.total_return_pct)+'%',cls(bh.total_return_pct),'Max DD '+fmt(bh.max_drawdown_pct,1)+'%')
+   +k('Chiến lược có lời',prof+' / '+S.length,'','Out-of-sample')
+   +k('Win rate cao nhất',fmt(Math.max(...S.map(s=>s.test.win_rate_pct)),1)+'%','','Win rate cao ≠ có lời');
+  $('lab-sub').textContent='Xếp theo Sharpe trên giai đoạn TEST · tạo lúc '+r.generated_at;
+  $('lab-table').innerHTML=S.map(s=>{const t=s.test;return `<tr><td><b>${s.label}</b><br><small style="color:var(--muted)">${s.kind==='trend'?'Theo xu hướng':'Bắt đảo chiều'}</small></td>
+    <td class="${cls(t.total_return_pct)}"><b>${sgn(t.total_return_pct)}%</b></td><td class="${cls(t.cagr_pct)}">${sgn(t.cagr_pct)}%</td>
+    <td>${fmt(t.win_rate_pct,1)}%</td><td class="${t.profit_factor>=1?'pos':'neg'}">${fmt(t.profit_factor)}</td>
+    <td class="neg">-${fmt(t.max_drawdown_pct,1)}%</td><td>${fmt(t.sharpe)}</td><td>${t.trades}</td></tr>`}).join('');
+  const bt=best.test,btr=best.train;
+  $('best-sub').textContent=best.label;
+  $('best').innerHTML=`<div class="mini"><span>Tham số</span><b>${Object.entries(best.params).map(([a,b])=>a+'='+b).join(', ')}</b></div><br>
+    <div class="mini"><span>TRAIN lợi nhuận</span><b class="${cls(btr.total_return_pct)}">${sgn(btr.total_return_pct)}%</b></div><br>
+    <div class="mini"><span>TEST lợi nhuận</span><b class="${cls(bt.total_return_pct)}">${sgn(bt.total_return_pct)}%</b></div><br>
+    <div class="mini"><span>Coin có lời (TEST)</span><b>${best.symbols_profitable_test} / ${r.symbols.length}</b></div><br>
+    <div class="mini"><span>Max drawdown</span><b class="neg">-${fmt(bt.max_drawdown_pct,1)}%</b></div><br>
+    <div class="mini"><span>Win rate</span><b>${fmt(bt.win_rate_pct,1)}%</b></div>
+    <div class="bar"><span style="width:${bt.win_rate_pct}%;background:#1a73e8"></span></div>
+    <small style="color:var(--muted)">Chiến lược trend thắng ít lệnh nhưng lệnh thắng lớn hơn lệnh thua (profit factor ${fmt(bt.profit_factor)}).</small>`;
+  const cols=['#1a73e8','#16a34a','#f59e0b'];
+  const top=S.slice(0,3).map((s,i)=>({color:cols[i],pts:s.equity_curve_test.map(p=>({x:p.t.slice(2,7),y:p.equity}))}));
+  lineChart($('lab-chart'),top,{base:100});
+  $('lab-legend').innerHTML=S.slice(0,3).map((s,i)=>`<span style="white-space:nowrap;font-size:12px"><i style="background:${cols[i]}"></i>${s.key}</span>`).join('');
+}
+
+function refreshAll(){loadState().catch(()=>{});loadEquity().catch(()=>{});loadDaily().catch(()=>{})}
+refreshAll();setInterval(()=>loadState().catch(()=>{}),5000);setInterval(()=>{loadEquity().catch(()=>{});loadDaily().catch(()=>{})},60000);
+setInterval(()=>$('clock').textContent=new Date().toLocaleString('vi-VN'),1000);
+window.addEventListener('resize',()=>{loadEquity().catch(()=>{});if(labLoaded){labLoaded=false;loadLab()}});
+</script>
+</body>
+</html>"""

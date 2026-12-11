@@ -5978,6 +5978,14 @@ def check_auth():
 @app.route("/")
 @require_auth
 def index():
+    # New pro UI is the default; the full legacy dashboard lives at /classic.
+    from pro_dashboard import PRO_HTML
+    return render_template_string(PRO_HTML)
+
+
+@app.route("/classic")
+@require_auth
+def classic_index():
     return render_template_string(HTML_TEMPLATE)
 
 
@@ -9273,3 +9281,8 @@ def api_ta_status():
             "last_result": _ta_state["last_result"],
             "agent_log":   _ta_state["agent_log"][-8:],  # 8 bước gần nhất
         })
+
+
+# ── Pro dashboard (/pro) + Strategy Lab API ─────────────────────────────────
+from pro_dashboard import register as _register_pro_dashboard
+_register_pro_dashboard(app)
