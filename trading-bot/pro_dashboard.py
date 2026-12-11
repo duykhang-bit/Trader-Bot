@@ -1,22 +1,63 @@
-"""Pro dashboard: clean light-theme overview at /pro.
+"""Single professional dashboard with complete legacy control coverage.
 
-Reads the existing JSON APIs (/api/state, /api/pnl_stats, /api/equity_curve)
-plus the Strategy Lab report (reports/strategy_lab.json). The only write action
-is the existing pause/resume toggle. Auth is enforced by web_dashboard's global
-before_request hook, so this page is never public.
+The redesigned shell provides overview, positions, strategy research, dark/light
+mode, and the full legacy control surface embedded under one authenticated UI.
+All write actions continue to use the existing backend APIs and confirmation
+prompts; no trading behavior is changed by this presentation layer.
 """
 import json
 from pathlib import Path
 
-from flask import jsonify, redirect
+from flask import Response, jsonify, redirect, request
 
-REPORT_PATH = Path(__file__).resolve().parent / "reports" / "strategy_lab.json"
+ROOT_PATH = Path(__file__).resolve().parent
+REPORT_PATH = ROOT_PATH / "reports" / "strategy_lab.json"
+LEGACY_CONTROLS_PATH = ROOT_PATH / "legacy_dashboard.html"
 
 
 def register(app):
     @app.route("/pro")
     def pro_dashboard():
         return redirect("/")
+
+    @app.route("/controls-panel")
+    def controls_panel():
+        """Full legacy controls embedded inside the single redesigned UI."""
+        if not LEGACY_CONTROLS_PATH.exists():
+            return Response("Bảng điều khiển đầy đủ chưa được cài", status=503)
+        theme = "dark" if request.args.get("theme") == "dark" else "light"
+        html = LEGACY_CONTROLS_PATH.read_text(encoding="utf-8")
+        light = theme == "light"
+        colors = {
+            "bg": "#f4f6fa" if light else "#0b0f17",
+            "card": "#ffffff" if light else "#121826",
+            "soft": "#f7f8fb" if light else "#182032",
+            "line": "#e6e9ef" if light else "#1f2937",
+            "text": "#1b2430" if light else "#e6edf3",
+            "muted": "#6b7686" if light else "#8b95a7",
+        }
+        embedded = f"""<style id="single-ui-embed">
+          html,body{{background:{colors['bg']}!important;color:{colors['text']}!important}}
+          body{{min-height:0!important}} .container{{max-width:none!important;padding:0!important}}
+          .header{{display:none!important}}
+          .section,.card,.pnl-summary-card,.price-item,.macro-value,.macro-scenario,
+          .ta-result,.ta-progress,.ta-analyst-chip,.pump-coin-card,.pnhe-card,
+          [class$="-panel"],[class$="-wrap"]{{background:{colors['card']}!important;border-color:{colors['line']}!important;color:{colors['text']}!important}}
+          input,select,textarea,.pnl-tab,.macro-more{{background:{colors['soft']}!important;border-color:{colors['line']}!important;color:{colors['text']}!important}}
+          th,td,.section h2{{border-color:{colors['line']}!important}}
+          th,.label,.lbl,.sub,.footer,[class$="-meta"]{{color:{colors['muted']}!important}}
+          .value,.price,.val,[class$="-title"]{{color:{colors['text']}!important}}
+          tr:hover{{background:{colors['soft']}!important}}
+          .footer{{padding-bottom:4px!important}}
+        </style>
+        <script>
+          addEventListener('load',()=>{{
+            const send=()=>parent.postMessage({{type:'controls-height',height:document.documentElement.scrollHeight}},location.origin);
+            new ResizeObserver(send).observe(document.body); send();
+          }});
+        </script>"""
+        html = html.replace("</head>", embedded + "</head>", 1)
+        return Response(html, mimetype="text/html")
 
     @app.route("/api/strategy-lab")
     def api_strategy_lab():
@@ -117,6 +158,7 @@ tr:last-child td{border-bottom:0}
 .mini{display:flex;justify-content:space-between;font-size:13px}
 .note{background:var(--warn-bg);border:1px solid var(--warn-bd);color:var(--warn-fg);border-radius:10px;padding:10px 14px;font-size:13px;margin-bottom:14px}
 .view{display:none}.view.on{display:block}
+.controls-frame{width:100%;border:0;display:block;min-height:900px;background:var(--bg)}
 svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
 .foot{position:fixed;bottom:0;left:0;right:0;background:var(--surface);border-top:1px solid var(--line);
   display:flex;justify-content:space-between;padding:6px 28px;font-size:12px;color:var(--muted)}
@@ -132,6 +174,7 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
     <button class="tab on" data-v="overview">Overview</button>
     <button class="tab" data-v="positions">Positions</button>
     <button class="tab" data-v="lab">Strategy Lab</button>
+    <button class="tab" data-v="controls">Điều khiển</button>
   </nav>
   <div class="right">
     <button id="theme" class="btn" title="Đổi giao diện sáng/tối">🌙 Tối</button>
@@ -201,6 +244,12 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
     </div>
   </div>
 
+  <!-- FULL CONTROLS: all legacy functions, embedded in this single UI -->
+  <div class="view" id="v-controls">
+    <div class="note"><b>Điều khiển đầy đủ</b> · Toàn bộ chức năng của dashboard cũ nằm trong tab này. Các nút REAL vẫn giữ cơ chế xác nhận và mặc định tắt.</div>
+    <iframe id="controls-frame" class="controls-frame" title="Điều khiển đầy đủ"></iframe>
+  </div>
+
   <!-- STRATEGY LAB -->
   <div class="view" id="v-lab">
     <div class="note" id="lab-note">Đang tải báo cáo…</div>
@@ -233,8 +282,10 @@ const cls=v=>v>0?'pos':v<0?'neg':'';
 const pill=(el,v,txt)=>{el.className='pill '+(v>0?'up':v<0?'down':'flat');el.textContent=txt};
 let range='7d';
 function paintTheme(){const d=document.documentElement.dataset.theme==='dark';$('theme').textContent=d?'☀️ Sáng':'🌙 Tối'}
+function loadControls(force=false){const f=$('controls-frame'),theme=document.documentElement.dataset.theme;if(force||!f.src)f.src='/controls-panel?theme='+theme}
 $('theme').onclick=()=>{const r=document.documentElement;r.dataset.theme=r.dataset.theme==='dark'?'light':'dark';
-  localStorage.setItem('tb-theme',r.dataset.theme);paintTheme();};
+  localStorage.setItem('tb-theme',r.dataset.theme);paintTheme();if($('controls-frame').src)loadControls(true);};
+addEventListener('message',e=>{if(e.origin===location.origin&&e.data&&e.data.type==='controls-height')$('controls-frame').style.height=Math.max(900,e.data.height+12)+'px'});
 paintTheme();
 
 async function j(url,opt){const r=await fetch(url,opt);if(r.status===401){location.href='/login';throw 0}return r.json()}
@@ -244,6 +295,7 @@ document.querySelectorAll('.tab[data-v]').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));b.classList.add('on');
   document.querySelectorAll('.view').forEach(v=>v.classList.remove('on'));$('v-'+b.dataset.v).classList.add('on');
   if(b.dataset.v==='lab')loadLab();
+  if(b.dataset.v==='controls')loadControls();
 });
 document.querySelectorAll('#range button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('#range button').forEach(x=>x.classList.remove('on'));b.classList.add('on');range=b.dataset.r;loadEquity();
