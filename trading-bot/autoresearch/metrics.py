@@ -364,6 +364,7 @@ def generate_metrics(
             "Historical order-book and force-liquidation events are unavailable unless separately recorded.",
             "OHLCV liquidity, MSS, and volume-profile fields are proxies, not recorded depth.",
             "Intrabar paths are unknown; stop/target collisions use the adverse stop-first rule.",
+            "Funding uses the causal mark-bar open for settlement notional when only aggregated mark bars are available.",
             "Outages and failed stops are deterministic stress scenarios, not predictions.",
         ],
     }

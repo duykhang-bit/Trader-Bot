@@ -6,11 +6,18 @@ import unittest
 import zipfile
 from argparse import Namespace
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 
-from autoresearch.artifacts import ArtifactStore, hash_payload, sha256_file
+from autoresearch.artifacts import (
+    ArtifactStore,
+    ImmutableArtifactError,
+    hash_payload,
+    sha256_file,
+)
 from autoresearch.cli import (
+    _load_final_evaluation_splits,
     command_benchmark,
     command_finalize,
     command_render,
@@ -153,6 +160,25 @@ class AutoResearchDataTests(unittest.TestCase):
                     SplitName.FINAL_TEST, role="independent_final_reviewer", consume_final=True
                 )
 
+    def test_final_evaluation_receipt_precedes_single_cache_load(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            receipt = Path(temporary) / "final-read-receipt.json"
+
+            def load_after_receipt(manifest, splits):
+                self.assertTrue(receipt.is_file())
+                self.assertEqual(splits, tuple(SplitName))
+                return {}, {}, {}
+
+            with patch("autoresearch.cli._load_splits", side_effect=load_after_receipt) as loader:
+                loaded = _load_final_evaluation_splits({}, receipt)
+                self.assertEqual(loaded, ({}, {}, {}))
+                with self.assertRaises(ImmutableArtifactError):
+                    _load_final_evaluation_splits({}, receipt)
+                loader.assert_called_once_with({}, tuple(SplitName))
+
+            payload = json.loads(receipt.read_text(encoding="utf-8"))
+            self.assertEqual(payload["role"], "independent_final_reviewer")
+
     def test_source_labels_and_recorded_flow_do_not_fallback(self):
         frame = kline_frame(periods=25)
         features = recorded_taker_flow(frame, window=5)
@@ -163,6 +189,7 @@ class AutoResearchDataTests(unittest.TestCase):
             validate_feature_request(["historical_orderbook"], {"BTCUSDT": frame})
         with self.assertRaises(FeatureUnavailableError):
             recorded_taker_flow(frame.drop(columns="taker_buy_base"), window=5)
+
     def test_invalid_data_run_finishes_without_reading_final_split(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

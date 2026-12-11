@@ -144,6 +144,8 @@ class AutoResearchEngineTests(unittest.TestCase):
         self.assertLess(result.ledger["fees"].sum(), 0)
         self.assertLess(result.ledger["slippage"].sum(), 0)
         self.assertLess(result.ledger["funding_pnl"].sum(), 0)
+        funding_event = result.ledger[result.ledger["event"] == "funding"].iloc[0]
+        self.assertEqual(funding_event["price"], frame.loc[frame.index[2], "open"])
         self.assertAlmostEqual(result.reconcile(), 0.0)
 
     def test_leverage_sensitivity_covers_one_through_ten(self):

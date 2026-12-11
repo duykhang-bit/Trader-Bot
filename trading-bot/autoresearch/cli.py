@@ -28,7 +28,6 @@ from .data import (
     ArchiveResource,
     BinanceArchiveClient,
     DataIntegrityError,
-    SealedDataset,
     build_manifest,
     concatenate_archives,
     default_source_descriptors,
@@ -488,6 +487,21 @@ def _load_splits(
     return trades, marks, funding
 
 
+def _load_final_evaluation_splits(
+    manifest: Mapping[str, Any], receipt: Path
+) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame], dict[str, pd.DataFrame]]:
+    """Record final access before the sole final-containing cache load."""
+
+    write_json_create_once(
+        receipt,
+        {
+            "role": "independent_final_reviewer",
+            "read_at": _now(),
+        },
+    )
+    return _load_splits(manifest, tuple(SplitName))
+
+
 def _resample_maps(
     trades: Mapping[str, pd.DataFrame], marks: Mapping[str, pd.DataFrame], timeframe: str
 ) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame]]:
@@ -941,13 +955,9 @@ def command_finalize(args: argparse.Namespace) -> int:
         raise ImmutableArtifactError("final test artifacts already exist")
     final_dir.mkdir(parents=True)
     receipt = final_dir / "final-read-receipt.json"
-    # The SealedDataset receipt enforces a single final read before any final metrics exist.
-    manifest = load_json(store.run_dir / "manifest.json")
-    final_only = _load_splits(manifest, (SplitName.FINAL_TEST,))
+    # Write the immutable receipt before the only cache load that contains final rows.
+    loaded_all = _load_final_evaluation_splits(manifest, receipt)
     split = SplitManifest.from_dict(manifest["split"])
-    sealed = SealedDataset(*final_only, split=split, final_receipt=receipt)
-    sealed.read(SplitName.FINAL_TEST, role="independent_final_reviewer", consume_final=True)
-    loaded_all = _load_splits(manifest, (SplitName.TRAIN, SplitName.VALIDATION, SplitName.FINAL_TEST))
 
     baseline_spec = current_best_spec()
     buy_hold = buy_and_hold_spec()

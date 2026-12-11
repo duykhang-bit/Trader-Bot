@@ -604,7 +604,9 @@ class PortfolioSimulator:
                     if position is None:
                         break
                     rate = float(row["funding_rate"])
-                    mark_price = float(marks_by_symbol[symbol].loc[timestamp, "close"])
+                    # Funding is settled at the current timestamp. Use the mark-bar
+                    # open so an aggregated bar's future close cannot leak into cost accounting.
+                    mark_price = float(marks_by_symbol[symbol].loc[timestamp, "open"])
                     payment = -position.direction * position.notional(mark_price) * rate
                     position.funding_pnl += payment
                     add_event(
