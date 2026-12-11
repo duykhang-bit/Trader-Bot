@@ -1,0 +1,32 @@
+{
+  "id": "FEAT-003",
+  "type": "feat",
+  "description": "Conditionally implement and validate the exact accepted AutoPilot across execution, restart safety, attribution, and the single dashboard. This feature depends on FEAT-002. If risk-gate.json is anything other than APPROVED, it deliberately completes with no production-code changes and records the rejected/Pareto outcome.",
+  "status": "pending",
+  "steps": [
+    "Read risk-gate.json and verify its artifact/checksum chain first. If not APPROVED, do not create or edit autopilot_service.py, autopilot_execution.py, autopilot_analytics.py, config.example.py, exchange.py, binance_trade_ledger.py, bot.py, web_dashboard.py, pro_dashboard.py, or their runtime tests; record the no-implementation finding and run the no-runtime-candidate verifier.",
+    "Only when APPROVED, create autopilot_service.py, autopilot_execution.py, and autopilot_analytics.py. Load the accepted spec through autoresearch.strategies and verify its rule hash; implement closed-bar/no-chase PAPER execution, atomic ownership/journal state, deterministic client IDs, actual-cycle attribution, and REAL authorization that is false by default and after every restart, expires, requires authenticated typed confirmation, and allows only the gate-approved leverage while PAPER can display 1x-10x.",
+    "Wire the approved service into config.example.py, exchange.py, binance_trade_ledger.py, and bot.py. Route final entries through _place_entry_order_safely with an AutoPilot submit guard, use isolated margin/leverage, persist before submit, reconcile unknown acknowledgements and restart state before new entries, confirm returned regular/algo stops through exchange queries, and call _recover_unprotected_position for bounded emergency flatten/alert on any unconfirmed protection. Preserve existing entry, protection, and cleanup behavior for all other strategies.",
+    "Add authenticated AutoPilot routes/state in web_dashboard.py and a first-class AutoPilot tab/card in pro_dashboard.PRO_HTML while preserving the embedded complete controls. Show mode, rule hash, approved leverage, protection/reconciliation, backtest Pareto, and machine-derived PAPER/REAL daily/monthly/yearly/symbol/strategy gross/net/fee/funding/drawdown/exposure/trade/distribution/PF/Sharpe/Calmar data with clear source labels.",
+    "Add fake-only test_autopilot_service.py, test_autopilot_execution.py, test_autopilot_analytics.py, test_binance_trade_ledger.py, and test_dashboard_autopilot.py; extend test_dashboard_feature_parity.py. Regenerate validation/risk reports with the exact rule and commit hashes, run focused and full regressions, and never start bot.py or invoke a real exchange endpoint."
+  ],
+  "acceptance_criteria": [
+    "A non-APPROVED gate produces no AutoPilot runtime/backend/dashboard diff and the no-runtime-candidate verifier passes.",
+    "For APPROVED only, live and backtest decisions use the same compiled strategy/spec hash; no duplicated hand-translated rules or unapproved leverage is accepted.",
+    "PAPER cannot call an order method. REAL starts off, resets off on restart, needs authenticated explicit expiring confirmation, checks the final submit guard, and was never enabled or exercised against Binance during this task.",
+    "Owned orders/positions survive restart reconciliation; unknown submit outcomes are queried by deterministic ID; every live exposure has a positively confirmed regular/algo stop or is emergency-flattened and alerted before normal operation continues.",
+    "Canonical cycles retain order IDs for exact strategy attribution without changing existing gross/commission/funding accounting, and dashboard analytics reconcile to those cycles/journals.",
+    "The single dashboard retains every existing legacy API/control and clearly separates backtest, PAPER, and REAL values.",
+    "All focused tests, all existing 177 regressions plus new tests, compileall, artifact verification, diff check, and clean status pass; limitations are recorded if an environment check cannot run."
+  ],
+  "verification": [
+    "Approved path, from trading-bot: py -3 -m unittest -v test_autopilot_service test_autopilot_execution test_autopilot_analytics test_binance_trade_ledger test_dashboard_autopilot test_dashboard_feature_parity test_managed_entry_lifecycle test_armed_execution",
+    "Rejected path, from trading-bot: py -3 -m autoresearch.cli verify --artifact-root ..\\.agents\\tasks\\trader-autoresearch --run-id run-001 --assert-no-runtime-candidate",
+    "From the worktree: py -3 -m compileall -q trading-bot",
+    "From trading-bot with a temporary safe config.py and UTF-8 output: py -3 -m unittest discover -s . -p 'test_*.py'",
+    "From trading-bot: py -3 -m autoresearch.cli verify --artifact-root ..\\.agents\\tasks\\trader-autoresearch --run-id run-001",
+    "From the worktree: git diff --check and git status --short must both be clean after the local feature commit."
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

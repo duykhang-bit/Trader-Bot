@@ -1,0 +1,29 @@
+{
+  "id": "FEAT-001",
+  "type": "feat",
+  "description": "Create the causal, reproducible research platform and the durable Kiro workflow that runs one preregistered experiment at a time. This feature does not touch live execution or launch bot.py; FEAT-002 depends on its CLI and workflow contract.",
+  "status": "completed",
+  "steps": [
+    "Add .worktrees/ to C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\trader-autoresearch\\.gitignore so final clean-status checks do not stage the authorized linked worktree.",
+    "Create trading-bot/autoresearch/model.py, data.py, features.py, and artifacts.py. Fetch/checksum official Binance USD-M trade klines, mark-price klines, funding, and optional metrics; preserve recorded taker fields; lock common coverage and train/validation/final split; label recorded/proxy/estimated/unavailable sources; prevent final-split reads from experiment commands and overwrites of immutable experiment paths.",
+    "Create trading-bot/autoresearch/strategies.py and engine.py. Implement the exact repository current-best EMA20/100+ADX20+BTC EMA200 baseline, buy-and-hold, safe declarative systematic components, next-bar fills, conservative intrabar/gap/stop/target handling, isolated maintenance/liquidation accounting using mark bars, actual funding, fees/slippage, $200 equity, 1x-10x leverage, and deterministic adverse stop-delay/cost scenarios.",
+    "Create trading-bot/autoresearch/metrics.py, gate.py, reporting.py, and cli.py. Generate all requested ledgers/aggregations, validation promotion, final strict-Pareto/46%-near-ruin/robustness verdicts, hash-bound handoff, Markdown rendering, verify, and offline replay commands without hand-entered metrics.",
+    "Create .kiro/workflows/trader-autoresearch.workflow.json with inputs worktree/artifact_root/run_id/data_cutoff/experiment_budget/max_drawdown_pct. Freeze the queue first, run one experiment then independent review sequentially, cap at five with pause fail-safe, stop normally through research-state.json, run final test once under an independent reviewer, render reports, and prohibit secrets/live orders/REAL/merge/push.",
+    "Add test_autoresearch_data.py, test_autoresearch_artifacts.py, test_autoresearch_engine.py, test_autoresearch_metrics.py, test_autoresearch_gate.py, and test_trader_autoresearch_workflow.py using synthetic fixtures and no network; write .agents/tasks/trader-autoresearch/research-protocol.md with exact reproduction and gate rules."
+  ],
+  "acceptance_criteria": [
+    "The workflow JSON parses, contains exactly one sequential experiment loop, has independent experiment and final reviewers, never exceeds five iterations, and explicitly forbids live trading, REAL enablement, secrets, merge, and push.",
+    "An experiment spec is registered and hashed before execution, cannot access final-test rows, and cannot overwrite an existing immutable result directory.",
+    "Synthetic ledgers reconcile starting equity plus gross PnL minus fees/slippage plus funding/liquidation to ending equity for 1x through 10x, including conservative stop/target collisions, gaps, delayed stops, and mark-price liquidation.",
+    "Generated metrics cover every requested period, symbol, strategy, cost, drawdown, exposure, distribution, risk, start-date, losing-month, and baseline field and the renderer reads those artifacts rather than literals.",
+    "With max drawdown unset, only a robust higher-profit/no-worse-drawdown candidate can be APPROVED; >=46% drawdown, ruin/liquidation, leakage, failed stress, or higher-return/higher-drawdown tradeoff cannot be approved.",
+    "No production execution/dashboard file changes in this feature, and no network-dependent unit test or order placement occurs."
+  ],
+  "verification": [
+    "From trading-bot: py -3 -m unittest -v test_autoresearch_data test_autoresearch_artifacts test_autoresearch_engine test_autoresearch_metrics test_autoresearch_gate test_trader_autoresearch_workflow",
+    "From the worktree: py -3 -m json.tool .kiro/workflows/trader-autoresearch.workflow.json > $null",
+    "From the worktree: py -3 -m compileall -q trading-bot && git -C C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\trader-autoresearch diff --check"
+  ],
+  "blocked_reason": null,
+  "findings": "Implemented the isolated autoresearch package, exact current-best compiler, official Binance checksum-aware split cache, causal event simulator, generated analytics, strict validation/final gate, offline verify/replay, durable five-iteration Kiro workflow, synthetic tests, and research protocol. Focused verification passed 36 tests and workflow JSON parsing passed. FEAT-002 should launch the saved workflow with run-001 and the documented absolute paths; prepare freezes separate train/validation/final cache files, experiment/review consume no final rows, and finalize creates one final-read receipt plus cost, delayed-stop, outage, parameter-neighborhood, paired-bootstrap, multiple-start, leave-one-symbol-out, Pareto, and 1x-10x artifacts. Optional archived metrics use Binance's daily metrics path and remain source-labelled. FEAT-003 must first verify risk-gate.json and accepted-candidate.json: accepted-candidate exists only for APPROVED and binds the exact ExperimentSpec, approved leverage, validation hash, and final evidence hashes. No bot.py, exchange, backend, dashboard, REAL setting, secret, or production execution file was changed in FEAT-001."
+}

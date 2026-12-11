@@ -1,0 +1,29 @@
+{
+  "id": "FEAT-002",
+  "type": "test",
+  "description": "Launch the reusable workflow once, execute the preregistered bounded research campaign, and commit reproducible benchmark/final-gate evidence. This feature depends on FEAT-001 and makes no live AutoPilot implementation decision itself beyond the machine/reviewer gate artifact.",
+  "status": "pending",
+  "steps": [
+    "Launch C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\trader-autoresearch\\.kiro\\workflows\\trader-autoresearch.workflow.json through Kiro with worktree and artifact_root set to the absolute task paths, run_id=run-001, data_cutoff=2026-11-30, experiment_budget=5, and max_drawdown_pct=unset; save the workflow ID and launch inputs in workflow-run.json.",
+    "Let setup checksum the source archives, seal the 60/20/20 chronological split, baseline/gate assumptions, and an ordered cited hypothesis queue before any result. Include professional/systematic trend/volatility, cross-sectional, carry, mean-reversion, and repository liquidity/MSS/recorded-taker-flow/OHLCV-volume-profile combinations only where their historical input class is valid.",
+    "Run each pending experiment sequentially on train/validation only. Preserve every rejected run, let only the independent reviewer promote a validation champion, stop at the registered budget/queue/data terminal state, and do not inspect or tune on final-test output.",
+    "Lock the selected champion, run the final test exactly once together with current-best and buy-and-hold baselines, then have the independent final reviewer write risk-gate.json. Create accepted-candidate.json only for APPROVED; use NEEDS_RISK_DECISION for a Pareto tradeoff while max_drawdown_pct is unset.",
+    "Render data-provenance.md, benchmark-report.md, validation-report.md, and risk-pareto-report.md from the JSON/CSV ledgers. Include daily/monthly/yearly/symbol/strategy PnL, all cost/risk/trade metrics, multiple starts, losing-month causes, leverage 1x-10x, outages/failed-stop limitations, data gaps, and recorded-versus-proxy labels."
+  ],
+  "acceptance_criteria": [
+    "Kiro records a successful launch and terminal workflow state for run-001 without exceeding five experiments; if launch cannot occur, this feature pauses instead of claiming success.",
+    "The immutable run manifest, hypothesis queue, benchmark, every experiment, final output, and checksums exist; verify and offline replay both exit 0 and reproduce summary hashes.",
+    "Final test appears exactly once after champion lock, and no experiment or hypothesis file was edited after its result directory was created.",
+    "Every report number reconciles to generated artifacts, every losing month and symbol remains visible, and no historical orderbook/liquidation event is fabricated or relabelled as recorded.",
+    "risk-gate.json is terminal and honest: APPROVED, REJECTED, NO_CANDIDATE, or NEEDS_RISK_DECISION. accepted-candidate.json exists if and only if the verdict is APPROVED.",
+    "No production AutoPilot/backend/UI file and no ignored raw cache is staged by this feature."
+  ],
+  "verification": [
+    "From trading-bot: py -3 -m autoresearch.cli verify --artifact-root ..\\.agents\\tasks\\trader-autoresearch --run-id run-001",
+    "From trading-bot: py -3 -m autoresearch.cli replay --artifact-root ..\\.agents\\tasks\\trader-autoresearch --run-id run-001 --offline",
+    "From trading-bot: py -3 -m unittest -v test_autoresearch_data test_autoresearch_engine test_autoresearch_metrics test_autoresearch_gate test_trader_autoresearch_workflow",
+    "Inspect the recorded workflow ID and confirm its node tree reached the final reviewer/report state within the registered budget."
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

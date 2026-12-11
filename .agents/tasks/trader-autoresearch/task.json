@@ -1,0 +1,11 @@
+{
+  "task_id": "task-trader-autoresearch",
+  "task_description": "Create and run a durable one-experiment-at-a-time trading research workflow, produce immutable reproducible benchmark and risk artifacts, and conditionally add an exact-rule safe AutoPilot only after independent approval.",
+  "status": "pending",
+  "feature_order": [
+    "FEAT-001",
+    "FEAT-002",
+    "FEAT-003"
+  ],
+  "blocked_reason": null
+}
