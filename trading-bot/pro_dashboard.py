@@ -71,6 +71,9 @@ a{color:inherit;text-decoration:none}
 .btn{border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:8px;padding:7px 14px;font:inherit;font-weight:600;cursor:pointer}
 .btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}
 .btn:hover{filter:brightness(.97)}
+.btn.sm{padding:4px 10px;font-size:12px}
+.btn.danger{color:var(--red);border-color:var(--down-bd);background:var(--down-bg)}
+.btn:disabled{opacity:.5;cursor:wait}
 main{max-width:1320px;margin:0 auto;padding:22px 28px 40px}
 .hero{background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);
   padding:16px 20px;display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
@@ -182,13 +185,15 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
   <!-- POSITIONS -->
   <div class="view" id="v-positions">
     <div class="card" style="margin-bottom:16px">
-      <div class="head"><div><h3>Vị thế đang mở</h3><div class="sub">Giá mark và PnL chưa chốt</div></div></div>
-      <table><thead><tr><th>Coin</th><th>Side</th><th>Qty</th><th>Entry</th><th>Mark</th><th>Lev</th><th>PnL</th><th>%</th></tr></thead>
+      <div class="head"><div><h3>Vị thế đang mở</h3><div class="sub">Giá mark và PnL chưa chốt</div></div>
+        <button class="btn sm danger" id="close-all">Đóng tất cả</button></div>
+      <table><thead><tr><th>Coin</th><th>Side</th><th>Qty</th><th>Entry</th><th>Mark</th><th>Lev</th><th>PnL</th><th>%</th><th style="text-align:right">Thao tác</th></tr></thead>
         <tbody id="positions"></tbody></table>
     </div>
     <div class="card">
-      <div class="head"><div><h3>Lệnh chờ</h3><div class="sub">Pending orders trên sàn</div></div></div>
-      <table><thead><tr><th>Coin</th><th>Side</th><th>Type</th><th>Giá</th><th>Qty</th></tr></thead>
+      <div class="head"><div><h3>Lệnh chờ</h3><div class="sub">Pending orders trên sàn</div></div>
+        <button class="btn sm danger" id="cancel-all">Hủy tất cả</button></div>
+      <table><thead><tr><th>Coin</th><th>Side</th><th>Type</th><th>Giá</th><th>Qty</th><th style="text-align:right">Thao tác</th></tr></thead>
         <tbody id="pending"></tbody></table>
     </div>
   </div>
@@ -244,6 +249,22 @@ $('toggle').onclick=async()=>{
   if(!confirm('Đổi trạng thái bot (Pause/Resume)?'))return;
   const r=await j('/api/toggle',{method:'POST'});toast(r.msg||'OK');loadState();
 };
+
+async function post(url,body){return j(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})})}
+async function act(btn,fn){btn.disabled=true;try{const r=await fn();toast(r.msg||(r.ok?'OK':'Lỗi'))}catch(e){toast('Lỗi kết nối')}finally{btn.disabled=false;loadState().catch(()=>{})}}
+document.addEventListener('click',e=>{
+  const c=e.target.closest('[data-close]'),x=e.target.closest('[data-cancel]');
+  if(c){const s=c.dataset.close;if(confirm(`Đóng vị thế ${s} bằng lệnh MARKET?`))act(c,()=>post('/api/close',{symbol:s}))}
+  if(x){const [s,id]=x.dataset.cancel.split('|');if(confirm(`Hủy lệnh chờ ${s} #${id}?`))act(x,()=>post('/api/cancel_order',{symbol:s,order_id:id}))}
+});
+$('close-all').onclick=async e=>{const b=e.currentTarget,ps=(window.__pos||[]);if(!ps.length)return toast('Không có vị thế');
+  if(!confirm(`Đóng TẤT CẢ ${ps.length} vị thế bằng lệnh MARKET?`))return;
+  act(b,async()=>{const rs=[];for(const p of ps)rs.push(await post('/api/close',{symbol:p.symbol}));
+    return {msg:`Đã đóng ${rs.filter(r=>r.ok).length}/${ps.length} vị thế`+(rs.some(r=>!r.ok)?' · lỗi: '+rs.filter(r=>!r.ok).map(r=>r.msg).join('; '):'')}})};
+$('cancel-all').onclick=async e=>{const b=e.currentTarget,os=(window.__pend||[]).filter(o=>o.order_id);if(!os.length)return toast('Không có lệnh chờ');
+  if(!confirm(`Hủy TẤT CẢ ${os.length} lệnh chờ?`))return;
+  act(b,async()=>{const rs=[];for(const o of os)rs.push(await post('/api/cancel_order',{symbol:o.symbol,order_id:o.order_id}));
+    return {msg:`Đã hủy ${rs.filter(r=>r.ok).length}/${os.length} lệnh`+(rs.some(r=>!r.ok)?' · lỗi: '+rs.filter(r=>!r.ok).map(r=>r.msg).join('; '):'')}})};
 
 function donut(win,loss){
   const s=$('donut'),tot=win+loss,R=58,C=2*Math.PI*R,pct=tot?win/tot:0;
@@ -304,13 +325,15 @@ async function loadState(){
     <td class="side-${(x.side||'')[0]}">${x.side||''}</td><td>${fmt(x.entry,4)}</td><td>${fmt(x.close,4)}</td>
     <td class="${cls(x.pnl)}"><b>${sgn(x.pnl)}</b></td><td>${x.time||''}</td></tr>`).join(''):'<tr><td colspan="6" class="empty">Chưa có lệnh đóng</td></tr>';
 
-  const p=s.open_positions||[];
+  const p=s.open_positions||[];window.__pos=p;
   $('positions').innerHTML=p.length?p.map(x=>`<tr><td><span class="sym">${x.symbol.replace('USDT','')}</span></td>
     <td class="side-${x.side[0]}">${x.side}</td><td>${fmt(x.qty,4)}</td><td>${fmt(x.entry,4)}</td><td>${fmt(x.mark,4)}</td>
-    <td>${x.lev}x</td><td class="${cls(x.pnl)}"><b>${sgn(x.pnl)}</b></td><td class="${cls(x.pct)}">${sgn(x.pct)}%</td></tr>`).join(''):'<tr><td colspan="8" class="empty">Không có vị thế mở</td></tr>';
-  const po=s.pending_orders||[];
+    <td>${x.lev}x</td><td class="${cls(x.pnl)}"><b>${sgn(x.pnl)}</b></td><td class="${cls(x.pct)}">${sgn(x.pct)}%</td>
+    <td style="text-align:right"><button class="btn sm danger" data-close="${x.symbol}">Đóng lệnh</button></td></tr>`).join(''):'<tr><td colspan="9" class="empty">Không có vị thế mở</td></tr>';
+  const po=s.pending_orders||[];window.__pend=po;
   $('pending').innerHTML=po.length?po.map(o=>`<tr><td><span class="sym">${(o.symbol||'').replace('USDT','')}</span></td>
-    <td>${o.side||''}</td><td>${o.type||o.orderType||''}</td><td>${fmt(o.price||o.stopPrice||o.triggerPrice,4)}</td><td>${fmt(o.origQty||o.quantity,4)}</td></tr>`).join(''):'<tr><td colspan="5" class="empty">Không có lệnh chờ</td></tr>';
+    <td>${o.side||''}</td><td>${o.type||o.orderType||''}</td><td>${fmt(o.price||o.stopPrice||o.triggerPrice,4)}</td><td>${fmt(o.qty??o.origQty??o.quantity,4)}</td>
+    <td style="text-align:right">${o.order_id?`<button class="btn sm" data-cancel="${o.symbol}|${o.order_id}">Hủy lệnh</button>`:''}</td></tr>`).join(''):'<tr><td colspan="6" class="empty">Không có lệnh chờ</td></tr>';
 }
 
 async function loadEquity(){

@@ -55,7 +55,7 @@ def main():
             {"symbol": "SOLUSDT", "positionAmt": "-1.5", "entryPrice": "212.4", "_mark": 214.1, "_pnl": -2.55, "_pct": -0.8, "_lev": 5},
         ],
         "pending_orders_cache": [
-            {"symbol": "ETHUSDT", "side": "BUY", "type": "LIMIT", "price": "3480.5", "origQty": "0.05"},
+            {"symbol": "ETHUSDT", "side": "BUY", "type": "LIMIT", "price": 3480.5, "qty": 0.05, "order_id": "123456"},
         ],
     }
     wd._state, wd._lock = state, threading.Lock()
