@@ -1,0 +1,38 @@
+{
+  "baseline_metrics_sha256": "aa51c5ba9824a703740f0efc2b789caa35b075fbbe901a013cde28d8ecafdde7",
+  "champion": null,
+  "experiments_completed": 4,
+  "ordered_review_decisions": [
+    {
+      "experiment_id": "EXP-301",
+      "metrics_sha256": "466622e69565d10de0ece9e0eb2ce23e2798ba93aba6c8310486e8e233ee6c39",
+      "promoted": false,
+      "review_sha256": "1f498c1e0274dc6a8e3a9e073a7a6cccdafad33a4f2aba2ae9b8977aa195fbf3",
+      "spec_hash": "6f8fe001beb268e46c6edc4fbc7695c8a7163a53090d74f876b450e2c4512021"
+    },
+    {
+      "experiment_id": "EXP-302",
+      "metrics_sha256": "a55b7923b25514841a60f2242325c0d9da0bdf50acddb7e8247f38d25da8d42b",
+      "promoted": false,
+      "review_sha256": "9930631961de5854598ee127abde6e249a02aed0f32f708b7de64eeedaad4b1e",
+      "spec_hash": "82acf0669c0eda2f745983d4764ae1ea960faeeb95465a0697d703e510e6994c"
+    },
+    {
+      "experiment_id": "EXP-303",
+      "metrics_sha256": "768345e4ca549bd001ecb370e483d6a2744d1d9b083e71c650a915c0f311184e",
+      "promoted": false,
+      "review_sha256": "ba601832ddb7b879c2c4f2a69c2c9ce5907eb7689bdd625331ce4a0f261f673f",
+      "spec_hash": "abdabc588aa09ad8edb08d443014b90975df3030d793e48da90945378498e421"
+    },
+    {
+      "experiment_id": "EXP-304",
+      "metrics_sha256": "4ca5649f660b18f1abb1169c00e4639bc2ec75eac2858b50a5d77b6d91c4cbd2",
+      "promoted": false,
+      "review_sha256": "f0b50c8d9761b0ff1615c1575b7861fa9d128b5bf94e5803404c48b71eea6724",
+      "spec_hash": "6d7baef089ea886344b1df3c60186e9170b005a5037826079a4665de878c43f5"
+    }
+  ],
+  "queue_sha256": "2fa979bb8fc334b82285ced3b95fea53197ff05f677d34301cff9b25011e5b4b",
+  "run_id": "run-006",
+  "schema_version": 1
+}

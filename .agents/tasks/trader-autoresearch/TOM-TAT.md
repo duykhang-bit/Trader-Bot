@@ -89,3 +89,27 @@ py -3 -m autoresearch.cli review --artifact-root <thư mục> --run-id run-xxx
 py -3 -m autoresearch.cli finalize --artifact-root <thư mục> --run-id run-xxx
 py -3 -m autoresearch.cli verify --artifact-root <thư mục> --run-id run-xxx
 ```
+
+## 6. Vòng 5 (run-006, 14/12/2026): dồn vốn vào 3–4 coin mạnh nhất
+Làm theo mục 4.2 ở trên. Chiến lược mới `baseline_concentrated`: vẫn tín hiệu bot EMA
+hiện tại, nhưng chỉ giữ 3 hoặc 4 coin có lợi nhuận gần đây cao nhất trong số coin đang có
+tín hiệu, mỗi coin được N/K phần vốn. Chọn lại coin hằng ngày (EXP-301/302, xếp hạng 7 ngày)
+hoặc hằng tuần (EXP-303/304, xếp hạng 21 ngày). Cổng duyệt giữ nguyên, không nới.
+
+| Chiến lược | Train lời / drawdown | Validation lời / drawdown |
+| --- | --- | --- |
+| Bot EMA hiện tại (10 coin) | +$346.54 / 27.5% | +$26.68 / 19.5% |
+| EXP-301 top 3, chọn hằng ngày | +$169.41 / 48.2% | −$6.09 / 30.4% |
+| EXP-302 top 4, chọn hằng ngày | +$184.14 / 39.4% | −$2.00 / 28.2% |
+| EXP-303 top 3, chọn hằng tuần | +$65.49 / 40.5% | +$24.36 / 16.7% |
+| EXP-304 top 4, chọn hằng tuần | +$70.00 / 36.7% | +$25.64 / 17.2% |
+
+Kết luận: **NO_CANDIDATE**, cả 4 bị loại (không lời hơn bot EMA ở validation; 301/302 còn
+trượt kiểm tra chi phí). Dồn vốn vào ít coin làm drawdown TĂNG ở train và lời giảm mạnh:
+chia đều 10 coin đang tốt hơn. Test cuối không bị mở vì không có ứng viên.
+Nguồn: `workflow-run-006/risk-gate.json`, `workflow-run-006/runs/run-006/experiments/*/`.
+
+Ghi chú: thêm thử lại khi tải dữ liệu Binance gặp lỗi tạm (503/429), dữ liệu vẫn kiểm checksum.
+
+Còn lại để thử: nới trailing của bot cũ (mục 4.2 phần sau), và chờ dữ liệu từ 12/2026 làm
+đoạn test cuối mới. AutoPilot vẫn chưa được viết vì chưa có chiến lược nào qua cổng.

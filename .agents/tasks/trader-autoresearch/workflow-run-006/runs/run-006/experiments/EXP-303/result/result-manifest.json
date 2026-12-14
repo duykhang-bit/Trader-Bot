@@ -1,0 +1,12 @@
+{
+  "created_at": "2026-12-14T14:37:40.954314+00:00",
+  "experiment_id": "EXP-303",
+  "files": [
+    "metrics.json",
+    "validation-equity.csv",
+    "validation-ledger.csv",
+    "validation-outage-ledger.csv",
+    "validation-trades.csv"
+  ],
+  "spec_hash": "abdabc588aa09ad8edb08d443014b90975df3030d793e48da90945378498e421"
+}

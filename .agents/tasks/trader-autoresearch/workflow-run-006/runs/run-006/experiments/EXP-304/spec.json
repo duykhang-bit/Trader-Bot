@@ -1,0 +1,64 @@
+{
+  "citations": [
+    "trading-bot/strategy_lab.py:strat_ema_adx_btc",
+    ".agents/tasks/trader-autoresearch/TOM-TAT.md"
+  ],
+  "experiment_id": "EXP-304",
+  "feature_sources": {
+    "ohlcv": "recorded"
+  },
+  "hypothesis": "Top-4 coins by 21-day return, reselected weekly, to cut churn.",
+  "parameters": {
+    "adx_min": 20.0,
+    "btc_ma": 200,
+    "fast": 20,
+    "rank_lookback": 126,
+    "rebalance_bars": 42,
+    "slow": 100,
+    "stop_pct": 0.1,
+    "top_k": 4
+  },
+  "scenarios": [
+    {
+      "allocation_fraction": 1.0,
+      "fee_rate": 0.0005,
+      "force_close_on_missing_bar": true,
+      "initial_equity": 200.0,
+      "leverage": 1.0,
+      "liquidation_fee_rate": 0.005,
+      "maintenance_margin_rate": 0.005,
+      "name": "base",
+      "slippage_bps": 2.0,
+      "stop_delay_bars": 0,
+      "stop_delay_bps": 0.0
+    },
+    {
+      "allocation_fraction": 1.0,
+      "fee_rate": 0.0005,
+      "force_close_on_missing_bar": true,
+      "initial_equity": 200.0,
+      "leverage": 1.0,
+      "liquidation_fee_rate": 0.005,
+      "maintenance_margin_rate": 0.005,
+      "name": "delayed-stop",
+      "slippage_bps": 2.0,
+      "stop_delay_bars": 1,
+      "stop_delay_bps": 20.0
+    }
+  ],
+  "strategy_id": "baseline_concentrated",
+  "timeframe": "4h",
+  "universe": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "BNBUSDT",
+    "XRPUSDT",
+    "DOGEUSDT",
+    "LINKUSDT",
+    "AVAXUSDT",
+    "ADAUSDT",
+    "LTCUSDT"
+  ],
+  "version": 1
+}

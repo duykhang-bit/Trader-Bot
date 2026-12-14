@@ -200,6 +200,38 @@ def _round4_hypotheses() -> list[dict[str, Any]]:
     return rows
 
 
+def _round5_hypotheses() -> list[dict[str, Any]]:
+    """Concentrate the current-best long signal into the strongest 3-4 coins (TOM-TAT.md step 2).
+
+    Registered after run-005. The final TEST window (02/2026-11/2026) was already seen in
+    earlier runs, so a pass here is weaker evidence; reports must disclose this.
+    """
+
+    base = ExecutionScenario()
+    stressed = replace(base, name="delayed-stop", stop_delay_bars=1, stop_delay_bps=20.0)
+    params = {**current_best_spec().parameters, "stop_pct": 0.10}
+    sources = {"ohlcv": SourceKind.RECORDED}
+    cite = ("trading-bot/strategy_lab.py:strat_ema_adx_btc", ".agents/tasks/trader-autoresearch/TOM-TAT.md")
+    grid = [
+        ("EXP-301", 3, 42, 6, "Top-3 coins by 7-day return among active current-best longs, reselected daily."),
+        ("EXP-302", 4, 42, 6, "Top-4 coins by 7-day return among active current-best longs, reselected daily."),
+        ("EXP-303", 3, 126, 42, "Top-3 coins by 21-day return, reselected weekly, to cut churn."),
+        ("EXP-304", 4, 126, 42, "Top-4 coins by 21-day return, reselected weekly, to cut churn."),
+    ]
+    rows = []
+    for order, (eid, k, look, reb, hyp) in enumerate(grid, start=1):
+        spec = ExperimentSpec(
+            eid, hyp, "baseline_concentrated",
+            {**params, "top_k": k, "rank_lookback": look, "rebalance_bars": reb},
+            CURRENT_BEST_UNIVERSE, "4h", sources, (base, stressed), cite,
+        )
+        row = spec.to_dict()
+        row["queue_order"] = order
+        row["spec_hash"] = spec.spec_hash
+        rows.append(row)
+    return rows
+
+
 def _hypotheses_for(name: str | None) -> list[dict[str, Any]]:
     if name in (None, "round1"):
         return _default_hypotheses()
@@ -207,6 +239,8 @@ def _hypotheses_for(name: str | None) -> list[dict[str, Any]]:
         return _round3_hypotheses()
     if name == "round4":
         return _round4_hypotheses()
+    if name == "round5":
+        return _round5_hypotheses()
     raise ValueError(f"unknown hypothesis set: {name}")
 
 
@@ -2403,7 +2437,7 @@ def build_parser() -> argparse.ArgumentParser:
     prepare.add_argument("--start-date", default=DEFAULT_START)
     prepare.add_argument("--offline", action="store_true")
     prepare.add_argument("--include-metrics", action="store_true")
-    prepare.add_argument("--hypothesis-set", choices=("round1", "round3", "round4"), default="round1")
+    prepare.add_argument("--hypothesis-set", choices=("round1", "round3", "round4", "round5"), default="round1")
     prepare.set_defaults(func=command_prepare)
 
     for name, function in (

@@ -1,0 +1,266 @@
+[
+  {
+    "citations": [
+      "trading-bot/strategy_lab.py:strat_ema_adx_btc",
+      ".agents/tasks/trader-autoresearch/TOM-TAT.md"
+    ],
+    "experiment_id": "EXP-301",
+    "feature_sources": {
+      "ohlcv": "recorded"
+    },
+    "hypothesis": "Top-3 coins by 7-day return among active current-best longs, reselected daily.",
+    "parameters": {
+      "adx_min": 20.0,
+      "btc_ma": 200,
+      "fast": 20,
+      "rank_lookback": 42,
+      "rebalance_bars": 6,
+      "slow": 100,
+      "stop_pct": 0.1,
+      "top_k": 3
+    },
+    "queue_order": 1,
+    "scenarios": [
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "base",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 0,
+        "stop_delay_bps": 0.0
+      },
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "delayed-stop",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 1,
+        "stop_delay_bps": 20.0
+      }
+    ],
+    "spec_hash": "6f8fe001beb268e46c6edc4fbc7695c8a7163a53090d74f876b450e2c4512021",
+    "strategy_id": "baseline_concentrated",
+    "timeframe": "4h",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ADAUSDT",
+      "LTCUSDT"
+    ],
+    "version": 1
+  },
+  {
+    "citations": [
+      "trading-bot/strategy_lab.py:strat_ema_adx_btc",
+      ".agents/tasks/trader-autoresearch/TOM-TAT.md"
+    ],
+    "experiment_id": "EXP-302",
+    "feature_sources": {
+      "ohlcv": "recorded"
+    },
+    "hypothesis": "Top-4 coins by 7-day return among active current-best longs, reselected daily.",
+    "parameters": {
+      "adx_min": 20.0,
+      "btc_ma": 200,
+      "fast": 20,
+      "rank_lookback": 42,
+      "rebalance_bars": 6,
+      "slow": 100,
+      "stop_pct": 0.1,
+      "top_k": 4
+    },
+    "queue_order": 2,
+    "scenarios": [
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "base",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 0,
+        "stop_delay_bps": 0.0
+      },
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "delayed-stop",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 1,
+        "stop_delay_bps": 20.0
+      }
+    ],
+    "spec_hash": "82acf0669c0eda2f745983d4764ae1ea960faeeb95465a0697d703e510e6994c",
+    "strategy_id": "baseline_concentrated",
+    "timeframe": "4h",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ADAUSDT",
+      "LTCUSDT"
+    ],
+    "version": 1
+  },
+  {
+    "citations": [
+      "trading-bot/strategy_lab.py:strat_ema_adx_btc",
+      ".agents/tasks/trader-autoresearch/TOM-TAT.md"
+    ],
+    "experiment_id": "EXP-303",
+    "feature_sources": {
+      "ohlcv": "recorded"
+    },
+    "hypothesis": "Top-3 coins by 21-day return, reselected weekly, to cut churn.",
+    "parameters": {
+      "adx_min": 20.0,
+      "btc_ma": 200,
+      "fast": 20,
+      "rank_lookback": 126,
+      "rebalance_bars": 42,
+      "slow": 100,
+      "stop_pct": 0.1,
+      "top_k": 3
+    },
+    "queue_order": 3,
+    "scenarios": [
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "base",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 0,
+        "stop_delay_bps": 0.0
+      },
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "delayed-stop",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 1,
+        "stop_delay_bps": 20.0
+      }
+    ],
+    "spec_hash": "abdabc588aa09ad8edb08d443014b90975df3030d793e48da90945378498e421",
+    "strategy_id": "baseline_concentrated",
+    "timeframe": "4h",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ADAUSDT",
+      "LTCUSDT"
+    ],
+    "version": 1
+  },
+  {
+    "citations": [
+      "trading-bot/strategy_lab.py:strat_ema_adx_btc",
+      ".agents/tasks/trader-autoresearch/TOM-TAT.md"
+    ],
+    "experiment_id": "EXP-304",
+    "feature_sources": {
+      "ohlcv": "recorded"
+    },
+    "hypothesis": "Top-4 coins by 21-day return, reselected weekly, to cut churn.",
+    "parameters": {
+      "adx_min": 20.0,
+      "btc_ma": 200,
+      "fast": 20,
+      "rank_lookback": 126,
+      "rebalance_bars": 42,
+      "slow": 100,
+      "stop_pct": 0.1,
+      "top_k": 4
+    },
+    "queue_order": 4,
+    "scenarios": [
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "base",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 0,
+        "stop_delay_bps": 0.0
+      },
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "delayed-stop",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 1,
+        "stop_delay_bps": 20.0
+      }
+    ],
+    "spec_hash": "6d7baef089ea886344b1df3c60186e9170b005a5037826079a4665de878c43f5",
+    "strategy_id": "baseline_concentrated",
+    "timeframe": "4h",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ADAUSDT",
+      "LTCUSDT"
+    ],
+    "version": 1
+  }
+]

@@ -532,6 +532,49 @@ def _baseline_turtle_combo_targets(
     return output
 
 
+def _baseline_concentrated_targets(
+    frames: Mapping[str, pd.DataFrame], universe: tuple[str, ...], parameters: Mapping[str, Any]
+) -> dict[str, pd.DataFrame]:
+    """Current-best EMA/ADX/BTC long signal, but capital is concentrated in at most
+    ``top_k`` coins ranked by trailing ``rank_lookback``-bar return.
+
+    Selection is recomputed every ``rebalance_bars`` bars from closed bars only;
+    a held coin is dropped immediately when its baseline signal turns off.
+    Each selected coin gets weight N/top_k, so total exposure never exceeds the
+    portfolio (sum of |target| <= N, enforced by the engine).
+    """
+
+    common = _require_bars(frames, universe)
+    baseline = _baseline_targets(
+        frames, universe, {key: parameters[key] for key in CURRENT_BEST_PARAMETERS}
+    )
+    top_k = int(parameters["top_k"])
+    lookback = int(parameters["rank_lookback"])
+    rebalance = int(parameters["rebalance_bars"])
+    if not 1 <= top_k <= len(universe):
+        raise StrategyCompileError("top_k must be between 1 and the universe size")
+    n = len(universe)
+    active = np.vstack([baseline[symbol]["target"].to_numpy(dtype=float) > 0 for symbol in universe])
+    closes = np.vstack([frames[symbol].loc[common, "close"].to_numpy(dtype=float) for symbol in universe])
+    momentum = np.full_like(closes, -np.inf)
+    momentum[:, lookback:] = closes[:, lookback:] / closes[:, :-lookback] - 1.0
+    chosen = np.zeros_like(closes, dtype=bool)
+    selected: set[int] = set()
+    for i in range(closes.shape[1]):
+        selected = {j for j in selected if active[j, i]}
+        if i % rebalance == 0 or not selected:
+            eligible = [j for j in range(n) if active[j, i] and np.isfinite(momentum[j, i])]
+            eligible.sort(key=lambda j: momentum[j, i], reverse=True)
+            selected = set(eligible[:top_k])
+        for j in selected:
+            chosen[j, i] = True
+    weight = n / top_k
+    return {
+        symbol: _target_frame(common, chosen[j].astype(float) * weight, parameters)
+        for j, symbol in enumerate(universe)
+    }
+
+
 @dataclass(frozen=True)
 class StrategyTemplate:
     strategy_id: str
@@ -652,6 +695,15 @@ STRATEGY_REGISTRY: dict[str, StrategyTemplate] = {
         {"ohlcv": SourceKind.RECORDED}, _baseline_turtle_combo_targets,
         "Current-best long-only trend combined with the long/short 55/20 Turtle sleeve.",
     ),
+
+    "baseline_concentrated": StrategyTemplate(
+        "baseline_concentrated",
+        {**CURRENT_BEST_PARAMETERS, "top_k": 4, "rank_lookback": 42, "rebalance_bars": 6},
+        frozenset(CURRENT_BEST_PARAMETERS) | frozenset({"top_k", "rank_lookback", "rebalance_bars"})
+        | _COMMON_RISK_PARAMETERS,
+        {"ohlcv": SourceKind.RECORDED}, _baseline_concentrated_targets,
+        "Current-best long signal with capital concentrated in the top-K momentum coins.",
+    ),
 }
 
 
@@ -684,7 +736,7 @@ def _validate_parameters(strategy_id: str, parameters: Mapping[str, Any]) -> dic
         raise StrategyCompileError(f"unsupported parameters: {', '.join(sorted(unknown))}")
     merged = dict(template.defaults)
     merged.update(parameters)
-    for name in ("fast", "slow", "btc_ma", "window", "regime", "lookback", "vol_window", "rebalance_bars"):
+    for name in ("fast", "slow", "btc_ma", "window", "regime", "lookback", "vol_window", "rebalance_bars", "rank_lookback"):
         if name in merged and int(merged[name]) < 2:
             raise StrategyCompileError(f"{name} must be at least two")
     for name in ("stop_pct", "target_pct"):

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import urllib.error
+import time
 import urllib.request
 import zipfile
 from dataclasses import dataclass
@@ -157,13 +158,21 @@ class BinanceArchiveClient:
 
     def _urlopen(self, url: str) -> bytes:
         request = urllib.request.Request(url, headers={"User-Agent": "trader-autoresearch/1.0"})
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                return response.read()
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                raise ArchiveNotFound(url) from exc
-            raise
+        # Retry transient CDN errors (429/5xx, network). Bytes are still checksum-verified.
+        for attempt in range(6):
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    return response.read()
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    raise ArchiveNotFound(url) from exc
+                if exc.code not in (429, 500, 502, 503, 504) or attempt == 5:
+                    raise
+            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                if attempt == 5:
+                    raise
+            time.sleep(min(60, 2 ** attempt * 2))
+        raise RuntimeError("unreachable")
 
     def _paths(self, resource: ArchiveResource) -> tuple[Path, Path]:
         folder = self.cache_dir / resource.dataset / resource.symbol

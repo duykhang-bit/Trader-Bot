@@ -1,0 +1,2 @@
+strategy,gross_pnl_usd,fees_usd,slippage_usd,funding_pnl_usd,liquidation_pnl_usd,net_pnl_usd,trade_count,wins,losses,win_rate_pct,profit_factor,average_win_usd,average_loss_usd
+current_best_ema_adx_btc,416.0716703621469,26.09559058225198,10.43823623290079,-33.0020104343377,0.0,346.5358331126565,747,292,455,39.08969210174029,1.7083329676317391,2.8622025486478453,-1.075224859543987

@@ -1,0 +1,13 @@
+{
+  "experiment_budget": 4,
+  "experiments_completed": 4,
+  "loop_complete": true,
+  "pending_experiments": [],
+  "phase": "FINALIZED",
+  "review_pending": null,
+  "run_id": "run-006",
+  "stop_reason": "budget_exhausted",
+  "terminal_verdict": "NO_CANDIDATE",
+  "updated_at": "2026-12-14T14:49:00.779060+00:00",
+  "validation_champion": null
+}

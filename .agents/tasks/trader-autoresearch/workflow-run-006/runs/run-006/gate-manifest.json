@@ -1,0 +1,27 @@
+{
+  "approval": "higher final-test profit and no worse drawdown when max_drawdown_pct is unset",
+  "baseline": "current_best_ema_adx_btc",
+  "blocking_checks": [
+    "lookahead",
+    "future_leakage",
+    "final_test_reuse",
+    "ruin",
+    "liquidation",
+    "cost_stress",
+    "delayed_stop_stress",
+    "outage_stress",
+    "parameter_stability",
+    "multiple_start_dates",
+    "paired_block_bootstrap",
+    "leave_one_symbol_out"
+  ],
+  "blocking_stress_limits": {
+    "liquidations": 0,
+    "max_drawdown_pct_exclusive": 46.0,
+    "minimum_equity_fraction_exclusive": 0.2
+  },
+  "max_drawdown_pct": null,
+  "multiple_start_policy": "three frozen final-split dates, each a fresh flat $200 simulation",
+  "registered_at": "2026-12-14T14:20:55.497249+00:00",
+  "rejected_drawdown_pct": 46.0
+}
