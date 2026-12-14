@@ -105,6 +105,7 @@ a{color:inherit;text-decoration:none}
   display:grid;place-items:center;color:#fff;font-weight:700}
 .brand b{display:block;font-size:15px}.brand small{color:var(--muted);font-size:12px}
 .tabs{flex:1;display:flex;justify-content:center;gap:4px}
+.tab.mob{display:none}
 .tab{padding:7px 16px;border-radius:999px;color:var(--muted);font-weight:600;cursor:pointer;border:0;background:none;font:inherit}
 .tab.on{background:var(--blue);color:#fff}
 .tab:not(.on):hover{background:var(--soft);color:var(--text)}
@@ -164,7 +165,42 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
   display:flex;justify-content:space-between;padding:6px 28px;font-size:12px;color:var(--muted)}
 .foot b{color:var(--text)}
 .toast{position:fixed;right:20px;bottom:44px;background:var(--text);color:var(--bg);padding:10px 16px;border-radius:10px;display:none}
-@media(max-width:1100px){.grid4{grid-template-columns:repeat(2,1fr)}.row,.row2{grid-template-columns:1fr}.tabs{display:none}}
+.row>*,.row2>*,.grid4>*{min-width:0}
+.tscroll{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:0 -4px;padding:0 4px}
+.tscroll table{min-width:560px}
+@media(max-width:1100px){
+  .grid4{grid-template-columns:repeat(2,1fr)}.row,.row2{grid-template-columns:1fr}
+  /* Menu không bị ẩn nữa: xuống hàng riêng, vuốt ngang được */
+  .top{flex-wrap:wrap;gap:8px 12px;padding:8px 16px}
+  .tabs{order:3;flex:1 1 100%;justify-content:flex-start;overflow-x:auto;-webkit-overflow-scrolling:touch;
+    scrollbar-width:none;padding-bottom:2px}
+  .tabs::-webkit-scrollbar{display:none}
+  .tab{flex:0 0 auto;padding:8px 14px}
+  .brand,.right{min-width:0}
+  main{padding:16px 16px 56px}
+}
+@media(max-width:640px){
+  body{font-size:13px}
+  .top{padding:8px 10px}
+  .brand small{display:none}
+  .right{gap:6px;margin-left:auto}
+  .right .btn{padding:6px 9px;font-size:12px}
+  .right a.btn{display:none}
+  .tab{padding:9px 14px;font-size:14px}
+  .tab.mob{display:inline-block}
+  main{padding:12px 10px 60px}
+  .hero{flex-direction:column;align-items:flex-start;gap:10px;padding:12px 14px}
+  .hero .meta{flex-wrap:wrap;gap:8px}
+  .grid4{gap:10px}
+  .card{padding:12px 12px;border-radius:12px}
+  .kpi .val{font-size:22px}
+  .donut{flex-direction:column;align-items:stretch;gap:10px}.donut svg{align-self:center}
+  .head{flex-wrap:wrap;gap:8px}
+  th,td{padding:7px 8px}
+  .foot{padding:6px 10px;font-size:11px;flex-wrap:wrap;gap:4px}
+  .toast{left:10px;right:10px;bottom:52px}
+  .controls-frame{min-height:700px}
+}
 </style>
 </head>
 <body>
@@ -175,6 +211,7 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
     <button class="tab" data-v="positions">Positions</button>
     <button class="tab" data-v="lab">Strategy Lab</button>
     <button class="tab" data-v="controls">Điều khiển</button>
+    <a class="tab mob" href="/logout">Đăng xuất</a>
   </nav>
   <div class="right">
     <button id="theme" class="btn" title="Đổi giao diện sáng/tối">🌙 Tối</button>
@@ -218,8 +255,8 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
     <div class="row2">
       <div class="card">
         <div class="head"><div><h3>Lệnh đóng gần đây</h3><div class="sub">15 chu kỳ mới nhất</div></div></div>
-        <table><thead><tr><th>Coin</th><th>Side</th><th>Entry</th><th>Close</th><th>PnL</th><th>Thời gian</th></tr></thead>
-          <tbody id="trades"></tbody></table>
+        <div class="tscroll"><table><thead><tr><th>Coin</th><th>Side</th><th>Entry</th><th>Close</th><th>PnL</th><th>Thời gian</th></tr></thead>
+          <tbody id="trades"></tbody></table></div>
       </div>
       <div class="card">
         <div class="head"><div><h3>PnL theo ngày</h3><div class="sub">7 ngày gần nhất</div></div><span class="chip live">● LIVE</span></div>
@@ -233,14 +270,14 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
     <div class="card" style="margin-bottom:16px">
       <div class="head"><div><h3>Vị thế đang mở</h3><div class="sub">Giá mark và PnL chưa chốt</div></div>
         <button class="btn sm danger" id="close-all">Đóng tất cả</button></div>
-      <table><thead><tr><th>Coin</th><th>Side</th><th>Qty</th><th>Entry</th><th>Mark</th><th>Lev</th><th>PnL</th><th>%</th><th style="text-align:right">Thao tác</th></tr></thead>
-        <tbody id="positions"></tbody></table>
+      <div class="tscroll"><table><thead><tr><th>Coin</th><th>Side</th><th>Qty</th><th>Entry</th><th>Mark</th><th>Lev</th><th>PnL</th><th>%</th><th style="text-align:right">Thao tác</th></tr></thead>
+        <tbody id="positions"></tbody></table></div>
     </div>
     <div class="card">
       <div class="head"><div><h3>Lệnh chờ</h3><div class="sub">Pending orders trên sàn</div></div>
         <button class="btn sm danger" id="cancel-all">Hủy tất cả</button></div>
-      <table><thead><tr><th>Coin</th><th>Side</th><th>Type</th><th>Giá</th><th>Qty</th><th style="text-align:right">Thao tác</th></tr></thead>
-        <tbody id="pending"></tbody></table>
+      <div class="tscroll"><table><thead><tr><th>Coin</th><th>Side</th><th>Type</th><th>Giá</th><th>Qty</th><th style="text-align:right">Thao tác</th></tr></thead>
+        <tbody id="pending"></tbody></table></div>
     </div>
   </div>
 
@@ -257,8 +294,8 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
     <div class="row2">
       <div class="card">
         <div class="head"><div><h3>Xếp hạng chiến lược (out-of-sample)</h3><div class="sub" id="lab-sub"></div></div></div>
-        <table><thead><tr><th>Chiến lược</th><th>Lợi nhuận TEST</th><th>CAGR</th><th>Win rate</th><th>Profit factor</th><th>Max DD</th><th>Sharpe</th><th>Lệnh</th></tr></thead>
-          <tbody id="lab-table"></tbody></table>
+        <div class="tscroll"><table><thead><tr><th>Chiến lược</th><th>Lợi nhuận TEST</th><th>CAGR</th><th>Win rate</th><th>Profit factor</th><th>Max DD</th><th>Sharpe</th><th>Lệnh</th></tr></thead>
+          <tbody id="lab-table"></tbody></table></div>
       </div>
       <div class="card">
         <div class="head"><div><h3>Chiến lược tốt nhất</h3><div class="sub" id="best-sub"></div></div></div>
