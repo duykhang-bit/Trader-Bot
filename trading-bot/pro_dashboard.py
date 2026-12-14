@@ -307,7 +307,7 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
       </div>
       <div class="card">
         <div class="head"><div><h3 id="ap-bt-title">Backtest</h3><div class="sub" id="ap-bt-sub"></div></div></div>
-        <div class="tscroll"><table><thead><tr><th id="ap-bt-k">Đòn bẩy</th><th>Lợi nhuận</th><th>Max DD</th></tr></thead><tbody id="ap-bt"></tbody></table></div>
+        <div class="tscroll"><table style="min-width:0"><thead><tr><th id="ap-bt-k">Đòn bẩy</th><th>Lợi nhuận</th><th>Max DD</th></tr></thead><tbody id="ap-bt"></tbody></table></div>
         <div class="sub" style="margin-top:8px" id="ap-bt-note"></div>
       </div>
     </div>
