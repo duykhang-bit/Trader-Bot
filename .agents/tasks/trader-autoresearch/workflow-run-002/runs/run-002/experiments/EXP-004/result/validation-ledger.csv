@@ -1,0 +1,1 @@
+timestamp,event,symbol,strategy,side,quantity,price,notional,gross_pnl,fees,slippage,funding_pnl,liquidation_pnl,net_pnl,equity_after,reason,leverage

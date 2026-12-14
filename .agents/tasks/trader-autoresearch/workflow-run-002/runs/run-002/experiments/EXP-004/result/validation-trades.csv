@@ -1,0 +1,1 @@
+symbol,strategy,side,entry_time,exit_time,entry_price,exit_price,quantity,gross_pnl,fees,slippage,funding_pnl,liquidation_pnl,net_pnl,return_on_margin_pct,reason,leverage

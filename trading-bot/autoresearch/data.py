@@ -122,6 +122,8 @@ class ArchiveResource:
                 raise ValueError("metrics archives are daily and require a day")
             return f"{self.symbol}-metrics-{self.year}-{self.month:02d}-{self.day:02d}.zip"
         stamp = f"{self.year}-{self.month:02d}"
+        if self.day is not None:
+            stamp = f"{stamp}-{self.day:02d}"
         if self.dataset == "fundingRate":
             return f"{self.symbol}-fundingRate-{stamp}.zip"
         if not self.interval:
@@ -132,9 +134,10 @@ class ArchiveResource:
     def relative_url(self) -> str:
         if self.dataset == "metrics":
             return f"daily/metrics/{self.symbol}/{self.filename}"
+        frequency = "daily" if self.day is not None else "monthly"
         if self.dataset == "fundingRate":
-            return f"monthly/{self.dataset}/{self.symbol}/{self.filename}"
-        return f"monthly/{self.dataset}/{self.symbol}/{self.interval}/{self.filename}"
+            return f"{frequency}/{self.dataset}/{self.symbol}/{self.filename}"
+        return f"{frequency}/{self.dataset}/{self.symbol}/{self.interval}/{self.filename}"
 
 
 class BinanceArchiveClient:
@@ -191,6 +194,34 @@ class BinanceArchiveClient:
         self._write_create_once_or_equal(archive_path, payload)
         self._write_create_once_or_equal(checksum_path, checksum_payload)
         return archive_path
+
+    def verified_archive_metadata(
+        self, resource: ArchiveResource, offline: bool = True
+    ) -> dict[str, Any]:
+        """Describe one checksum-verified archive without weakening TLS validation."""
+
+        archive_path = self.fetch(resource, offline=offline)
+        _, checksum_path = self._paths(resource)
+        expected = parse_checksum(checksum_path.read_bytes())
+        actual = sha256_file(archive_path)
+        if actual != expected:
+            raise DataIntegrityError(f"cached checksum mismatch for {archive_path}")
+        with zipfile.ZipFile(archive_path) as archive:
+            members = [name for name in archive.namelist() if not name.endswith("/")]
+        if len(members) != 1:
+            raise DataIntegrityError(f"expected one CSV member in {archive_path}")
+        url = f"{self.base_url}/{resource.relative_url}"
+        return {
+            "url": url,
+            "checksum_url": f"{url}.CHECKSUM",
+            "archive_filename": resource.filename,
+            "archive_member": members[0],
+            "archive_path": str(archive_path.resolve()),
+            "checksum_path": str(checksum_path.resolve()),
+            "archive_sha256": actual,
+            "checksum_sha256": expected,
+            "checksum_file_sha256": sha256_file(checksum_path),
+        }
 
     @staticmethod
     def _write_create_once_or_equal(path: Path, payload: bytes) -> None:
@@ -255,20 +286,27 @@ def read_kline_zip(path: str | Path) -> pd.DataFrame:
 
 def read_funding_zip(path: str | Path) -> pd.DataFrame:
     rows = _rows_from_zip(path)
+    columns = ("funding_time", "funding_rate", "funding_interval_hours")
     if not rows:
-        return pd.DataFrame(columns=("funding_time", "funding_rate")).set_index("funding_time", drop=False)
+        return pd.DataFrame(columns=columns).set_index("funding_time", drop=False)
     header: list[str] | None = None
     if not rows[0][0].strip().lstrip("-").isdigit():
         header = [value.strip().lower() for value in rows.pop(0)]
-    records: list[tuple[pd.Timestamp, float]] = []
+    records: list[tuple[pd.Timestamp, float, float]] = []
     for row in rows:
         if header:
             time_index = next((i for i, key in enumerate(header) if "time" in key), 0)
             rate_index = next((i for i, key in enumerate(header) if "rate" in key), len(row) - 1)
+            interval_index = next(
+                (i for i, key in enumerate(header) if "interval" in key), None
+            )
         else:
-            time_index, rate_index = 0, len(row) - 1
-        records.append((_normalize_epoch(row[time_index]), float(row[rate_index])))
-    frame = pd.DataFrame(records, columns=("funding_time", "funding_rate"))
+            time_index, rate_index, interval_index = 0, len(row) - 1, None
+        interval = float(row[interval_index]) if interval_index is not None else float("nan")
+        records.append(
+            (_normalize_epoch(row[time_index]), float(row[rate_index]), interval)
+        )
+    frame = pd.DataFrame(records, columns=columns)
     frame = frame.sort_values("funding_time")
     if frame["funding_time"].duplicated(keep=False).any():
         raise DataIntegrityError("duplicate funding timestamps")
@@ -300,6 +338,129 @@ def concatenate_archives(frames: Iterable[pd.DataFrame], timestamp_column: str) 
     if duplicates.any():
         raise DataIntegrityError("duplicate timestamps across monthly archives")
     return result.set_index(timestamp_column, drop=False)
+
+
+def audit_funding_settlements(
+    funding: Mapping[str, pd.DataFrame],
+    requested_start: str | datetime | pd.Timestamp,
+    requested_cutoff: str | datetime | pd.Timestamp,
+) -> list[dict[str, Any]]:
+    """Fail closed when archived funding cadence leaves a settlement unaccounted for."""
+
+    start = pd.Timestamp(requested_start)
+    start = start.tz_localize("UTC") if start.tzinfo is None else start.tz_convert("UTC")
+    cutoff = pd.Timestamp(requested_cutoff)
+    cutoff = cutoff.tz_localize("UTC") if cutoff.tzinfo is None else cutoff.tz_convert("UTC")
+    end_exclusive = (
+        cutoff + pd.Timedelta(days=1)
+        if isinstance(requested_cutoff, str) and len(requested_cutoff) == 10
+        else cutoff
+    )
+    tolerance = pd.Timedelta(minutes=1)
+    evidence: list[dict[str, Any]] = []
+    failed: list[str] = []
+    for symbol, raw in sorted(funding.items()):
+        missing: list[pd.Timestamp] = []
+        reasons: list[str] = []
+        if raw is None or raw.empty:
+            reasons.append("no recorded funding settlements")
+            frame = pd.DataFrame()
+        else:
+            frame = raw.reset_index(drop=True).copy()
+        required = {"funding_time", "funding_rate", "funding_interval_hours"}
+        if not frame.empty and required.difference(frame.columns):
+            reasons.append(
+                "missing columns: " + ", ".join(sorted(required.difference(frame.columns)))
+            )
+        if not reasons:
+            frame["funding_time"] = pd.to_datetime(frame["funding_time"], utc=True)
+            frame = frame.sort_values("funding_time")
+            if frame["funding_time"].duplicated(keep=False).any():
+                reasons.append("duplicate settlement timestamps")
+            rates = pd.to_numeric(frame["funding_rate"], errors="coerce")
+            intervals = pd.to_numeric(frame["funding_interval_hours"], errors="coerce")
+            if rates.isna().any() or not np.isfinite(rates.to_numpy()).all():
+                reasons.append("non-finite funding rate")
+            if (
+                intervals.isna().any()
+                or not np.isfinite(intervals.to_numpy()).all()
+                or (intervals <= 0).any()
+            ):
+                reasons.append("missing or invalid funding_interval_hours metadata")
+            frame = frame.loc[
+                (frame["funding_time"] >= start - tolerance)
+                & (frame["funding_time"] < end_exclusive)
+            ].copy()
+            if frame.empty:
+                reasons.append("no settlements inside requested coverage")
+        if not reasons:
+            normalized = pd.DatetimeIndex(frame["funding_time"]).round("1s")
+            intervals = pd.to_numeric(
+                frame["funding_interval_hours"], errors="raise"
+            ).to_numpy(dtype=float)
+            if abs(normalized[0] - start) > tolerance:
+                cursor = start
+                while cursor < normalized[0] - tolerance:
+                    missing.append(cursor)
+                    cursor += pd.Timedelta(hours=float(intervals[0]))
+                reasons.append("first settlement does not cover requested start")
+            for index in range(1, len(normalized)):
+                step = pd.Timedelta(hours=float(intervals[index]))
+                expected = normalized[index - 1] + step
+                while expected < normalized[index] - tolerance:
+                    missing.append(expected)
+                    expected += step
+                if abs(normalized[index] - expected) > tolerance:
+                    reasons.append(
+                        f"cadence mismatch before {normalized[index].isoformat()}"
+                    )
+            cursor = normalized[-1] + pd.Timedelta(hours=float(intervals[-1]))
+            while cursor < end_exclusive - tolerance:
+                missing.append(cursor)
+                cursor += pd.Timedelta(hours=float(intervals[-1]))
+            if missing:
+                reasons.append("one or more archived funding settlements are missing")
+        missing = sorted(set(value.round("1s") for value in missing))
+        row = {
+            "dataset": "funding_rate",
+            "symbol": symbol,
+            "rows": int(len(frame)),
+            "coverage_start": (
+                pd.Timestamp(frame.iloc[0]["funding_time"]).isoformat()
+                if len(frame) else None
+            ),
+            "coverage_end": (
+                pd.Timestamp(frame.iloc[-1]["funding_time"]).isoformat()
+                if len(frame) else None
+            ),
+            "interval_hours": (
+                sorted(
+                    set(
+                        float(value)
+                        for value in pd.to_numeric(
+                            frame.get("funding_interval_hours", pd.Series(dtype=float)),
+                            errors="coerce",
+                        ).dropna()
+                    )
+                )
+                if len(frame) else []
+            ),
+            "missing_count": len(missing),
+            "missing_timestamps": [value.isoformat() for value in missing],
+            "status": "COMPLETE" if not reasons else "INVALID",
+            "reasons": reasons,
+        }
+        evidence.append(row)
+        if reasons:
+            timestamps = ", ".join(row["missing_timestamps"]) or "none enumerated"
+            failed.append(
+                f"{symbol}: missing=[{timestamps}]; reasons={'; '.join(reasons)}"
+            )
+    if failed:
+        raise DataIntegrityError(
+            "funding settlement coverage failed closed: " + " | ".join(failed)
+        )
+    return evidence
 
 
 def interval_timedelta(interval: str) -> pd.Timedelta:

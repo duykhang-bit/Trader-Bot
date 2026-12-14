@@ -8,7 +8,7 @@ The immutable run is under `.agents/tasks/trader-autoresearch/runs/<run-id>/`. R
 
 ## Historical inputs
 
-The downloader uses the official Binance USD-M monthly public archive and verifies every ZIP against its adjacent `.CHECKSUM` SHA-256 file before parsing it.
+The downloader uses official Binance USD-M monthly public archives and verifies every ZIP against its adjacent `.CHECKSUM` SHA-256 file before parsing it. The two documented monthly mark-price holes are repaired only from the checksum-verified daily `markPriceKlines` archives for every registered symbol on 2023-02-24 and 2026-06-29. The merge inserts missing timestamps only and records URL, archive/member identity, archive and checksum hashes, UTC coverage, and inserted timestamps in the immutable run provenance. It never substitutes REST, trade klines, index-price klines, or synthetic bars.
 
 | Input | Historical class | Use |
 | --- | --- | --- |
@@ -21,7 +21,7 @@ The downloader uses the official Binance USD-M monthly public archive and verifi
 | OI liquidation zones | estimated | scenario estimate, never recorded liquidation events |
 | Historical order book and force-liquidation stream | unavailable unless separately recorded live | prohibited from backfilling or invention |
 
-Every symbol must cover every hourly timestamp from the exact requested start through the interval-aligned last bar of the complete cutoff. The manifest records requested and observed boundaries so synchronized leading or trailing omissions cannot disappear inside a shorter common overlap. A checksum error, duplicate, missing bar, non-finite price, or mismatched trade/mark universe fails closed. The common cutoff and 60/20/20 chronological train/validation/final-test boundaries are frozen in `manifest.json`. Separate cache files are written per split so experiment commands never open a file containing final-test rows.
+Every symbol must cover every hourly timestamp from the exact requested start through the interval-aligned last bar of the complete cutoff. The manifest records requested and observed boundaries so synchronized leading or trailing omissions cannot disappear inside a shorter common overlap. A checksum error, duplicate, missing bar, non-finite price, or mismatched trade/mark universe fails closed. Archived `funding_interval_hours` metadata is preserved; every symbol's start, end, cadence, and missing settlements are audited before a benchmark can run. A missing settlement fails closed and is never converted to a zero funding cash flow. The common cutoff and 60/20/20 chronological train/validation/final-test boundaries are frozen in `manifest.json`. Separate cache files are written per split so experiment commands never open a file containing final-test rows.
 
 ## Reproduction commands
 
@@ -31,26 +31,26 @@ Run all commands from:
 C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\trading-bot
 ```
 
-Use `py -3` on Windows. Example run setup:
+Use `py -3` on Windows. The root report mirrors remain create-once, so each valid launch currently requires a fresh empty artifact root; immutable run authority remains under that root's `runs/<run-id>/`. Reusing an artifact root is a recorded known limitation, not permission to delete or overwrite an earlier run. Example run setup:
 
 ```powershell
 py -3 -m autoresearch.cli prepare `
-  --artifact-root "C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\.agents\tasks\trader-autoresearch" `
-  --run-id run-001 `
+  --artifact-root "C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\.agents\tasks\trader-autoresearch\workflow-run-002" `
+  --run-id run-002 `
   --data-cutoff 2026-11-30 `
   --experiment-budget 5 `
   --max-drawdown-pct unset
 
 py -3 -m autoresearch.cli benchmark `
-  --artifact-root "C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\.agents\tasks\trader-autoresearch" `
-  --run-id run-001
+  --artifact-root "C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\.agents\tasks\trader-autoresearch\workflow-run-002" `
+  --run-id run-002
 ```
 
 The saved workflow then repeats these commands sequentially. Each `experiment` must finish before its independent `review` begins:
 
 ```powershell
-py -3 -m autoresearch.cli experiment --artifact-root "C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\.agents\tasks\trader-autoresearch" --run-id run-001
-py -3 -m autoresearch.cli review --artifact-root "C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\.agents\tasks\trader-autoresearch" --run-id run-001
+py -3 -m autoresearch.cli experiment --artifact-root "C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\.agents\tasks\trader-autoresearch\workflow-run-002" --run-id run-002
+py -3 -m autoresearch.cli review --artifact-root "C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\.agents\tasks\trader-autoresearch\workflow-run-002" --run-id run-002
 ```
 
 The queue and budget are fixed before results. The budget is clamped to one through five. `experiment` takes only the first pending frozen spec, registers and hashes it before simulation, and reads train/validation split files only. `review` preserves rejected experiments and promotes only a genuine validation Pareto improvement over the current champion. The loop stops normally for budget exhaustion or queue exhaustion. A malformed state, unmatched pending review, or five-iteration fail-safe pauses for review.
@@ -58,17 +58,17 @@ The queue and budget are fixed before results. The budget is clamped to one thro
 Only the independent final reviewer may run:
 
 ```powershell
-py -3 -m autoresearch.cli finalize --artifact-root "C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\.agents\tasks\trader-autoresearch" --run-id run-001
+py -3 -m autoresearch.cli finalize --artifact-root "C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\.agents\tasks\trader-autoresearch\workflow-run-002" --run-id run-002
 ```
 
-`finalize` creates `final/final-read-receipt.json` before consuming the final split. A second call fails because both the final directory and receipt are immutable. It evaluates the locked champion, current-best baseline, and equal-weight buy-and-hold over identical final rows. It writes the canonical gate and optional accepted handoff under the sealed run, records their hashes in `terminal-manifest.json`, and writes root copies only as report mirrors.
+`finalize` reconstructs every ordered independent review from the frozen queue, registered specs, result hashes, and recomputed validation decisions. It rejects any disagreement with mutable `research-state.json`, writes `validation-champion-lock.json`, and binds that lock before creating the final-read receipt. It then creates `final/final-read-receipt.json` before consuming the final split. A second call fails because both the final directory and receipt are immutable. It evaluates the locked champion, current-best baseline, and equal-weight buy-and-hold over identical final rows. It writes the canonical gate and optional accepted handoff under the sealed run, records their hashes in `terminal-manifest.json`, and writes root copies only as report mirrors.
 
 Render and verify without network access:
 
 ```powershell
-py -3 -m autoresearch.cli render --artifact-root "C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\.agents\tasks\trader-autoresearch" --run-id run-001
-py -3 -m autoresearch.cli verify --artifact-root "C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\.agents\tasks\trader-autoresearch" --run-id run-001
-py -3 -m autoresearch.cli replay --artifact-root "C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\.agents\tasks\trader-autoresearch" --run-id run-001 --offline
+py -3 -m autoresearch.cli render --artifact-root "C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\.agents\tasks\trader-autoresearch\workflow-run-002" --run-id run-002
+py -3 -m autoresearch.cli verify --artifact-root "C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\.agents\tasks\trader-autoresearch\workflow-run-002" --run-id run-002
+py -3 -m autoresearch.cli replay --artifact-root "C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\.agents\tasks\trader-autoresearch\workflow-run-002" --run-id run-002 --offline
 ```
 
 `verify` checks cached-source hashes, preregistration/result hashes, immutable run checksums, ledger-derived summaries, the recomputed final gate, every spec/validation/final-evidence binding, one-time final access, report regeneration, and the accepted-candidate invariant. `replay --offline` recomputes train/validation evaluations and verifies sealed final ledgers, summaries, terminal hashes, and reports without reopening final-test cache rows or contacting Binance.

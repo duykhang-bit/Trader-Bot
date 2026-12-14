@@ -1,0 +1,355 @@
+[
+  {
+    "citations": [
+      "Moskowitz, Ooi, Pedersen (2012), Time Series Momentum"
+    ],
+    "experiment_id": "EXP-001",
+    "feature_sources": {
+      "ohlcv": "recorded"
+    },
+    "hypothesis": "A multi-horizon CTA trend signal with volatility targeting may improve the current-best validation profit without increasing drawdown.",
+    "parameters": {
+      "long_only": true,
+      "lookbacks": [
+        20,
+        60,
+        120
+      ],
+      "stop_pct": 0.08,
+      "vol_target": 0.4,
+      "vol_window": 30
+    },
+    "queue_order": 1,
+    "scenarios": [
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "base",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 0,
+        "stop_delay_bps": 0.0
+      },
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "delayed-stop",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 1,
+        "stop_delay_bps": 20.0
+      }
+    ],
+    "spec_hash": "504784fa54040436b04a8e3e7c10076971fd7c26c3033869ecd56be836839ce6",
+    "strategy_id": "cta_vol_target",
+    "timeframe": "4h",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ADAUSDT",
+      "LTCUSDT"
+    ],
+    "version": 1
+  },
+  {
+    "citations": [
+      "Jegadeesh and Titman (1993), Returns to Buying Winners and Selling Losers"
+    ],
+    "experiment_id": "EXP-002",
+    "feature_sources": {
+      "ohlcv": "recorded"
+    },
+    "hypothesis": "Cross-sectional momentum with fixed weekly ranks may diversify the current-best trend baseline.",
+    "parameters": {
+      "long_short": false,
+      "lookback": 42,
+      "rebalance_bars": 42,
+      "stop_pct": 0.08,
+      "top": 2
+    },
+    "queue_order": 2,
+    "scenarios": [
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "base",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 0,
+        "stop_delay_bps": 0.0
+      },
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "delayed-stop",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 1,
+        "stop_delay_bps": 20.0
+      }
+    ],
+    "spec_hash": "9cc83550d25358b98d6cb960c19813b5883fb70a5cf3de368e74aecb4a1c1c4f",
+    "strategy_id": "cross_sectional_momentum",
+    "timeframe": "4h",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ADAUSDT",
+      "LTCUSDT"
+    ],
+    "version": 1
+  },
+  {
+    "citations": [
+      "Repository RSI/Bollinger mean-reversion capabilities; preregistered causal variant"
+    ],
+    "experiment_id": "EXP-003",
+    "feature_sources": {
+      "ohlcv": "recorded"
+    },
+    "hypothesis": "Trend-regime mean reversion may reduce losing trend months without relying on future bars.",
+    "parameters": {
+      "entry_z": 2.0,
+      "regime": 200,
+      "stop_pct": 0.05,
+      "target_pct": 0.075,
+      "window": 20
+    },
+    "professional_method_note": "Mean reversion is gated by a long-term trend regime.",
+    "queue_order": 3,
+    "scenarios": [
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "base",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 0,
+        "stop_delay_bps": 0.0
+      },
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "delayed-stop",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 1,
+        "stop_delay_bps": 20.0
+      }
+    ],
+    "spec_hash": "d76558bc0d40addac2f629c9f1862d7f4fb3c921c6ed6dc337a5edafa21464d9",
+    "strategy_id": "trend_mean_reversion",
+    "timeframe": "4h",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ADAUSDT",
+      "LTCUSDT"
+    ],
+    "version": 1
+  },
+  {
+    "citations": [
+      "Binance archived kline taker-buy fields; trading-bot/quant_orderflow.py"
+    ],
+    "experiment_id": "EXP-004",
+    "feature_sources": {
+      "ohlcv": "recorded",
+      "recorded_taker_flow": "recorded"
+    },
+    "hypothesis": "Recorded taker-buy pressure may filter weak current-best entries and improve net validation profit after costs.",
+    "parameters": {
+      "adx_min": 20.0,
+      "btc_ma": 200,
+      "fast": 20,
+      "filters": [
+        "recorded_taker_flow"
+      ],
+      "flow_ratio": 0.55,
+      "flow_window": 20,
+      "slow": 100,
+      "stop_pct": 0.08
+    },
+    "queue_order": 4,
+    "scenarios": [
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "base",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 0,
+        "stop_delay_bps": 0.0
+      },
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "delayed-stop",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 1,
+        "stop_delay_bps": 20.0
+      }
+    ],
+    "spec_hash": "4512fdc79db4dd8785e41d2c3ba46c66b4f24897c5966cb6e0ac1da68eae4c7c",
+    "strategy_id": "combined_systematic",
+    "timeframe": "4h",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ADAUSDT",
+      "LTCUSDT"
+    ],
+    "version": 1
+  },
+  {
+    "citations": [
+      "trading-bot/quant_volume_profile.py",
+      "trading-bot/mss_engine.py",
+      "trading-bot/liquidity_engine.py"
+    ],
+    "experiment_id": "EXP-005",
+    "feature_sources": {
+      "liquidity_sweep": "ohlcv_proxy",
+      "market_structure_shift": "ohlcv_proxy",
+      "ohlcv": "recorded",
+      "volume_profile": "ohlcv_proxy"
+    },
+    "hypothesis": "OHLCV volume-profile and candle liquidity/MSS proxies may remove late trend entries without claiming historical depth data.",
+    "parameters": {
+      "adx_min": 20.0,
+      "btc_ma": 200,
+      "fast": 20,
+      "filters": [
+        "volume_profile",
+        "liquidity_mss"
+      ],
+      "mss_lookback": 20,
+      "slow": 100,
+      "stop_pct": 0.08,
+      "vp_window": 50
+    },
+    "queue_order": 5,
+    "scenarios": [
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "base",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 0,
+        "stop_delay_bps": 0.0
+      },
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "delayed-stop",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 1,
+        "stop_delay_bps": 20.0
+      }
+    ],
+    "spec_hash": "e17ac1f9eb6422e794eac495e9db242394ef63f9950a5134847bd76b4dae0777",
+    "strategy_id": "combined_systematic",
+    "timeframe": "4h",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ADAUSDT",
+      "LTCUSDT"
+    ],
+    "version": 1
+  },
+  {
+    "citations": [
+      "Professional cash-and-carry method; no unrecorded spot hedge may be invented"
+    ],
+    "experiment_id": "INELIGIBLE-FUNDING-CARRY",
+    "hypothesis": "Delta-neutral funding carry is suitable only with synchronized recorded spot prices, spot fees, and borrow/capital costs.",
+    "queue_order": 6,
+    "status": "ineligible-unless-recorded-spot-hedge-exists",
+    "strategy_id": "funding_carry"
+  },
+  {
+    "experiment_id": "INELIGIBLE-HISTORICAL-DEPTH",
+    "feature_sources": {
+      "archived_oi_zone": "estimated",
+      "force_liquidation_events": "unavailable",
+      "historical_orderbook": "unavailable"
+    },
+    "hypothesis": "Order-book walls and force-liquidation zones cannot be backfilled from OHLCV.",
+    "queue_order": 7,
+    "status": "unavailable"
+  }
+]

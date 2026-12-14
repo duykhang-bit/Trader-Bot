@@ -528,6 +528,34 @@ class PortfolioSimulator:
                 if not settlements.empty and timestamp in settlements.index:
                     apply_funding(symbol, settlements.loc[[timestamp]], bar_index)
 
+            # A carried position already beyond liquidation at the mark open is
+            # liquidated before an outage, delayed stop, rebalance, or signal exit.
+            for symbol in list(positions):
+                position = positions[symbol]
+                mark_open = float(marks_by_symbol[symbol].loc[timestamp, "open"])
+                trade_open = float(trades_by_symbol[symbol].loc[timestamp, "open"])
+                if not np.isfinite(mark_open) or not np.isfinite(trade_open):
+                    continue
+                liquidation_gap = (
+                    mark_open <= position.liquidation_price
+                    if position.direction > 0
+                    else mark_open >= position.liquidation_price
+                )
+                if liquidation_gap:
+                    fill_price = (
+                        min(trade_open, position.liquidation_price)
+                        if position.direction > 0
+                        else max(trade_open, position.liquidation_price)
+                    )
+                    close_position(
+                        symbol,
+                        timestamp,
+                        fill_price,
+                        "mark_price_liquidation",
+                        liquidation=True,
+                    )
+                    blocked[symbol] = True
+
             # Missing data is an explicit outage scenario, never silently forward-filled.
             invalid_symbols = []
             for symbol in symbols:

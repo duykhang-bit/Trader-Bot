@@ -1,0 +1,20 @@
+[
+  {
+    "candidate_id": "current-best",
+    "is_baseline": true,
+    "liquidation_count": 0,
+    "max_drawdown_pct": 15.958860580708329,
+    "pareto_efficient": true,
+    "profit_usd": 16.59207536425407,
+    "ruined": false
+  },
+  {
+    "candidate_id": "buy-and-hold",
+    "is_baseline": false,
+    "liquidation_count": 0,
+    "max_drawdown_pct": 43.48850998731662,
+    "pareto_efficient": false,
+    "profit_usd": -48.765702697549244,
+    "ruined": false
+  }
+]

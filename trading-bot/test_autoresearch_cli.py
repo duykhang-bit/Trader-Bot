@@ -9,12 +9,120 @@ import numpy as np
 import pandas as pd
 
 import autoresearch.cli as cli
-from autoresearch.artifacts import ArtifactIntegrityError, hash_payload
+from autoresearch.artifacts import (
+    ArtifactIntegrityError,
+    ArtifactStore,
+    hash_payload,
+    sha256_file,
+    write_json_create_once,
+)
+from autoresearch.gate import validation_promotion
 from autoresearch.model import ExecutionScenario, ExperimentSpec, SourceKind, SplitName
 from autoresearch.strategies import CURRENT_BEST_UNIVERSE
 
 
 class AutoResearchCliIntegrationTests(unittest.TestCase):
+    def test_champion_is_derived_from_ordered_reviews_not_mutable_state(self):
+        spec = ExperimentSpec(
+            experiment_id="EXP-001",
+            hypothesis="A preregistered validation improvement.",
+            strategy_id="buy_and_hold_equal_weight",
+            parameters={},
+            universe=("BTCUSDT",),
+            timeframe="1h",
+            feature_sources={"ohlcv": SourceKind.RECORDED},
+            scenarios=(ExecutionScenario(),),
+        )
+        hypothesis = spec.to_dict()
+        hypothesis.update({"queue_order": 1, "spec_hash": spec.spec_hash})
+        baseline = {
+            "summary": {
+                "profit_usd": 1.0,
+                "max_drawdown_pct": 10.0,
+                "ruined": False,
+                "liquidation_count": 0,
+            }
+        }
+        candidate = {
+            "summary": {
+                "profit_usd": 10.0,
+                "max_drawdown_pct": 5.0,
+                "ruined": False,
+                "liquidation_count": 0,
+            }
+        }
+        healthy = {
+            "starting_equity_usd": 200.0,
+            "minimum_equity_usd": 190.0,
+            "profit_usd": 2.0,
+            "max_drawdown_pct": 5.0,
+            "near_ruin": False,
+            "ruined": False,
+            "liquidation_count": 0,
+        }
+        result = {
+            "experiment_id": spec.experiment_id,
+            "spec_hash": spec.spec_hash,
+            "validation": candidate,
+            "validation_stress": [
+                {**healthy, "scenario": "double-cost"},
+                {**healthy, "scenario": "delayed-stop"},
+                {
+                    **healthy,
+                    "scenario": "synchronized-outage",
+                    "exercised": True,
+                    "failed_stop_outage_events": 1,
+                },
+            ],
+            "final_test_accessed": False,
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            store = ArtifactStore(temporary, "ordered-review")
+            store.initialize_run(
+                {"run_id": "ordered-review", "experiment_budget": 1},
+                [hypothesis],
+                {},
+            )
+            benchmark = store.run_dir / "benchmark" / "current-best" / "validation"
+            benchmark.mkdir(parents=True)
+            write_json_create_once(benchmark / "metrics.json", baseline)
+            store.register_experiment(spec)
+            store.write_experiment_results(spec.experiment_id, result)
+            result_path = store.experiments_dir / spec.experiment_id / "result" / "metrics.json"
+            stored_result = json.loads(result_path.read_text(encoding="utf-8"))
+            decision = validation_promotion(
+                stored_result["validation"],
+                baseline,
+                cli._validation_review_audit(stored_result),
+            )
+            write_json_create_once(
+                store.experiments_dir / spec.experiment_id / "review.json",
+                {
+                    **decision.to_dict(),
+                    "spec_hash": spec.spec_hash,
+                    "metrics_sha256": sha256_file(result_path),
+                    "reviewer_role": "independent_experiment_reviewer",
+                },
+            )
+            forged_state = {
+                "run_id": "ordered-review",
+                "phase": "READY_FOR_FINAL",
+                "experiment_budget": 1,
+                "experiments_completed": 1,
+                "pending_experiments": [],
+                "review_pending": None,
+                "validation_champion": "FORGED",
+                "loop_complete": True,
+            }
+            chain = cli._derive_review_chain(store)
+            self.assertEqual(chain["champion_id"], spec.experiment_id)
+            with self.assertRaisesRegex(
+                ArtifactIntegrityError, "validation_champion"
+            ):
+                cli._reconcile_review_state(
+                    forged_state, chain, require_terminal=True
+                )
+
     def test_offline_valid_data_run_replays_without_final_cache_access(self):
         start = "2024-01-01"
         cutoff = "2024-06-30"
@@ -40,11 +148,19 @@ class AutoResearchCliIntegrationTests(unittest.TestCase):
             },
             index=index,
         )
-        funding_index = index[::8]
+        funding_base = index[::8]
+        funding_index = pd.DatetimeIndex(
+            [
+                timestamp
+                + (pd.Timedelta(milliseconds=8) if offset % 2 else pd.Timedelta(0))
+                for offset, timestamp in enumerate(funding_base)
+            ]
+        )
         funding = pd.DataFrame(
             {
                 "funding_time": funding_index,
                 "funding_rate": np.full(len(funding_index), 0.00005),
+                "funding_interval_hours": np.full(len(funding_index), 8),
             },
             index=funding_index,
         )

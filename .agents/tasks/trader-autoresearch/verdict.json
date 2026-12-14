@@ -3,70 +3,58 @@
   "findings": [
     {
       "severity": "critical",
-      "file": "trading-bot/autoresearch/artifacts.py",
-      "line": 272,
-      "issue": "Confirmed: risk-gate.json and accepted-candidate.json are outside the sealed run, and verification trusts their verdict/spec claims plus a self-supplied handoff hash. A valid rejection can be rewritten into an apparently verified approval without changing sealed evidence.",
-      "fix": "Bind canonical gate and handoff hashes from a sealed terminal manifest, recompute final_gate during verification, and compare every candidate spec, metric, validation, and final-evidence hash with the sealed files before FEAT-003 can proceed."
-    },
-    {
-      "severity": "high",
       "file": "trading-bot/autoresearch/cli.py",
-      "line": 1337,
-      "issue": "Confirmed: offline replay reloads train, validation, and final splits after finalize has already made the receipted one-time final read, contradicting the sole-final-consumer contract and undercounting final access.",
-      "fix": "Make replay verify sealed ledgers, summaries, reports, and hashes without opening final rows; add a test proving replay never requests SplitName.FINAL_TEST."
+      "line": 1144,
+      "issue": "Confirmed: finalize and terminal verification trust the mutable research-state.json champion ID without requiring or recomputing the ordered independent review decisions. A rejected or unreviewed preregistered result can therefore become a cryptographically consistent accepted handoff.",
+      "fix": "Reconstruct state from the frozen queue, registrations, result manifests, and review.json files during finalize and verify; recompute every validation_promotion in order, reconcile counts and pending state, and seal the derived champion lock before any final read or handoff."
     },
     {
-      "severity": "high",
-      "file": "trading-bot/autoresearch/metrics.py",
-      "line": 239,
-      "issue": "Confirmed: multiple-start cohorts are suffixes of one existing equity curve, with inherited positions, costs, and strategy state, yet their positivity is used as a final robustness pass.",
-      "fix": "Freeze multiple start dates and run separate flat-account $200 simulations with only pre-start indicator warm-up; persist and gate each cohort's profit, drawdown, ruin, and liquidation evidence."
-    },
-    {
-      "severity": "high",
+      "severity": "critical",
       "file": "trading-bot/autoresearch/engine.py",
-      "line": 593,
-      "issue": "Confirmed: signal and intrabar exits are processed before the same aggregate bar's funding settlements, so a position held at a recorded funding timestamp can be deleted before its actual funding cash flow is booked.",
-      "fix": "Order funding and execution events chronologically, define conservative handling for actions exactly at settlement time, and add a regression for a carried position that funds and then stops in the same bar."
+      "line": 555,
+      "issue": "Confirmed: due delayed stops and previous-bar signal exits execute before _intrabar_action checks whether the current mark-price open is already beyond liquidation. Such a gap is recorded as a normal exit with no liquidation count or liquidation fee, weakening the no-liquidation approval gate.",
+      "fix": "Check and settle mark-open liquidation for every carried position before outage, delayed-stop, rebalance, or signal actions, and add regressions for liquidation-gap bars with both a due delayed stop and a flat/opposite signal."
     },
     {
       "severity": "high",
       "file": "trading-bot/autoresearch/cli.py",
-      "line": 1044,
-      "issue": "Confirmed: outage stress always removes the midpoint bar and can pass while the strategy is flat, without producing a failed_stop_outage event or testing unprotected exposure.",
-      "fix": "Select a deterministic bar with candidate exposure, require an adverse flatten/failed-stop ledger event, and fail the stress when no exposed scenario was exercised."
+      "line": 425,
+      "issue": "Confirmed: funding ZIPs are checksummed but funding settlement boundaries and cadence are never audited; coverage and gap checks include only trade and mark bars. Missing funding charges are consequently treated as zero cash flow and can overstate candidate profit.",
+      "fix": "Preserve settlement-interval metadata where available, record per-symbol funding start/end and missing-settlement evidence, and fail closed or mark affected periods unavailable before benchmark or candidate evaluation."
     },
     {
       "severity": "high",
-      "file": "trading-bot/autoresearch/cli.py",
-      "line": 1031,
-      "issue": "Confirmed: doubled-cost stress passes on positive ending profit plus no ruin/liquidation and does not reject drawdown at or above 46% or near-ruin minimum equity.",
-      "fix": "Persist minimum equity and apply the 46% drawdown, near-ruin, and liquidation rejection rules to every blocking stress scenario in validation and final gates."
+      "file": "trading-bot/autoresearch/artifacts.py",
+      "line": 296,
+      "issue": "Confirmed: root risk-gate.json and accepted-candidate.json are create-once mirrors, so a second run_id in the documented artifact root fails after partial terminal writes; a prior accepted handoff also cannot be safely superseded by a later rejection.",
+      "fix": "Keep immutable authority under each run and publish a run-bound atomic current pointer/mirror, or explicitly require and enforce a fresh empty artifact root for every launch; test approved-to-rejected and rejected-to-new-run reuse."
     },
     {
       "severity": "high",
-      "file": "trading-bot/autoresearch/data.py",
-      "line": 349,
-      "issue": "Confirmed: common coverage accepts the latest shared start and earliest shared end without proving they equal the requested start and complete cutoff, allowing synchronized leading or trailing omissions to be sealed silently.",
-      "fix": "Require exact requested start and interval-aligned cutoff coverage before splitting, and record both requested and observed boundaries in immutable provenance."
+      "file": "trading-bot/autoresearch/reporting.py",
+      "line": 459,
+      "issue": "Confirmed: valid-run human reports render only the validation champion plus compact final Pareto/leverage summaries. Detailed final candidate analytics remain machine-only, and rejected reviewed experiments are absent from a validation Pareto frontier, so the requested risk tradeoffs are not fully reviewable.",
+      "fix": "Render final/candidate/metrics.json as a complete human report and add a clearly labelled validation-only frontier for every reviewed experiment without evaluating additional candidates on the final test."
     },
     {
       "severity": "high",
-      "file": ".agents/tasks/trader-autoresearch/workflow-run.json",
-      "line": 20,
-      "issue": "Confirmed: the saved workflow was updated after launch, while the launched render node recorded verify and replay exit code 2. Recovery verified artifacts but did not demonstrate that the current saved SHA launches end to end.",
-      "fix": "Launch the current workflow SHA in an isolated create-once run, record successful node results without post-launch edits, and add an offline synthetic valid-data CLI integration test."
+      "file": ".agents/tasks/trader-autoresearch/implementation-plan.md",
+      "line": 39,
+      "issue": "Confirmed: the required integration step is incomplete. The task branch is cfa62433193288128d62a10b2141cdc467bec7c2, while local main, origin/main, and the live remote main ref all remain at 469d68db0eaf56227d20c8128f0bb0783cfb6c79; the parent checkout still reports .worktrees/ as untracked.",
+      "fix": "After the code findings are fixed and reviewed, fetch/rebase as required, fast-forward the user's main checkout, push the exact reviewed commit without force, verify local and remote SHA equality, parse the workflow from main, and leave both checkouts clean."
     }
   ],
   "verification": {
     "commands": [
-      "git status --short --branch; git diff --stat 469d68db0eaf56227d20c8128f0bb0783cfb6c79; git diff --name-status 469d68db0eaf56227d20c8128f0bb0783cfb6c79",
-      "git log --oneline --decorate --graph -20; git branch -vv; git remote -v",
-      "Read FEAT-001.json, FEAT-002.json, FEAT-003.json, workflow-run.json, research-state.json, risk-gate.json, manifest.json, checksums.sha256, data-integrity.json, hypotheses.json, and all generated reports",
-      "Static review of .kiro/workflows/trader-autoresearch.workflow.json, trading-bot/autoresearch/*.py, and the focused autoresearch/workflow tests",
-      "Reconciled SHA-256 file/payload hashes for the gate, manifest, data-integrity artifact, report manifest, and four generated reports",
-      "git diff --check 469d68db0eaf56227d20c8128f0bb0783cfb6c79; git rev-parse HEAD; git rev-parse origin/main; inspected parent and worktree status"
+      "git status --short --branch; git diff --stat 469d68db0eaf56227d20c8128f0bb0783cfb6c79; git diff --name-status 469d68db0eaf56227d20c8128f0bb0783cfb6c79; git log --oneline --decorate -8; git branch -vv; git rev-parse HEAD/main/origin-main",
+      "git status --short --branch and git rev-list --left-right --count main...trader-autoresearch from the parent checkout",
+      "git ls-remote origin refs/heads/main",
+      "Read FEAT-001.json, FEAT-002.json, FEAT-003.json, the prior review/verdict, workflow-run.json, both current-definition launch records, manifests, gates, research states, reports, hypotheses, and checksum files",
+      "Static review of .kiro/workflows/trader-autoresearch.workflow.json, every trading-bot/autoresearch module, every focused autoresearch/workflow test, and the base current-strategy scripts",
+      "Parsed run-001 data-integrity.json to reconcile 2,820 archive inventory entries, 20 bar-quality rows, zero trade gaps, and 48 mark gaps per symbol",
+      "Recomputed SHA-256 for all 13 committed run-001 checksum bindings, all 4 report-manifest bindings, and all 11 current-definition launch bindings",
+      "Reviewed commit-recorded verification evidence for workflow parsing/launch, artifact verify/replay, compileall, 43 focused tests, and 220 full-suite tests; suites and benchmarks were not rerun"
     ],
-    "result": "Reviewed recorded command/results evidence and immutable artifacts without rerunning suites or benchmarks. run-001 honestly failed closed with 0 experiments, 0 final reads, NO_CANDIDATE, no accepted candidate, and no production runtime/dashboard diff; recorded report hashes reconcile. Eight confirmed blockers remain in the reusable valid-data/approval path, and the current saved workflow lacks a successful launch record. Review document: .agents/tasks/trader-autoresearch/2026-12-11-164141-review.md"
+    "result": "The current run is honestly fail-closed: INVALID_DATA/NO_CANDIDATE, 0 experiments, 0 final reads, no accepted candidate, no performance claim, and no production runtime/dashboard diff. The prior review's eight findings are addressed and the saved workflow SHA has completed launch evidence. Six new confirmed blockers remain in the reusable valid-data, simulator, reporting, and delivery paths. Review document: .agents/tasks/trader-autoresearch/2026-12-14-101834-review.md"
   }
 }

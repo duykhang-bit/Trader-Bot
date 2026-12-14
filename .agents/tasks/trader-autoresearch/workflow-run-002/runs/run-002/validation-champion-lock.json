@@ -1,0 +1,45 @@
+{
+  "baseline_metrics_sha256": "aa51c5ba9824a703740f0efc2b789caa35b075fbbe901a013cde28d8ecafdde7",
+  "champion": null,
+  "experiments_completed": 5,
+  "ordered_review_decisions": [
+    {
+      "experiment_id": "EXP-001",
+      "metrics_sha256": "f32b686a0cc3fa940be319d637ecda983376b38a78997d655d55fbc8afdc2f9e",
+      "promoted": false,
+      "review_sha256": "05350985af08550479401a089b67eee018132b5693b9dc705c4ac55fae0acb48",
+      "spec_hash": "504784fa54040436b04a8e3e7c10076971fd7c26c3033869ecd56be836839ce6"
+    },
+    {
+      "experiment_id": "EXP-002",
+      "metrics_sha256": "ca188059eabe0a9eea196b64dc7d43a6000aba947ff8fb8edc595aa127b179c7",
+      "promoted": false,
+      "review_sha256": "b0d5f19aacf7138f9648aabd00c4486e16a3a964555a82f5076084b1db73a047",
+      "spec_hash": "9cc83550d25358b98d6cb960c19813b5883fb70a5cf3de368e74aecb4a1c1c4f"
+    },
+    {
+      "experiment_id": "EXP-003",
+      "metrics_sha256": "7eedbbd6ab0d14b43b9669e906de91fcdf83da3aba68c625d25ee487ec506556",
+      "promoted": false,
+      "review_sha256": "bb3b46159351e621195cbce80920a0ad79904a9ae00639f708ceadab1dfeff3d",
+      "spec_hash": "d76558bc0d40addac2f629c9f1862d7f4fb3c921c6ed6dc337a5edafa21464d9"
+    },
+    {
+      "experiment_id": "EXP-004",
+      "metrics_sha256": "cafe76a9d27dbd5ee67d85a60b9c0fa78e59a7e0bc946dafdb3180ef751faf29",
+      "promoted": false,
+      "review_sha256": "10411a8b6855886b62d575715f8bbc52bab58f35f80311379963a0b997a29443",
+      "spec_hash": "4512fdc79db4dd8785e41d2c3ba46c66b4f24897c5966cb6e0ac1da68eae4c7c"
+    },
+    {
+      "experiment_id": "EXP-005",
+      "metrics_sha256": "ae79dfd884de2b82d21a6236225f56dbcd0430fb90d7a66f974957f8cbd7e4f1",
+      "promoted": false,
+      "review_sha256": "b83366ebec513651baae5ea045e34699662a665cbe2a39eb1415f1cea9b321b7",
+      "spec_hash": "e17ac1f9eb6422e794eac495e9db242394ef63f9950a5134847bd76b4dae0777"
+    }
+  ],
+  "queue_sha256": "c824c1a5ac181076c0eb80dc721176dd5636963ac1aff0e839a33a392a4876df",
+  "run_id": "run-002",
+  "schema_version": 1
+}

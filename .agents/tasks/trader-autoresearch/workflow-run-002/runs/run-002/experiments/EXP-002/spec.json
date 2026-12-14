@@ -1,0 +1,60 @@
+{
+  "citations": [
+    "Jegadeesh and Titman (1993), Returns to Buying Winners and Selling Losers"
+  ],
+  "experiment_id": "EXP-002",
+  "feature_sources": {
+    "ohlcv": "recorded"
+  },
+  "hypothesis": "Cross-sectional momentum with fixed weekly ranks may diversify the current-best trend baseline.",
+  "parameters": {
+    "long_short": false,
+    "lookback": 42,
+    "rebalance_bars": 42,
+    "stop_pct": 0.08,
+    "top": 2
+  },
+  "scenarios": [
+    {
+      "allocation_fraction": 1.0,
+      "fee_rate": 0.0005,
+      "force_close_on_missing_bar": true,
+      "initial_equity": 200.0,
+      "leverage": 1.0,
+      "liquidation_fee_rate": 0.005,
+      "maintenance_margin_rate": 0.005,
+      "name": "base",
+      "slippage_bps": 2.0,
+      "stop_delay_bars": 0,
+      "stop_delay_bps": 0.0
+    },
+    {
+      "allocation_fraction": 1.0,
+      "fee_rate": 0.0005,
+      "force_close_on_missing_bar": true,
+      "initial_equity": 200.0,
+      "leverage": 1.0,
+      "liquidation_fee_rate": 0.005,
+      "maintenance_margin_rate": 0.005,
+      "name": "delayed-stop",
+      "slippage_bps": 2.0,
+      "stop_delay_bars": 1,
+      "stop_delay_bps": 20.0
+    }
+  ],
+  "strategy_id": "cross_sectional_momentum",
+  "timeframe": "4h",
+  "universe": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "BNBUSDT",
+    "XRPUSDT",
+    "DOGEUSDT",
+    "LINKUSDT",
+    "AVAXUSDT",
+    "ADAUSDT",
+    "LTCUSDT"
+  ],
+  "version": 1
+}

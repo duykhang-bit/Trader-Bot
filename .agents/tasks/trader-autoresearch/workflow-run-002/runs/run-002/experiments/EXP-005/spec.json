@@ -1,0 +1,71 @@
+{
+  "citations": [
+    "trading-bot/quant_volume_profile.py",
+    "trading-bot/mss_engine.py",
+    "trading-bot/liquidity_engine.py"
+  ],
+  "experiment_id": "EXP-005",
+  "feature_sources": {
+    "liquidity_sweep": "ohlcv_proxy",
+    "market_structure_shift": "ohlcv_proxy",
+    "ohlcv": "recorded",
+    "volume_profile": "ohlcv_proxy"
+  },
+  "hypothesis": "OHLCV volume-profile and candle liquidity/MSS proxies may remove late trend entries without claiming historical depth data.",
+  "parameters": {
+    "adx_min": 20.0,
+    "btc_ma": 200,
+    "fast": 20,
+    "filters": [
+      "volume_profile",
+      "liquidity_mss"
+    ],
+    "mss_lookback": 20,
+    "slow": 100,
+    "stop_pct": 0.08,
+    "vp_window": 50
+  },
+  "scenarios": [
+    {
+      "allocation_fraction": 1.0,
+      "fee_rate": 0.0005,
+      "force_close_on_missing_bar": true,
+      "initial_equity": 200.0,
+      "leverage": 1.0,
+      "liquidation_fee_rate": 0.005,
+      "maintenance_margin_rate": 0.005,
+      "name": "base",
+      "slippage_bps": 2.0,
+      "stop_delay_bars": 0,
+      "stop_delay_bps": 0.0
+    },
+    {
+      "allocation_fraction": 1.0,
+      "fee_rate": 0.0005,
+      "force_close_on_missing_bar": true,
+      "initial_equity": 200.0,
+      "leverage": 1.0,
+      "liquidation_fee_rate": 0.005,
+      "maintenance_margin_rate": 0.005,
+      "name": "delayed-stop",
+      "slippage_bps": 2.0,
+      "stop_delay_bars": 1,
+      "stop_delay_bps": 20.0
+    }
+  ],
+  "strategy_id": "combined_systematic",
+  "timeframe": "4h",
+  "universe": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "BNBUSDT",
+    "XRPUSDT",
+    "DOGEUSDT",
+    "LINKUSDT",
+    "AVAXUSDT",
+    "ADAUSDT",
+    "LTCUSDT"
+  ],
+  "version": 1
+}

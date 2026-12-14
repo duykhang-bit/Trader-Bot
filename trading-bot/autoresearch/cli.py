@@ -28,6 +28,7 @@ from .data import (
     ArchiveResource,
     BinanceArchiveClient,
     DataIntegrityError,
+    audit_funding_settlements,
     build_manifest,
     concatenate_archives,
     default_source_descriptors,
@@ -58,6 +59,7 @@ from .strategies import (
 
 
 DEFAULT_START = "2023-01-01"
+REQUIRED_MARK_PRICE_PATCH_DATES = ("2023-02-24", "2026-06-29")
 
 
 def _now() -> str:
@@ -214,6 +216,140 @@ def _load_metrics_days(
             # Metrics are optional, but any returned day still has to pass its checksum.
             continue
     return concatenate_archives(frames, "timestamp") if frames else None
+
+
+def _patch_required_mark_price_days(
+    client: BinanceArchiveClient,
+    marks: Mapping[str, pd.DataFrame],
+    offline: bool,
+    requested_start: str,
+    requested_cutoff: str,
+) -> tuple[dict[str, pd.DataFrame], list[dict[str, Any]]]:
+    """Merge only the two authorized daily mark-price repairs, or fail closed."""
+
+    start = pd.Timestamp(requested_start, tz="UTC")
+    cutoff = pd.Timestamp(requested_cutoff, tz="UTC")
+    active_dates = tuple(
+        raw_day
+        for raw_day in REQUIRED_MARK_PRICE_PATCH_DATES
+        if start.normalize() <= pd.Timestamp(raw_day, tz="UTC") <= cutoff.normalize()
+    )
+    patched: dict[str, pd.DataFrame] = {}
+    provenance: list[dict[str, Any]] = []
+    failures: list[dict[str, str]] = []
+    for symbol, monthly in sorted(marks.items()):
+        original = monthly.copy()
+        original_index = pd.DatetimeIndex(pd.to_datetime(original["open_time"], utc=True))
+        additions: list[pd.DataFrame] = []
+        for raw_day in active_dates:
+            day = pd.Timestamp(raw_day, tz="UTC")
+            expected = pd.date_range(day, periods=24, freq="1h", tz="UTC")
+            missing_before = expected.difference(original_index)
+            resource = ArchiveResource(
+                "markPriceKlines", symbol, "1h", day.year, day.month, day.day
+            )
+            attempted_url = f"{client.base_url}/{resource.relative_url}"
+            try:
+                daily = client.load_klines(resource, offline=offline)
+                daily_index = pd.DatetimeIndex(
+                    pd.to_datetime(daily["open_time"], utc=True)
+                )
+                missing_source = expected.difference(daily_index)
+                extra_source = daily_index.difference(expected)
+                if len(missing_source) or len(extra_source) or len(daily_index) != 24:
+                    raise DataIntegrityError(
+                        f"daily archive coverage mismatch: missing={len(missing_source)}, "
+                        f"extra={len(extra_source)}, rows={len(daily_index)}"
+                    )
+                insert_index = missing_before.intersection(daily_index)
+                additions.append(daily.loc[insert_index].copy())
+                metadata = client.verified_archive_metadata(resource, offline=True)
+                provenance.append(
+                    {
+                        **metadata,
+                        "dataset": "markPriceKlines",
+                        "series": "mark_price_klines",
+                        "symbol": symbol,
+                        "interval": "1h",
+                        "utc_coverage_start": expected[0].isoformat(),
+                        "utc_coverage_end": expected[-1].isoformat(),
+                        "source_rows": int(len(daily)),
+                        "source_checksum_verified": True,
+                        "merge_provenance": {
+                            "destination": f"{symbol}/mark_price_klines/1h",
+                            "policy": "insert_missing_only_no_overwrite",
+                            "monthly_rows_before": int(len(original)),
+                            "missing_rows_before": int(len(missing_before)),
+                            "inserted_rows": int(len(insert_index)),
+                            "inserted_timestamps": [
+                                value.isoformat() for value in insert_index
+                            ],
+                        },
+                    }
+                )
+            except Exception as exc:
+                for timestamp in missing_before:
+                    failures.append(
+                        {
+                            "symbol": symbol,
+                            "timestamp": timestamp.isoformat(),
+                            "attempted_source": attempted_url,
+                            "reason": f"{type(exc).__name__}: {exc}",
+                        }
+                    )
+        frames = [original, *(frame for frame in additions if len(frame))]
+        try:
+            patched_frame = concatenate_archives(frames, "open_time")
+        except DataIntegrityError as exc:
+            for raw_day in active_dates:
+                for timestamp in pd.date_range(
+                    pd.Timestamp(raw_day, tz="UTC"), periods=24, freq="1h", tz="UTC"
+                ):
+                    failures.append(
+                        {
+                            "symbol": symbol,
+                            "timestamp": timestamp.isoformat(),
+                            "attempted_source": "daily/markPriceKlines",
+                            "reason": f"merge failed: {exc}",
+                        }
+                    )
+            patched_frame = original
+        patched[symbol] = patched_frame
+        patched_index = pd.DatetimeIndex(
+            pd.to_datetime(patched_frame["open_time"], utc=True)
+        )
+        for raw_day in active_dates:
+            day = pd.Timestamp(raw_day, tz="UTC")
+            resource = ArchiveResource(
+                "markPriceKlines", symbol, "1h", day.year, day.month, day.day
+            )
+            for timestamp in pd.date_range(day, periods=24, freq="1h", tz="UTC").difference(
+                patched_index
+            ):
+                failures.append(
+                    {
+                        "symbol": symbol,
+                        "timestamp": timestamp.isoformat(),
+                        "attempted_source": f"{client.base_url}/{resource.relative_url}",
+                        "reason": "required bar remains missing after checksum-verified merge",
+                    }
+                )
+    if failures:
+        unique = {
+            (row["symbol"], row["timestamp"], row["attempted_source"], row["reason"]): row
+            for row in failures
+        }
+        ordered = [unique[key] for key in sorted(unique)]
+        raise DataIntegrityError(
+            "required mark-price patch failed closed: "
+            + json.dumps(ordered, ensure_ascii=False, sort_keys=True)
+        )
+    expected_archives = len(marks) * len(active_dates)
+    if len(provenance) != expected_archives:
+        raise DataIntegrityError(
+            f"required mark-price provenance count is {len(provenance)}, expected {expected_archives}"
+        )
+    return patched, provenance
 
 
 def _split_rows(frame: pd.DataFrame, column: str, split: SplitManifest, name: SplitName) -> pd.DataFrame:
@@ -418,6 +554,8 @@ def command_prepare(args: argparse.Namespace) -> int:
     marks: dict[str, pd.DataFrame] = {}
     funding: dict[str, pd.DataFrame] = {}
     metrics: dict[str, pd.DataFrame | None] = {}
+    mark_patch_provenance: list[dict[str, Any]] = []
+    funding_coverage: list[dict[str, Any]] = []
     try:
         for symbol in CURRENT_BEST_UNIVERSE:
             trades[symbol] = _load_months(client, symbol, "klines", "1h", months, args.offline)
@@ -426,6 +564,12 @@ def command_prepare(args: argparse.Namespace) -> int:
             metrics[symbol] = _load_metrics_days(
                 client, symbol, args.start_date, args.data_cutoff, args.offline
             ) if args.include_metrics else None
+        marks, mark_patch_provenance = _patch_required_mark_price_days(
+            client, marks, args.offline, args.start_date, args.data_cutoff
+        )
+        funding_coverage = audit_funding_settlements(
+            funding, args.start_date, args.data_cutoff
+        )
         coverage_boundaries = _coverage_boundaries(
             trades, marks, args.start_date, args.data_cutoff, "1h"
         )
@@ -474,6 +618,21 @@ def command_prepare(args: argparse.Namespace) -> int:
                 portion = _split_rows(metrics[symbol], "timestamp", split, split_name)
                 path = normalized_root / symbol / f"metrics-{split_name.value}.csv.gz"
                 file_manifest[symbol]["metrics"][split_name.value] = write_normalized_csv(portion, path)
+    data_provenance = {
+        "schema_version": 1,
+        "recorded_at": _now(),
+        "mark_price_patch_dates": list(REQUIRED_MARK_PRICE_PATCH_DATES),
+        "mark_price_patches": mark_patch_provenance,
+        "mark_price_inserted_rows": int(
+            sum(
+                row["merge_provenance"]["inserted_rows"]
+                for row in mark_patch_provenance
+            )
+        ),
+        "post_merge_bar_quality": _bar_quality_rows(trades, marks, "1h"),
+        "funding_coverage": funding_coverage,
+        "funding_gap_policy": "fail_closed_never_zero",
+    }
     manifest = build_manifest(
         CURRENT_BEST_UNIVERSE, "1h", args.data_cutoff, common, file_manifest,
         created_at=provisional.created_at,
@@ -486,8 +645,16 @@ def command_prepare(args: argparse.Namespace) -> int:
             "max_drawdown_pct": max_drawdown,
             "starting_equity_usd": 200.0,
             "leverage_sensitivity": list(range(1, 11)),
-            "archive_contract": "Official Binance USD-M monthly ZIP plus .CHECKSUM SHA-256",
+            "archive_contract": (
+                "Official Binance USD-M monthly archives plus the two authorized daily "
+                "markPriceKlines repairs, each verified against .CHECKSUM SHA-256"
+            ),
             "coverage_boundaries": coverage_boundaries,
+            "data_provenance_path": "data-provenance.json",
+            "data_provenance_sha256": hash_payload(data_provenance),
+            "mark_price_patch_archive_count": len(mark_patch_provenance),
+            "mark_price_patch_inserted_rows": data_provenance["mark_price_inserted_rows"],
+            "funding_coverage_status": "COMPLETE",
             "multiple_start_dates": multiple_start_dates,
             "multiple_start_policy": "fresh $200 flat accounts; indicators may use pre-start warm-up only",
         }
@@ -496,6 +663,7 @@ def command_prepare(args: argparse.Namespace) -> int:
     gate_manifest = _gate_manifest(max_drawdown)
     store = ArtifactStore(artifact_root, args.run_id)
     store.initialize_run(manifest, hypotheses, gate_manifest)
+    store.immutable_json("data-provenance.json", data_provenance)
     executable = [row["experiment_id"] for row in hypotheses if row.get("status") is None]
     store.update_state(
         {
@@ -521,7 +689,7 @@ def _read_cached(path_metadata: Mapping[str, Any], time_column: str) -> pd.DataF
         raise ArtifactIntegrityError(f"cached source checksum mismatch: {path}")
     frame = pd.read_csv(path, compression="gzip")
     if time_column in frame:
-        frame[time_column] = pd.to_datetime(frame[time_column], utc=True)
+        frame[time_column] = pd.to_datetime(frame[time_column], utc=True, format="mixed")
         frame = frame.set_index(time_column, drop=False)
     return frame
 
@@ -680,10 +848,10 @@ def command_benchmark(args: argparse.Namespace) -> int:
     manifest = load_json(store.run_dir / "manifest.json")
     state = store.load_state()
     benchmark_root = store.run_dir / "benchmark"
-    if benchmark_root.exists():
+    if benchmark_root.exists() and any(benchmark_root.iterdir()):
         raise ImmutableArtifactError("benchmark artifacts already exist")
     if state.get("phase") == "INVALID_DATA":
-        benchmark_root.mkdir(parents=True)
+        benchmark_root.mkdir(parents=True, exist_ok=True)
         write_json_create_once(
             benchmark_root / "unavailable.json",
             {
@@ -695,7 +863,7 @@ def command_benchmark(args: argparse.Namespace) -> int:
         )
         print(json.dumps({"benchmark": "NOT_RUN_INVALID_DATA", "reason": state.get("stop_reason")}))
         return 0
-    benchmark_root.mkdir(parents=True)
+    benchmark_root.mkdir(parents=True, exist_ok=True)
     loaded = _load_splits(manifest, (SplitName.TRAIN, SplitName.VALIDATION))
     output = {}
     for label, spec in (("current-best", current_best_spec()), ("buy-and-hold", buy_and_hold_spec())):
@@ -792,6 +960,171 @@ def command_experiment(args: argparse.Namespace) -> int:
     return 0
 
 
+def _validation_review_audit(result: Mapping[str, Any]) -> RobustnessAudit:
+    stress_rows = result.get("validation_stress", [])
+    cost_rows = [row for row in stress_rows if row.get("scenario") == "double-cost"]
+    delayed_rows = [row for row in stress_rows if row.get("scenario") == "delayed-stop"]
+    outage_rows = [row for row in stress_rows if row.get("scenario") == "synchronized-outage"]
+    return RobustnessAudit(
+        final_test_runs=0,
+        cost_stress_passed=bool(cost_rows) and all(
+            _blocking_stress_passed(row, require_profit=True) for row in cost_rows
+        ),
+        delayed_stop_stress_passed=bool(delayed_rows) and all(
+            _blocking_stress_passed(row) for row in delayed_rows
+        ),
+        outage_stress_passed=bool(outage_rows) and all(
+            bool(row.get("exercised"))
+            and int(row.get("failed_stop_outage_events", 0)) > 0
+            and _blocking_stress_passed(row)
+            for row in outage_rows
+        ),
+    )
+
+
+def _derive_review_chain(store: ArtifactStore) -> dict[str, Any]:
+    """Recompute the ordered independent decisions without trusting root state."""
+
+    hypotheses = load_json(store.run_dir / "hypotheses.json")
+    executable = sorted(
+        (row for row in hypotheses if row.get("status") is None),
+        key=lambda row: int(row["queue_order"]),
+    )
+    executable_ids = [str(row["experiment_id"]) for row in executable]
+    if len(executable_ids) != len(set(executable_ids)):
+        raise ArtifactIntegrityError("frozen experiment queue contains duplicate IDs")
+    manifest = load_json(store.run_dir / "manifest.json")
+    budget = int(manifest["experiment_budget"])
+    directories = sorted(
+        path.name for path in store.experiments_dir.iterdir() if path.is_dir()
+    )
+    if len(directories) > budget:
+        raise ArtifactIntegrityError("registered experiments exceed the frozen budget")
+    expected_prefix = executable_ids[: len(directories)]
+    if set(directories) != set(expected_prefix):
+        raise ArtifactIntegrityError("experiments were not registered in frozen queue order")
+
+    champion_id: str | None = None
+    champion_metrics = load_json(
+        store.run_dir / "benchmark" / "current-best" / "validation" / "metrics.json"
+    )
+    reviewed: list[str] = []
+    review_records: list[dict[str, Any]] = []
+    review_pending: str | None = None
+    for experiment_id in expected_prefix:
+        frozen = _hypothesis_spec(store, experiment_id)
+        registered = store.registered_spec(experiment_id)
+        if registered.spec_hash != frozen.spec_hash:
+            raise ArtifactIntegrityError(
+                f"registered spec differs from frozen queue: {experiment_id}"
+            )
+        result_path = store.experiments_dir / experiment_id / "result" / "metrics.json"
+        if not result_path.is_file():
+            raise ArtifactIntegrityError(f"registered experiment has no result: {experiment_id}")
+        result = load_json(result_path)
+        if result.get("spec_hash") != registered.spec_hash:
+            raise ArtifactIntegrityError(f"result spec hash mismatch: {experiment_id}")
+        if result.get("final_test_accessed") is not False:
+            raise ArtifactIntegrityError(f"experiment accessed final data: {experiment_id}")
+        review_path = store.experiments_dir / experiment_id / "review.json"
+        if not review_path.is_file():
+            if experiment_id != expected_prefix[-1]:
+                raise ArtifactIntegrityError("an earlier experiment is missing its review")
+            review_pending = experiment_id
+            break
+        decision = validation_promotion(
+            result["validation"], champion_metrics, _validation_review_audit(result)
+        )
+        review = load_json(review_path)
+        for key, expected in decision.to_dict().items():
+            if not _payloads_close(review.get(key), expected):
+                raise ArtifactIntegrityError(
+                    f"independent review decision does not recompute: {experiment_id}:{key}"
+                )
+        if review.get("spec_hash") != registered.spec_hash:
+            raise ArtifactIntegrityError(f"review spec hash mismatch: {experiment_id}")
+        if review.get("metrics_sha256") != sha256_file(result_path):
+            raise ArtifactIntegrityError(f"review metrics hash mismatch: {experiment_id}")
+        reviewed.append(experiment_id)
+        review_records.append(
+            {
+                "experiment_id": experiment_id,
+                "review_sha256": sha256_file(review_path),
+                "metrics_sha256": sha256_file(result_path),
+                "spec_hash": registered.spec_hash,
+                "promoted": decision.promoted,
+            }
+        )
+        if decision.promoted:
+            champion_id = experiment_id
+            champion_metrics = result["validation"]
+    pending_experiments = [
+        experiment_id for experiment_id in executable_ids if experiment_id not in reviewed
+    ]
+    return {
+        "budget": budget,
+        "executable_ids": executable_ids,
+        "experiments_completed": len(reviewed),
+        "pending_experiments": pending_experiments,
+        "review_pending": review_pending,
+        "champion_id": champion_id,
+        "review_records": review_records,
+        "queue_sha256": sha256_file(store.run_dir / "hypotheses.json"),
+        "baseline_metrics_sha256": sha256_file(
+            store.run_dir / "benchmark" / "current-best" / "validation" / "metrics.json"
+        ),
+    }
+
+
+def _reconcile_review_state(
+    state: Mapping[str, Any], chain: Mapping[str, Any], require_terminal: bool
+) -> None:
+    checks = {
+        "experiments_completed": chain["experiments_completed"],
+        "pending_experiments": chain["pending_experiments"],
+        "review_pending": chain["review_pending"],
+        "validation_champion": chain["champion_id"],
+        "experiment_budget": chain["budget"],
+    }
+    for key, expected in checks.items():
+        if state.get(key) != expected:
+            raise ArtifactIntegrityError(
+                f"mutable research state disagrees with ordered reviews: {key}"
+            )
+    if require_terminal:
+        queue_exhausted = not chain["pending_experiments"]
+        budget_exhausted = chain["experiments_completed"] >= chain["budget"]
+        if chain["review_pending"] is not None or not (queue_exhausted or budget_exhausted):
+            raise ArtifactIntegrityError("ordered reviews have not reached the frozen stop policy")
+        if state.get("phase") not in {"READY_FOR_FINAL", "FINALIZED"} or not state.get(
+            "loop_complete"
+        ):
+            raise ArtifactIntegrityError("research state is not terminal for final review")
+
+
+def _champion_lock_payload(store: ArtifactStore, chain: Mapping[str, Any]) -> dict[str, Any]:
+    champion_id = chain["champion_id"]
+    champion = None
+    if champion_id:
+        spec = store.registered_spec(champion_id)
+        champion = {
+            "experiment_id": champion_id,
+            "spec_hash": spec.spec_hash,
+            "validation_metrics_sha256": sha256_file(
+                store.experiments_dir / champion_id / "result" / "metrics.json"
+            ),
+        }
+    return {
+        "schema_version": 1,
+        "run_id": store.run_id,
+        "queue_sha256": chain["queue_sha256"],
+        "baseline_metrics_sha256": chain["baseline_metrics_sha256"],
+        "ordered_review_decisions": chain["review_records"],
+        "experiments_completed": chain["experiments_completed"],
+        "champion": champion,
+    }
+
+
 def command_review(args: argparse.Namespace) -> int:
     store = ArtifactStore(args.artifact_root, args.run_id)
     state = store.load_state()
@@ -812,33 +1145,19 @@ def command_review(args: argparse.Namespace) -> int:
     experiment_id = args.experiment_id or state.get("review_pending")
     if not experiment_id or state.get("review_pending") != experiment_id:
         raise ValueError("no matching experiment awaits independent review")
+    chain = _derive_review_chain(store)
+    _reconcile_review_state(state, chain, require_terminal=False)
+    if chain["review_pending"] != experiment_id:
+        raise ArtifactIntegrityError("review target is not next in the frozen queue")
     result_path = store.experiments_dir / experiment_id / "result" / "metrics.json"
     result = load_json(result_path)
     candidate = result["validation"]
-    champion_reference = state.get("validation_champion")
+    champion_reference = chain["champion_id"]
     if champion_reference:
         champion = load_json(store.experiments_dir / champion_reference / "result" / "metrics.json")["validation"]
     else:
         champion = load_json(store.run_dir / "benchmark" / "current-best" / "validation" / "metrics.json")
-    stress_rows = result.get("validation_stress", [])
-    cost_rows = [row for row in stress_rows if row.get("scenario") == "double-cost"]
-    delayed_rows = [row for row in stress_rows if row.get("scenario") == "delayed-stop"]
-    outage_rows = [row for row in stress_rows if row.get("scenario") == "synchronized-outage"]
-    audit = RobustnessAudit(
-        final_test_runs=0,
-        cost_stress_passed=bool(cost_rows) and all(
-            _blocking_stress_passed(row, require_profit=True) for row in cost_rows
-        ),
-        delayed_stop_stress_passed=bool(delayed_rows) and all(
-            _blocking_stress_passed(row) for row in delayed_rows
-        ),
-        outage_stress_passed=bool(outage_rows) and all(
-            bool(row.get("exercised"))
-            and int(row.get("failed_stop_outage_events", 0)) > 0
-            and _blocking_stress_passed(row)
-            for row in outage_rows
-        ),
-    )
+    audit = _validation_review_audit(result)
     decision = validation_promotion(candidate, champion, audit)
     write_json_create_once(
         store.experiments_dir / experiment_id / "review.json",
@@ -1145,9 +1464,14 @@ def command_finalize(args: argparse.Namespace) -> int:
         return _finalize_invalid_data(store, state, manifest)
     if state["phase"] != "READY_FOR_FINAL" or not state["loop_complete"]:
         raise ValueError("research loop has not reached a valid terminal state")
+    chain = _derive_review_chain(store)
+    _reconcile_review_state(state, chain, require_terminal=True)
+    champion_id = chain["champion_id"]
     final_dir = store.run_dir / "final"
     if final_dir.exists():
         raise ImmutableArtifactError("final test artifacts already exist")
+    champion_lock = store.run_dir / "validation-champion-lock.json"
+    write_json_create_once(champion_lock, _champion_lock_payload(store, chain))
     final_dir.mkdir(parents=True)
     receipt = final_dir / "final-read-receipt.json"
     # Write the immutable receipt before the only cache load that contains final rows.
@@ -1161,17 +1485,37 @@ def command_finalize(args: argparse.Namespace) -> int:
     buy_hold_result = _simulate_spec(
         buy_hold, manifest, tuple(SplitName), SplitName.FINAL_TEST, loaded=loaded_all
     )
-    baseline_metrics = _write_evaluation(final_dir / "current-best", baseline_result)
+    baseline_cohort_results: dict[str, SimulationResult] = {}
+    for index, start_date in enumerate(manifest.get("multiple_start_dates", []), start=1):
+        cohort_result = _simulate_spec(
+            baseline_spec,
+            manifest,
+            tuple(SplitName),
+            SplitName.FINAL_TEST,
+            loaded=loaded_all,
+            evaluation_start=start_date,
+        )
+        baseline_cohort_results[str(start_date)] = cohort_result
+        _write_evaluation(
+            final_dir / "current-best-multiple-starts" / f"cohort-{index:02d}",
+            cohort_result,
+        )
+    baseline_metrics = _write_evaluation(
+        final_dir / "current-best",
+        baseline_result,
+        start_date_results=baseline_cohort_results,
+    )
     buy_hold_metrics = _write_evaluation(final_dir / "buy-and-hold", buy_hold_result)
 
-    champion_id = state.get("validation_champion")
     candidate_metrics = None
     candidate_spec = None
     sensitivity_rows: list[dict[str, Any]] = []
     stress_passed = delayed_passed = True
     outage_passed = neighborhood_passed = starts_passed = loso_passed = statistical_passed = True
     robustness_notes: list[str] = []
-    cohort_rows: list[dict[str, Any]] = []
+    cohort_rows: list[dict[str, Any]] = list(
+        baseline_metrics.get("start_date_cohorts", [])
+    )
     if champion_id:
         candidate_spec = store.registered_spec(champion_id)
         candidate_result = _simulate_spec(
@@ -1304,6 +1648,21 @@ def command_finalize(args: argparse.Namespace) -> int:
             "Final robustness artifacts were generated from the single sealed in-memory final read; "
             "multiple starts use fresh flat accounts and no check selected new parameters."
         )
+    else:
+        eval_trade, eval_targets, eval_mark, eval_funding = _evaluation_inputs(
+            baseline_spec, manifest, SplitName.FINAL_TEST, loaded_all
+        )
+        sensitivity = leverage_sensitivity(
+            eval_trade,
+            eval_targets,
+            eval_mark,
+            eval_funding,
+            base_scenario=baseline_spec.scenarios[0],
+            strategy_id=baseline_spec.strategy_id,
+        )
+        sensitivity_rows = [
+            _summary_for_sensitivity(result) for result in sensitivity.values()
+        ]
     write_json_create_once(final_dir / "multiple-start-dates.json", cohort_rows)
     write_json_create_once(final_dir / "leverage-sensitivity.json", sensitivity_rows)
 
@@ -1341,14 +1700,13 @@ def command_finalize(args: argparse.Namespace) -> int:
         "reviewed_at": _now(),
         "reviewer_role": "independent_final_reviewer",
     }
-    validation_hashes = (
-        {
-            "validation_metrics": sha256_file(
-                store.experiments_dir / champion_id / "result" / "metrics.json"
-            )
-        }
-        if champion_id else {}
-    )
+    validation_hashes = {
+        "validation_champion_lock": sha256_file(champion_lock),
+    }
+    if champion_id:
+        validation_hashes["validation_metrics"] = sha256_file(
+            store.experiments_dir / champion_id / "result" / "metrics.json"
+        )
     handoff = None
     if decision.approved and candidate_spec is not None:
         handoff = build_accepted_handoff(
@@ -1387,6 +1745,39 @@ def _verify_cache(manifest: Mapping[str, Any]) -> None:
                 path = Path(metadata["path"])
                 if not path.is_file() or sha256_file(path) != metadata["sha256"]:
                     raise ArtifactIntegrityError(f"cached source verification failed: {path}")
+
+
+def _verify_data_provenance(store: ArtifactStore, manifest: Mapping[str, Any]) -> None:
+    relative = manifest.get("data_provenance_path")
+    if not relative:
+        raise ArtifactIntegrityError("valid run is missing data provenance")
+    path = store.run_dir / str(relative)
+    payload = load_json(path)
+    if hash_payload(payload) != manifest.get("data_provenance_sha256"):
+        raise ArtifactIntegrityError("data provenance hash does not match manifest")
+    patches = payload.get("mark_price_patches", [])
+    if len(patches) != int(manifest.get("mark_price_patch_archive_count", -1)):
+        raise ArtifactIntegrityError("mark-price patch archive count does not reconcile")
+    inserted = sum(int(row["merge_provenance"]["inserted_rows"]) for row in patches)
+    if inserted != int(manifest.get("mark_price_patch_inserted_rows", -1)):
+        raise ArtifactIntegrityError("mark-price patch inserted-row count does not reconcile")
+    for row in patches:
+        archive_path = Path(row["archive_path"])
+        checksum_path = Path(row["checksum_path"])
+        if not archive_path.is_file() or sha256_file(archive_path) != row["archive_sha256"]:
+            raise ArtifactIntegrityError(f"mark-price patch archive mismatch: {archive_path}")
+        if not checksum_path.is_file() or sha256_file(checksum_path) != row["checksum_file_sha256"]:
+            raise ArtifactIntegrityError(f"mark-price patch checksum mismatch: {checksum_path}")
+        if row.get("checksum_sha256") != row.get("archive_sha256"):
+            raise ArtifactIntegrityError("mark-price patch did not satisfy its Binance checksum")
+    funding_rows = payload.get("funding_coverage", [])
+    if len(funding_rows) != len(manifest["symbols"]):
+        raise ArtifactIntegrityError("funding coverage does not include every symbol")
+    for row in funding_rows:
+        if row.get("status") != "COMPLETE" or row.get("missing_count") != 0:
+            raise ArtifactIntegrityError(
+                f"funding settlement coverage is incomplete for {row.get('symbol')}"
+            )
 
 
 def _payloads_close(left: Any, right: Any, tolerance: float = 1e-7) -> bool:
@@ -1442,7 +1833,7 @@ def _sealed_result_from_directory(
     ):
         for column in columns:
             if column in frame:
-                frame[column] = pd.to_datetime(frame[column], utc=True)
+                frame[column] = pd.to_datetime(frame[column], utc=True, format="mixed")
     return SimulationResult(
         scenario=ExecutionScenario.from_dict(metrics["scenario"]),
         strategy_id=str(metrics["strategy_id"]),
@@ -1686,23 +2077,38 @@ def _verify_terminal_decision(
             raise ArtifactIntegrityError("root accepted candidate does not match the sealed handoff")
         handoff = load_json(accepted_path)
 
-    champion_id = terminal.get("validation_champion")
-    if champion_id != state.get("validation_champion"):
-        raise ArtifactIntegrityError("terminal champion does not match research state")
     validation_hashes = dict(terminal.get("validation_artifact_hashes", {}))
-    if champion_id:
-        spec = store.registered_spec(champion_id)
-        if terminal.get("champion_spec_hash") != spec.spec_hash:
-            raise ArtifactIntegrityError("terminal champion spec hash mismatch")
+    if manifest.get("status") == "INVALID_DATA":
+        champion_id = None
+        if terminal.get("validation_champion") is not None:
+            raise ArtifactIntegrityError("invalid-data terminal names a champion")
+        if state.get("validation_champion") is not None or validation_hashes:
+            raise ArtifactIntegrityError("invalid-data run contains validation champion evidence")
+    else:
+        chain = _derive_review_chain(store)
+        _reconcile_review_state(state, chain, require_terminal=True)
+        champion_id = chain["champion_id"]
+        if terminal.get("validation_champion") != champion_id:
+            raise ArtifactIntegrityError(
+                "terminal champion does not match ordered review decisions"
+            )
+        lock_path = store.run_dir / "validation-champion-lock.json"
+        if not lock_path.is_file() or load_json(lock_path) != _champion_lock_payload(store, chain):
+            raise ArtifactIntegrityError("derived validation champion lock mismatch")
         expected_validation = {
-            "validation_metrics": sha256_file(
+            "validation_champion_lock": sha256_file(lock_path),
+        }
+        if champion_id:
+            spec = store.registered_spec(champion_id)
+            if terminal.get("champion_spec_hash") != spec.spec_hash:
+                raise ArtifactIntegrityError("terminal champion spec hash mismatch")
+            expected_validation["validation_metrics"] = sha256_file(
                 store.experiments_dir / champion_id / "result" / "metrics.json"
             )
-        }
+        elif terminal.get("champion_spec_hash") is not None:
+            raise ArtifactIntegrityError("terminal manifest binds a nonexistent champion")
         if validation_hashes != expected_validation:
             raise ArtifactIntegrityError("terminal validation artifact hash mismatch")
-    elif terminal.get("champion_spec_hash") is not None or validation_hashes:
-        raise ArtifactIntegrityError("terminal manifest binds a nonexistent champion")
 
     if manifest.get("status") == "INVALID_DATA":
         expected_decision = _invalid_gate_decision(state, manifest)
@@ -1774,6 +2180,7 @@ def command_verify(args: argparse.Namespace) -> int:
         print(json.dumps({"verified": True, "run_id": args.run_id, "phase": state["phase"]}))
         return 0
     _verify_cache(manifest)
+    _verify_data_provenance(store, manifest)
     store.verify_registrations()
     if state.get("phase") == "FINALIZED":
         store.verify_checksums()

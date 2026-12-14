@@ -1,0 +1,66 @@
+{
+  "citations": [
+    "Binance archived kline taker-buy fields; trading-bot/quant_orderflow.py"
+  ],
+  "experiment_id": "EXP-004",
+  "feature_sources": {
+    "ohlcv": "recorded",
+    "recorded_taker_flow": "recorded"
+  },
+  "hypothesis": "Recorded taker-buy pressure may filter weak current-best entries and improve net validation profit after costs.",
+  "parameters": {
+    "adx_min": 20.0,
+    "btc_ma": 200,
+    "fast": 20,
+    "filters": [
+      "recorded_taker_flow"
+    ],
+    "flow_ratio": 0.55,
+    "flow_window": 20,
+    "slow": 100,
+    "stop_pct": 0.08
+  },
+  "scenarios": [
+    {
+      "allocation_fraction": 1.0,
+      "fee_rate": 0.0005,
+      "force_close_on_missing_bar": true,
+      "initial_equity": 200.0,
+      "leverage": 1.0,
+      "liquidation_fee_rate": 0.005,
+      "maintenance_margin_rate": 0.005,
+      "name": "base",
+      "slippage_bps": 2.0,
+      "stop_delay_bars": 0,
+      "stop_delay_bps": 0.0
+    },
+    {
+      "allocation_fraction": 1.0,
+      "fee_rate": 0.0005,
+      "force_close_on_missing_bar": true,
+      "initial_equity": 200.0,
+      "leverage": 1.0,
+      "liquidation_fee_rate": 0.005,
+      "maintenance_margin_rate": 0.005,
+      "name": "delayed-stop",
+      "slippage_bps": 2.0,
+      "stop_delay_bars": 1,
+      "stop_delay_bps": 20.0
+    }
+  ],
+  "strategy_id": "combined_systematic",
+  "timeframe": "4h",
+  "universe": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "BNBUSDT",
+    "XRPUSDT",
+    "DOGEUSDT",
+    "LINKUSDT",
+    "AVAXUSDT",
+    "ADAUSDT",
+    "LTCUSDT"
+  ],
+  "version": 1
+}

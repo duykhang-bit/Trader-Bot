@@ -1,4 +1,5 @@
 # Keep hash-bound research evidence byte-stable across platforms.
 .agents/tasks/trader-autoresearch/** -text
+.agents/tasks/trader-autoresearch/**/*.csv whitespace=cr-at-eol
 .agents/tasks/trader-autoresearch/runs/run-001/final-review-verdict.json binary
 .kiro/workflows/trader-autoresearch.workflow.json -text

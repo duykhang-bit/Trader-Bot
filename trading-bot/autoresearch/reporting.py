@@ -190,7 +190,10 @@ def verify_metrics_report(metrics_path: str | Path, report_path: str | Path, tit
         raise ValueError(f"generated report differs from machine artifact: {report_path}")
 
 
-def render_provenance(manifest: Mapping[str, Any]) -> str:
+def render_provenance(
+    manifest: Mapping[str, Any], provenance: Mapping[str, Any] | None = None
+) -> str:
+    provenance = provenance or {}
     lines = [
         REPORT_MARKER,
         "# Data Provenance",
@@ -229,9 +232,45 @@ def render_provenance(manifest: Mapping[str, Any]) -> str:
             ),
         )
     )
+    patches = provenance.get("mark_price_patches", [])
+    lines.extend(["", "## Checksum-verified daily mark-price repairs", ""])
+    lines.extend(
+        _markdown_table(
+            (
+                "Symbol", "UTC coverage", "Archive", "SHA-256", "Inserted rows", "Source URL"
+            ),
+            (
+                (
+                    row["symbol"],
+                    f"{row['utc_coverage_start']} to {row['utc_coverage_end']}",
+                    row["archive_filename"],
+                    row["archive_sha256"],
+                    row["merge_provenance"]["inserted_rows"],
+                    row["url"],
+                )
+                for row in patches
+            ),
+        )
+    )
+    lines.extend(["", "## Funding settlement coverage", ""])
+    lines.extend(
+        _markdown_table(
+            ("Symbol", "Start", "End", "Interval hours", "Missing", "Status"),
+            (
+                (
+                    row["symbol"], row["coverage_start"], row["coverage_end"],
+                    ",".join(_fmt(value) for value in row.get("interval_hours", [])),
+                    row["missing_count"], row["status"],
+                )
+                for row in provenance.get("funding_coverage", [])
+            ),
+        )
+    )
     lines.extend(
         [
             "",
+            "Daily repairs insert missing mark-price rows only and never overwrite monthly rows. "
+            "Funding gaps fail closed instead of becoming zero cash flow.",
             "Historical order-book and force-liquidation data are never reconstructed from candles.",
             "OHLCV volume-profile/liquidity/MSS values remain labelled as proxies.",
             "",
@@ -449,7 +488,13 @@ def render_bundle(artifact_root: str | Path, run_id: str) -> dict[str, Path]:
             )
             return outputs
         destination = root / "data-provenance.md"
-        _write_atomic_text(destination, render_provenance(manifest_payload))
+        provenance_path = run / str(
+            manifest_payload.get("data_provenance_path", "data-provenance.json")
+        )
+        provenance_payload = load_json(provenance_path) if provenance_path.is_file() else {}
+        _write_atomic_text(
+            destination, render_provenance(manifest_payload, provenance_payload)
+        )
         outputs["provenance"] = destination
     benchmark_metrics = run / "benchmark" / "current-best" / "validation" / "metrics.json"
     if benchmark_metrics.exists():
@@ -513,7 +558,11 @@ def verify_bundle(artifact_root: str | Path, run_id: str) -> None:
                 raise ValueError(f"report manifest hash mismatch: {path}")
         return
     if (root / "data-provenance.md").exists():
-        expected = render_provenance(manifest)
+        provenance_path = run / str(
+            manifest.get("data_provenance_path", "data-provenance.json")
+        )
+        provenance = load_json(provenance_path) if provenance_path.is_file() else {}
+        expected = render_provenance(manifest, provenance)
         if (root / "data-provenance.md").read_text(encoding="utf-8") != expected:
             raise ValueError("data-provenance.md is not reproducible")
     benchmark_metrics = run / "benchmark" / "current-best" / "validation" / "metrics.json"

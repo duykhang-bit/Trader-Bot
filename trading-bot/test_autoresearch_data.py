@@ -32,6 +32,7 @@ from autoresearch.data import (
     DataIntegrityError,
     FinalSplitAccessError,
     SealedDataset,
+    audit_funding_settlements,
     concatenate_archives,
     default_source_descriptors,
     lock_common_coverage,
@@ -99,6 +100,35 @@ class AutoResearchDataTests(unittest.TestCase):
             resource.relative_url,
             "daily/metrics/BTCUSDT/BTCUSDT-metrics-2024-01-02.zip",
         )
+        mark = ArchiveResource("markPriceKlines", "BTCUSDT", "1h", 2024, 1, 2)
+        self.assertEqual(mark.filename, "BTCUSDT-1h-2024-01-02.zip")
+        self.assertEqual(
+            mark.relative_url,
+            "daily/markPriceKlines/BTCUSDT/1h/BTCUSDT-1h-2024-01-02.zip",
+        )
+
+    def test_missing_funding_settlement_fails_closed_instead_of_becoming_zero(self):
+        index = pd.DatetimeIndex(
+            [
+                "2024-01-01T00:00:00Z",
+                "2024-01-01T08:00:00Z",
+                "2024-01-02T00:00:00Z",
+            ]
+        )
+        funding = pd.DataFrame(
+            {
+                "funding_time": index,
+                "funding_rate": [0.0001, 0.0001, 0.0001],
+                "funding_interval_hours": [8, 8, 8],
+            },
+            index=index,
+        )
+        with self.assertRaisesRegex(
+            DataIntegrityError, "BTCUSDT.*2024-01-01T16:00:00"
+        ):
+            audit_funding_settlements(
+                {"BTCUSDT": funding}, "2024-01-01", "2024-01-02"
+            )
 
     def test_bad_archive_checksum_fails_closed(self):
         def fetch(url):

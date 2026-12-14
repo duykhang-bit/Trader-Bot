@@ -1,0 +1,14 @@
+{
+  "benchmark": {
+    "path": "benchmark-report.md",
+    "sha256": "8ffdb26dc94e1f0f0f0e1108fe6ee5124c12088e2c204a3bff64a5e7b05b3137"
+  },
+  "provenance": {
+    "path": "data-provenance.md",
+    "sha256": "1318dc61aeaea403b740891cde9b1e5ac1f29242ef0c51f0e53cb267c4601bd1"
+  },
+  "risk": {
+    "path": "risk-pareto-report.md",
+    "sha256": "eff15617f4cec8d08427f258f97c2c0d3e6d7b4e7981521c49e2085a5fe3a404"
+  }
+}

@@ -129,6 +129,54 @@ class AutoResearchEngineTests(unittest.TestCase):
         self.assertIn("mark_price_liquidation", set(result.ledger["reason"]))
         result.reconcile()
 
+    def test_mark_open_liquidation_precedes_delayed_stop_and_signal_exit(self):
+        scenario = ExecutionScenario(leverage=10, stop_delay_bars=1, stop_delay_bps=20)
+        cases = {
+            "due_delayed_stop": (
+                bars([
+                    (100, 101, 99, 100),
+                    (100, 102, 99, 100),
+                    (100, 101, 94, 95),
+                    (80, 82, 75, 80),
+                    (80, 81, 79, 80),
+                ]),
+                [1, 1, 1, 1, 0],
+            ),
+            "flat_signal": (
+                bars([
+                    (100, 101, 99, 100),
+                    (100, 102, 99, 100),
+                    (80, 82, 75, 80),
+                    (80, 81, 79, 80),
+                ]),
+                [1, 0, 0, 0],
+            ),
+        }
+        for name, (frame, targets) in cases.items():
+            with self.subTest(name=name):
+                result = self.run_one(
+                    frame, targets, scenario=scenario, stop=0.05, mark=frame
+                )
+                liquidation = result.ledger[
+                    result.ledger["reason"] == "mark_price_liquidation"
+                ]
+                self.assertEqual(result.liquidation_count, 1)
+                self.assertEqual(len(liquidation), 1)
+                row = liquidation.iloc[0]
+                self.assertEqual(row["event"], "liquidation")
+                self.assertAlmostEqual(
+                    row["liquidation_pnl"],
+                    -abs(row["quantity"] * row["price"])
+                    * scenario.liquidation_fee_rate,
+                )
+                self.assertNotIn(
+                    "delayed_stop", set(result.ledger["reason"])
+                )
+                self.assertNotIn(
+                    "signal_change", set(result.ledger["reason"])
+                )
+                result.reconcile()
+
     def test_actual_funding_fees_and_slippage_reconcile(self):
         frame = bars([
             (100, 101, 99, 100),

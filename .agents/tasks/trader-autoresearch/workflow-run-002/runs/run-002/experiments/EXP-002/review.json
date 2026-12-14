@@ -1,0 +1,19 @@
+{
+  "candidate_drawdown_pct": 48.9642525123077,
+  "candidate_profit_usd": -42.77286324978644,
+  "champion_drawdown_pct": 19.48032958071267,
+  "champion_profit_usd": 26.677038152952036,
+  "metrics_sha256": "ca188059eabe0a9eea196b64dc7d43a6000aba947ff8fb8edc595aa127b179c7",
+  "promoted": false,
+  "reasons": [
+    "cost_stress_failed",
+    "delayed_stop_stress_failed",
+    "outage_stress_failed",
+    "candidate_reaches_rejected_46pct_drawdown",
+    "candidate_does_not_improve_validation_profit",
+    "candidate_validation_drawdown_is_worse"
+  ],
+  "reviewed_at": "2026-12-14T06:02:35.229747+00:00",
+  "reviewer_role": "independent_experiment_reviewer",
+  "spec_hash": "9cc83550d25358b98d6cb960c19813b5883fb70a5cf3de368e74aecb4a1c1c4f"
+}

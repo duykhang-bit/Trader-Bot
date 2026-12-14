@@ -1,0 +1,15 @@
+{
+  "candidate_drawdown_pct": 7.06473956095256,
+  "candidate_profit_usd": -9.885633266551253,
+  "champion_drawdown_pct": 19.48032958071267,
+  "champion_profit_usd": 26.677038152952036,
+  "metrics_sha256": "7eedbbd6ab0d14b43b9669e906de91fcdf83da3aba68c625d25ee487ec506556",
+  "promoted": false,
+  "reasons": [
+    "cost_stress_failed",
+    "candidate_does_not_improve_validation_profit"
+  ],
+  "reviewed_at": "2026-12-14T06:07:10.872254+00:00",
+  "reviewer_role": "independent_experiment_reviewer",
+  "spec_hash": "d76558bc0d40addac2f629c9f1862d7f4fb3c921c6ed6dc337a5edafa21464d9"
+}
