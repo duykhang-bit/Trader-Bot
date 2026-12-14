@@ -1,0 +1,2 @@
+strategy,gross_pnl_usd,fees_usd,slippage_usd,funding_pnl_usd,liquidation_pnl_usd,net_pnl_usd,trade_count,wins,losses,win_rate_pct,profit_factor,average_win_usd,average_loss_usd
+baseline_turtle_combo,22.903045008280273,1.9426752000335843,0.7770700800134338,-0.7163643051985893,0.0,19.466935423034663,182,65,117,35.714285714285715,1.5904460371466265,0.8067202485293107,-0.28179385240487637

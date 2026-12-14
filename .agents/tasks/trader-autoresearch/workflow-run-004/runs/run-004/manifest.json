@@ -1,0 +1,789 @@
+{
+  "archive_contract": "Official Binance USD-M monthly archives plus the two authorized daily markPriceKlines repairs, each verified against .CHECKSUM SHA-256",
+  "common_rows": 34320,
+  "coverage_boundaries": {
+    "locked_common_end": "2026-11-30T23:00:00+00:00",
+    "locked_common_start": "2023-01-01T00:00:00+00:00",
+    "observed": [
+      {
+        "dataset": "trade_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "ADAUSDT"
+      },
+      {
+        "dataset": "trade_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "AVAXUSDT"
+      },
+      {
+        "dataset": "trade_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "BNBUSDT"
+      },
+      {
+        "dataset": "trade_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "BTCUSDT"
+      },
+      {
+        "dataset": "trade_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "DOGEUSDT"
+      },
+      {
+        "dataset": "trade_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "ETHUSDT"
+      },
+      {
+        "dataset": "trade_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "LINKUSDT"
+      },
+      {
+        "dataset": "trade_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "LTCUSDT"
+      },
+      {
+        "dataset": "trade_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "SOLUSDT"
+      },
+      {
+        "dataset": "trade_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "XRPUSDT"
+      },
+      {
+        "dataset": "mark_price_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "ADAUSDT"
+      },
+      {
+        "dataset": "mark_price_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "AVAXUSDT"
+      },
+      {
+        "dataset": "mark_price_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "BNBUSDT"
+      },
+      {
+        "dataset": "mark_price_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "BTCUSDT"
+      },
+      {
+        "dataset": "mark_price_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "DOGEUSDT"
+      },
+      {
+        "dataset": "mark_price_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "ETHUSDT"
+      },
+      {
+        "dataset": "mark_price_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "LINKUSDT"
+      },
+      {
+        "dataset": "mark_price_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "LTCUSDT"
+      },
+      {
+        "dataset": "mark_price_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "SOLUSDT"
+      },
+      {
+        "dataset": "mark_price_klines",
+        "observed_end": "2026-11-30T23:00:00+00:00",
+        "observed_start": "2023-01-01T00:00:00+00:00",
+        "symbol": "XRPUSDT"
+      }
+    ],
+    "requested_cutoff": "2026-11-30",
+    "requested_last_open": "2026-11-30T23:00:00+00:00",
+    "requested_start": "2023-01-01T00:00:00+00:00"
+  },
+  "created_at": "2026-12-14T10:38:39.727714Z",
+  "data_cutoff": "2026-11-30T23:59:59Z",
+  "data_provenance_path": "data-provenance.json",
+  "data_provenance_sha256": "a49357021429b2b680e76c74247878e10e2abadb8a7bb402f85d72ae8d303188",
+  "experiment_budget": 4,
+  "files": {
+    "ADAUSDT": {
+      "funding": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\ADAUSDT\\funding-final_test.csv.gz",
+          "rows": 858,
+          "sha256": "9c4c37f1b1f19f597c022d9b4ad07808d15e25623651f73a1be61e46529258c9"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\ADAUSDT\\funding-train.csv.gz",
+          "rows": 2574,
+          "sha256": "d5564dcb1c108195122bacbeded9c7ee9aa36e6bf8868c3ffa05d5a71d7a913c"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\ADAUSDT\\funding-validation.csv.gz",
+          "rows": 858,
+          "sha256": "9bb82dadbd3e8f0d6f56ce425df54275ecec88eb8cc25aa2751b42d517b23b5f"
+        }
+      },
+      "mark": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\ADAUSDT\\mark-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "dae1cb4b39dd276601eec30229d8b73864724de75977e3eb7bdbfd5af1c90ce2"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\ADAUSDT\\mark-train.csv.gz",
+          "rows": 20592,
+          "sha256": "424c7bac562a32f1412395b471b9fe181c332884f8b8b40f92725ca5f323b9d4"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\ADAUSDT\\mark-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "8ef680a32187e5d6098d24cb634df80e35ae74bc413b92e732743f248d7153e1"
+        }
+      },
+      "trade": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\ADAUSDT\\trade-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "6f53993638120b4ded9c62cec67130de82e50a8ac89e1ecd7e20b9185020366d"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\ADAUSDT\\trade-train.csv.gz",
+          "rows": 20592,
+          "sha256": "aa1a9aa301fd87e4175cbc86d02da2a2ee5808825262d86b318378e4232dae5b"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\ADAUSDT\\trade-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "880901b83c594ef26c61cc982945a6d1d041654e4307e2385878a1196d2f9ecc"
+        }
+      }
+    },
+    "AVAXUSDT": {
+      "funding": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\AVAXUSDT\\funding-final_test.csv.gz",
+          "rows": 858,
+          "sha256": "25d73036b4c235b3f2c7fa2b00e044aecdba40db991fe0eee4e87f78dfcef523"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\AVAXUSDT\\funding-train.csv.gz",
+          "rows": 2574,
+          "sha256": "19a7b77b84ba4f78dfa37f3ae4fa68d740d58805415b69e4abadccbad75628d6"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\AVAXUSDT\\funding-validation.csv.gz",
+          "rows": 858,
+          "sha256": "cf4c48500161ffda0fe134c24b7d03428282dcc727adf1f5b2dbdb91a2569249"
+        }
+      },
+      "mark": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\AVAXUSDT\\mark-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "13de7ef009e472339aabfc0b2b5e8ccb7e115acd03b2ed3f2d20b930c9c16ec2"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\AVAXUSDT\\mark-train.csv.gz",
+          "rows": 20592,
+          "sha256": "0b20f3ea17bc52e0b1934c347538fb661d94c96be0ae11aeeff9d6bd59866bb7"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\AVAXUSDT\\mark-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "15c58a66e62f23b2555bcdb04f49131774d1961fa972aa0e919b6b18c8cd900c"
+        }
+      },
+      "trade": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\AVAXUSDT\\trade-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "1c670ac361192bb822014dcfb1933f223cd24135d893fb7aa312fa08bfafed45"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\AVAXUSDT\\trade-train.csv.gz",
+          "rows": 20592,
+          "sha256": "40892f70a9038265f4687b105284b29e81a6ca05f54017810a8e846772b6cce0"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\AVAXUSDT\\trade-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "5a7bdb4236bf5c3a9d09592cf4a693a278314b02f4e6ebaf83c5014833f5872d"
+        }
+      }
+    },
+    "BNBUSDT": {
+      "funding": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\BNBUSDT\\funding-final_test.csv.gz",
+          "rows": 858,
+          "sha256": "43898993e016ae7395cc87edfe2c75340e50da186087509e72faa218cafc62bd"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\BNBUSDT\\funding-train.csv.gz",
+          "rows": 2574,
+          "sha256": "76e2ed68ccbfcd644f9caf04f7c2c318c33eee754a823d673490704f77788c62"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\BNBUSDT\\funding-validation.csv.gz",
+          "rows": 858,
+          "sha256": "4487503c0b60a9013aab820e6a330a37f5082e1fcf95712bd8df4b89dd309793"
+        }
+      },
+      "mark": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\BNBUSDT\\mark-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "daf9482e48da4a2886678fccff570d50d2d6299c72c2f921fddb27b62219079b"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\BNBUSDT\\mark-train.csv.gz",
+          "rows": 20592,
+          "sha256": "c1eb7337c110b3fec2b24baa38ea944717fea22d1fe42635b2443f172f2e6fb9"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\BNBUSDT\\mark-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "f0d7d8e4734ef74d8d90eefbc2a9ceedb11c19a3c0ef61f24839a54b34f6fec1"
+        }
+      },
+      "trade": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\BNBUSDT\\trade-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "7c075d4dc8860877baa672c7ec1ae5528fcb63de4a4fa321a4e7647c1bb2e2d5"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\BNBUSDT\\trade-train.csv.gz",
+          "rows": 20592,
+          "sha256": "f53a24cda374b54a9c101a4b4e7058a2662b4b614176751d203569f5f6edd704"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\BNBUSDT\\trade-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "3ba3ab9266c60debd7f2f0841ff8f92ce9701753253ec4fe1064ee20e7d70886"
+        }
+      }
+    },
+    "BTCUSDT": {
+      "funding": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\BTCUSDT\\funding-final_test.csv.gz",
+          "rows": 858,
+          "sha256": "0c61b232d4eb210ea13a2097a1415402d710fee71996ac39bc3f9fc35de90d52"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\BTCUSDT\\funding-train.csv.gz",
+          "rows": 2574,
+          "sha256": "65643094d7cc3293bc8f761ea9d3a633236897f08220fee600bcf8a01a420510"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\BTCUSDT\\funding-validation.csv.gz",
+          "rows": 858,
+          "sha256": "f08831ab4ec6e596310e2e8584c84133e1b68766c6546aa5d0544e7b806816a6"
+        }
+      },
+      "mark": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\BTCUSDT\\mark-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "28591bec4aa67c429fc4ad91a573c5488d57334b16d1bad2f87691a3b60d4b5c"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\BTCUSDT\\mark-train.csv.gz",
+          "rows": 20592,
+          "sha256": "714441eb6bac7b1f5af84d0a459892d7c590de428305df6f9402b150a286df66"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\BTCUSDT\\mark-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "7025045c3faabf2d580a1c4742f11b8836b6177a9df28632b878b8f6a38587e0"
+        }
+      },
+      "trade": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\BTCUSDT\\trade-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "cca0e43db1e347198c080be25de479d062e0a22bc22c2a2c060f83ded5c90a6d"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\BTCUSDT\\trade-train.csv.gz",
+          "rows": 20592,
+          "sha256": "12b69e2ee1119a3f2f7f935e214d67841bd3a0bf5c725b4e79dbbfe7952d6f24"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\BTCUSDT\\trade-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "81099e3b3aa726e047c2b590a5ffb3b72a256c00b1c33bcf83cecc96c1967a2b"
+        }
+      }
+    },
+    "DOGEUSDT": {
+      "funding": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\DOGEUSDT\\funding-final_test.csv.gz",
+          "rows": 858,
+          "sha256": "46e332b1fc6a6e8c756e9bfe1dc3263dbd514174eaf19a16ba85f461c38f0996"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\DOGEUSDT\\funding-train.csv.gz",
+          "rows": 2574,
+          "sha256": "8e2bab46e7ef1bfcbef089540cb48dd38cfd7394195315ea375f13b30cb6aa36"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\DOGEUSDT\\funding-validation.csv.gz",
+          "rows": 858,
+          "sha256": "a65aac8a7accc8ac0d49a7e219972d7668848ab32ff88968a32fb1ff64066731"
+        }
+      },
+      "mark": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\DOGEUSDT\\mark-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "8bef052eeaf3fa006b77f4724d141c72b1c892811427f2d0d6f86baf2ac8ba6b"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\DOGEUSDT\\mark-train.csv.gz",
+          "rows": 20592,
+          "sha256": "8d9791a3004884921851fcc0e9f6544df81814845a236b90460533ac92c56af0"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\DOGEUSDT\\mark-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "08fd4e784b5a6ad5f1e5a4e435d49c50e3247ff147bf0e6e3222c5b2e566d459"
+        }
+      },
+      "trade": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\DOGEUSDT\\trade-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "f5663fe8319aa344764e56ef07f5781006c4b9860e6b0ff1887f7452f35baa53"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\DOGEUSDT\\trade-train.csv.gz",
+          "rows": 20592,
+          "sha256": "da4ad0118e511b3ccb123963d7f8a672839d64da8297ab598ed657a47860f192"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\DOGEUSDT\\trade-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "7f0a7270342a38714794a7cbf63e0c74e55f916520506896201c4d039e67fc11"
+        }
+      }
+    },
+    "ETHUSDT": {
+      "funding": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\ETHUSDT\\funding-final_test.csv.gz",
+          "rows": 858,
+          "sha256": "8f76c16a78755a43c2df39c17cc86e40cadf691a46c23960f8e26ac77dd19869"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\ETHUSDT\\funding-train.csv.gz",
+          "rows": 2574,
+          "sha256": "36fc0411d72e839ea9cf6e0af0c60233eae10d10872d0191674e851bf581f6c6"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\ETHUSDT\\funding-validation.csv.gz",
+          "rows": 858,
+          "sha256": "45b24e8951437c32b76c7243f4986dafa67ff615ad69f33457a34cbbb2b4229a"
+        }
+      },
+      "mark": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\ETHUSDT\\mark-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "2613bf51be63f23fe2fc7405b8a0ab08f21e23a72ab7440a7ef35a4a7ff48bea"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\ETHUSDT\\mark-train.csv.gz",
+          "rows": 20592,
+          "sha256": "1278498f176fe23d155c2bce44c8e346f9a65735b75022b86451ce8d29a2650c"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\ETHUSDT\\mark-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "b73be440bbb8937f26e9c5cac6391317fd2b70dc7467f613818f5e0534c5b242"
+        }
+      },
+      "trade": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\ETHUSDT\\trade-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "7d0bdb43f7672b4683834b9296e2a410667f1b92fa37b3d6289ff0dc38a5631d"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\ETHUSDT\\trade-train.csv.gz",
+          "rows": 20592,
+          "sha256": "505e51cbbf31857d6eede7c30635b53b74e526ecf3f6d879a3021afabaf1eb2b"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\ETHUSDT\\trade-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "4a398664466784e5210ee019e0b770231ca42770d94ba807d85c1f3e2be3925a"
+        }
+      }
+    },
+    "LINKUSDT": {
+      "funding": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\LINKUSDT\\funding-final_test.csv.gz",
+          "rows": 858,
+          "sha256": "22644c9e54d62f898d139fb44e8b79d6089c6a2257afc9cc0bc9313e8d15bf45"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\LINKUSDT\\funding-train.csv.gz",
+          "rows": 2574,
+          "sha256": "5daa4b00d373adcd1eced1014dacbe23dcc8c60f1a1db754d19e84799f0ebb8c"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\LINKUSDT\\funding-validation.csv.gz",
+          "rows": 858,
+          "sha256": "ecf25490889d1a85a80638671b3e8c9a51dd6d60bec3e46c79715c2c019c3a6e"
+        }
+      },
+      "mark": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\LINKUSDT\\mark-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "80e227651f27e513735b51721cbcfbe7a6019e83833b29dc198b5a5c02b36713"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\LINKUSDT\\mark-train.csv.gz",
+          "rows": 20592,
+          "sha256": "e075d27f95635a640efe0a64e3ead81bdca4f98f121fc0ca4ecf8b26b4663ee9"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\LINKUSDT\\mark-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "646440294fa864f09277966768352514ff30dcae033d7e8bfeebdf06cbbec7ec"
+        }
+      },
+      "trade": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\LINKUSDT\\trade-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "8011158f568d9912aa637cfdd1594af384cf5792bbef23ae1fe8c6584d4cc569"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\LINKUSDT\\trade-train.csv.gz",
+          "rows": 20592,
+          "sha256": "945be18d7f02821e2f13659bdea08243c046165b45111eb335e8e24cd314d85d"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\LINKUSDT\\trade-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "772fc86ecbb401d8a97621b7250ed0546ced48a12373112ccbc362385ec83701"
+        }
+      }
+    },
+    "LTCUSDT": {
+      "funding": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\LTCUSDT\\funding-final_test.csv.gz",
+          "rows": 858,
+          "sha256": "20e1e5fba4067c35f6de16c4ea353509bd08029d2c2d06e9632f5d01033a3f98"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\LTCUSDT\\funding-train.csv.gz",
+          "rows": 2574,
+          "sha256": "4ac33d57b9bf127445ad6bc9cbc74fa4d495e294ffb67eb32da8212097816ce8"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\LTCUSDT\\funding-validation.csv.gz",
+          "rows": 858,
+          "sha256": "4f46b7b7e0575f65565ca2c3ca217ad80a2cb9b3de42e6d2f78d77fcd3d1c241"
+        }
+      },
+      "mark": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\LTCUSDT\\mark-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "41eb8b302355b542e2486e5a932185adc7eac8226def71d902b084ea908af6b0"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\LTCUSDT\\mark-train.csv.gz",
+          "rows": 20592,
+          "sha256": "3e92a0386b53c669779883f802bddfb5b4e4488c1803f43f9ba5bbaa564ef4ae"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\LTCUSDT\\mark-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "ea8a1a856a51ce5a1f44d79e0fb2004e43b223f9ffe5d2e89143e3e7094121f0"
+        }
+      },
+      "trade": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\LTCUSDT\\trade-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "8e3dd25434cb0a2467770dbfa4ba54aa4a5e2e1cc1563ac15eb812d617021c7f"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\LTCUSDT\\trade-train.csv.gz",
+          "rows": 20592,
+          "sha256": "f4d2dc675c8dc6230dac6330c6b0fa7b33a7fd01e5fc5a2281cd3cedb66db2f9"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\LTCUSDT\\trade-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "4deb3f279eeed1c37b4b8ce33b62aa57f8fa9d465eec53e8bdc9e7a5325aa581"
+        }
+      }
+    },
+    "SOLUSDT": {
+      "funding": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\SOLUSDT\\funding-final_test.csv.gz",
+          "rows": 858,
+          "sha256": "7bc316f2dadc02bd7b99e4c1e5c852c200d1ee60aaf3fa4e889df1cbe6e39546"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\SOLUSDT\\funding-train.csv.gz",
+          "rows": 2574,
+          "sha256": "25c00de63d4af8cfc434c78c94894c532f82bf5e31ca21988ff1539de39181a4"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\SOLUSDT\\funding-validation.csv.gz",
+          "rows": 858,
+          "sha256": "93396998081e4b462ca86a3a82cea546fc1834d6ac730d1339ddd1501990986b"
+        }
+      },
+      "mark": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\SOLUSDT\\mark-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "9ff570bb74011469e8d04450978868b881edc250249a7569de25ec64911a927a"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\SOLUSDT\\mark-train.csv.gz",
+          "rows": 20592,
+          "sha256": "bea5af96a319b82989b9a430f08ff8e631c0b394b7833902412d117b82a54094"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\SOLUSDT\\mark-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "44d5817198937bfd092467f0e98d0a87fb19b984e912e29967574a686faae081"
+        }
+      },
+      "trade": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\SOLUSDT\\trade-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "4a0b743a9e8e2a94925dd371421add2d85856986680c2c125217795e82311a5a"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\SOLUSDT\\trade-train.csv.gz",
+          "rows": 20592,
+          "sha256": "03bfeff31a3ffc160f84b7108daf69eed92ba8196e58099aff16c051b3369ff6"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\SOLUSDT\\trade-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "b0f4a4f2dbcc4e1a6ceff62e7b5d9171e1fdf8e039e058613ef6ee9841b81214"
+        }
+      }
+    },
+    "XRPUSDT": {
+      "funding": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\XRPUSDT\\funding-final_test.csv.gz",
+          "rows": 858,
+          "sha256": "7d99888679b1cf932f51ede18b82d27293bf094c21285ac4d3051c9f661b8cf2"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\XRPUSDT\\funding-train.csv.gz",
+          "rows": 2574,
+          "sha256": "3af5ba8c562fac21645d67d8a9b3a215267e7220e377d74797d90d08611f81e5"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\XRPUSDT\\funding-validation.csv.gz",
+          "rows": 858,
+          "sha256": "01e3361fcb442796a49c643b8d3f431b3cd62ad777eaafe8f8c63ea88d06073c"
+        }
+      },
+      "mark": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\XRPUSDT\\mark-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "129f5da60c6b37d651ecd70695cb4b33c8c9c4478abcdaa4ab1c7bf48ab35671"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\XRPUSDT\\mark-train.csv.gz",
+          "rows": 20592,
+          "sha256": "64660458c051f12b512d00e78bbbb799574f6a5d4abdf6236f6813313062cea5"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\XRPUSDT\\mark-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "5e470d0add1927b1000e2c6423c425a95cfb68360d204956e9f7bfb0e47bbc0a"
+        }
+      },
+      "trade": {
+        "final_test": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\XRPUSDT\\trade-final_test.csv.gz",
+          "rows": 6864,
+          "sha256": "dac774ae3cbe284e97f4c7b88ab59420a1c020cae8c21ff5979e584b43b541bd"
+        },
+        "train": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\XRPUSDT\\trade-train.csv.gz",
+          "rows": 20592,
+          "sha256": "8a578a537e11642f3c5d09b10a462de6abe12a684231e7d6996d10b5f0263e99"
+        },
+        "validation": {
+          "path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\research-r3\\trading-bot\\data\\autoresearch\\normalized\\run-004\\XRPUSDT\\trade-validation.csv.gz",
+          "rows": 6864,
+          "sha256": "374030a38b137ee24a041b6211ef98ab9660ae9fde4183f80551714d21726866"
+        }
+      }
+    }
+  },
+  "funding_coverage_status": "COMPLETE",
+  "interval": "1h",
+  "leverage_sensitivity": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+  ],
+  "mark_price_patch_archive_count": 20,
+  "mark_price_patch_inserted_rows": 480,
+  "max_drawdown_pct": null,
+  "multiple_start_dates": [
+    "2026-02-18T00:00:00+00:00",
+    "2026-04-30T12:00:00+00:00",
+    "2026-07-11T00:00:00+00:00"
+  ],
+  "multiple_start_policy": "fresh $200 flat accounts; indicators may use pre-start warm-up only",
+  "requested_experiment_budget": 4,
+  "run_id": "run-004",
+  "sources": [
+    {
+      "fields": [
+        "open_time",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "close_time",
+        "quote_volume",
+        "trade_count",
+        "taker_buy_base",
+        "taker_buy_quote",
+        "ignore"
+      ],
+      "kind": "recorded",
+      "limitation": "Candles aggregate trades; they are not order-book snapshots.",
+      "name": "trade_klines",
+      "provider": "Binance USD-M public archive"
+    },
+    {
+      "fields": [
+        "open_time",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "close_time",
+        "quote_volume",
+        "trade_count",
+        "taker_buy_base",
+        "taker_buy_quote",
+        "ignore"
+      ],
+      "kind": "recorded",
+      "limitation": "Used for historical trigger and liquidation checks.",
+      "name": "mark_price_klines",
+      "provider": "Binance USD-M public archive"
+    },
+    {
+      "fields": [
+        "funding_time",
+        "funding_rate"
+      ],
+      "kind": "recorded",
+      "limitation": "",
+      "name": "funding_rate",
+      "provider": "Binance USD-M public archive"
+    },
+    {
+      "fields": [],
+      "kind": "recorded",
+      "limitation": "Coverage is optional and must be recorded in the manifest.",
+      "name": "archived_metrics",
+      "provider": "Binance USD-M public archive when available"
+    },
+    {
+      "fields": [],
+      "kind": "unavailable",
+      "limitation": "Live order-book walls cannot be reconstructed from OHLCV.",
+      "name": "historical_orderbook",
+      "provider": "not present in the selected public archive"
+    },
+    {
+      "fields": [],
+      "kind": "unavailable",
+      "limitation": "Liquidation zones may only be labelled as estimates, never recorded events.",
+      "name": "force_liquidation_events",
+      "provider": "not present in the selected public archive"
+    }
+  ],
+  "split": {
+    "coverage_end": "2026-11-30T23:00:00.000001Z",
+    "coverage_start": "2023-01-01T00:00:00Z",
+    "final_reads_allowed": 1,
+    "train_end": "2025-05-08T00:00:00Z",
+    "validation_end": "2026-02-18T00:00:00Z"
+  },
+  "starting_equity_usd": 200.0,
+  "symbols": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "BNBUSDT",
+    "XRPUSDT",
+    "DOGEUSDT",
+    "LINKUSDT",
+    "AVAXUSDT",
+    "ADAUSDT",
+    "LTCUSDT"
+  ],
+  "version": 1
+}

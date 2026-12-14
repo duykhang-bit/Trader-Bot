@@ -1,0 +1,50 @@
+[
+  {
+    "end_date": "2026-11-30T20:00:00+00:00",
+    "ending_equity_usd": 207.9666143191175,
+    "fresh_flat_account": true,
+    "liquidation_count": 0,
+    "max_drawdown_pct": 11.090132297274193,
+    "minimum_equity_usd": 178.58181029645343,
+    "near_ruin": false,
+    "profit_usd": 7.966614319117497,
+    "requested_start_date": "2026-02-18T00:00:00+00:00",
+    "return_pct": 3.9833071595587466,
+    "ruined": false,
+    "start_date": "2026-02-18T00:00:00+00:00",
+    "starting_equity_usd": 200.0,
+    "trade_count": 347
+  },
+  {
+    "end_date": "2026-11-30T20:00:00+00:00",
+    "ending_equity_usd": 228.74116634208949,
+    "fresh_flat_account": true,
+    "liquidation_count": 0,
+    "max_drawdown_pct": 8.765420960043645,
+    "minimum_equity_usd": 196.42100588323834,
+    "near_ruin": false,
+    "profit_usd": 28.741166342089485,
+    "requested_start_date": "2026-04-30T12:00:00+00:00",
+    "return_pct": 14.370583171044737,
+    "ruined": false,
+    "start_date": "2026-04-30T12:00:00+00:00",
+    "starting_equity_usd": 200.0,
+    "trade_count": 258
+  },
+  {
+    "end_date": "2026-11-30T20:00:00+00:00",
+    "ending_equity_usd": 219.46693542303524,
+    "fresh_flat_account": true,
+    "liquidation_count": 0,
+    "max_drawdown_pct": 6.801974019865035,
+    "minimum_equity_usd": 188.45718461291239,
+    "near_ruin": false,
+    "profit_usd": 19.46693542303524,
+    "requested_start_date": "2026-07-11T00:00:00+00:00",
+    "return_pct": 9.73346771151762,
+    "ruined": false,
+    "start_date": "2026-07-11T00:00:00+00:00",
+    "starting_equity_usd": 200.0,
+    "trade_count": 182
+  }
+]

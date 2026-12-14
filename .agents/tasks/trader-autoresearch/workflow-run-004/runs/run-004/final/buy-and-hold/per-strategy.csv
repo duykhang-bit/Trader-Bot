@@ -1,0 +1,2 @@
+strategy,gross_pnl_usd,fees_usd,slippage_usd,funding_pnl_usd,liquidation_pnl_usd,net_pnl_usd,trade_count,wins,losses,win_rate_pct,profit_factor,average_win_usd,average_loss_usd
+buy_and_hold_equal_weight,-44.44365693257573,0.17763826946516012,0.07105530778606405,-4.0733521877217544,0.0,-48.765702697548704,10,0,10,0.0,0.0,0.0,-4.87657026975487

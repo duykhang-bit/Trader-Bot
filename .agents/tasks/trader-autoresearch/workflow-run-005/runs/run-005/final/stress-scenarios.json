@@ -1,0 +1,41 @@
+[
+  {
+    "ending_equity_usd": 207.9666143191175,
+    "failed_stop_outage_events": 0,
+    "leverage": 1.0,
+    "liquidation_count": 0,
+    "max_drawdown_pct": 11.090132297274193,
+    "minimum_equity_usd": 178.58181029645343,
+    "near_ruin": false,
+    "profit_usd": 7.966614319117497,
+    "ruined": false,
+    "scenario": "base",
+    "starting_equity_usd": 200.0
+  },
+  {
+    "ending_equity_usd": 202.79836261362342,
+    "failed_stop_outage_events": 0,
+    "leverage": 1.0,
+    "liquidation_count": 0,
+    "max_drawdown_pct": 12.57555833442581,
+    "minimum_equity_usd": 175.55818434470876,
+    "near_ruin": false,
+    "profit_usd": 2.798362613623425,
+    "ruined": false,
+    "scenario": "double-cost",
+    "starting_equity_usd": 200.0
+  },
+  {
+    "ending_equity_usd": 206.17451026326026,
+    "failed_stop_outage_events": 0,
+    "leverage": 1.0,
+    "liquidation_count": 0,
+    "max_drawdown_pct": 11.373454474195789,
+    "minimum_equity_usd": 178.0127374976842,
+    "near_ruin": false,
+    "profit_usd": 6.1745102632602595,
+    "ruined": false,
+    "scenario": "delayed-stop",
+    "starting_equity_usd": 200.0
+  }
+]

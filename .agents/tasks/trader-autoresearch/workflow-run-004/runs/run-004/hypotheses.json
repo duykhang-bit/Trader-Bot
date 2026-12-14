@@ -1,0 +1,294 @@
+[
+  {
+    "citations": [
+      "run-003 EXP-102 and trading-bot/strategy_lab.py:strat_ema_adx_btc"
+    ],
+    "experiment_id": "EXP-201",
+    "feature_sources": {
+      "ohlcv": "recorded"
+    },
+    "hypothesis": "Regime switch: use the current-best long trend while BTC is above EMA200 and the 55/20 long/short Turtle below it.",
+    "parameters": {
+      "adx_min": 20.0,
+      "allow_short": true,
+      "atr_period": 14,
+      "baseline_weight": 0.5,
+      "btc_ma": 200,
+      "btc_regime": 0,
+      "entry": 55,
+      "exit_lookback": 20,
+      "fast": 20,
+      "mode": "switch",
+      "slow": 100,
+      "stop_pct": 0.1,
+      "switch_ema": 200,
+      "trail_atr": 4.0,
+      "vol_target": 0.6,
+      "vol_window": 42
+    },
+    "queue_order": 1,
+    "scenarios": [
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "base",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 0,
+        "stop_delay_bps": 0.0
+      },
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "delayed-stop",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 1,
+        "stop_delay_bps": 20.0
+      }
+    ],
+    "spec_hash": "1a6f48bd92a1e08871bfcedfb2332ec0cfec0b8eda07c6ae317468b4bc35acb8",
+    "strategy_id": "baseline_turtle_combo",
+    "timeframe": "4h",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ADAUSDT",
+      "LTCUSDT"
+    ],
+    "version": 1
+  },
+  {
+    "citations": [
+      "run-003 EXP-102 and trading-bot/strategy_lab.py:strat_ema_adx_btc"
+    ],
+    "experiment_id": "EXP-202",
+    "feature_sources": {
+      "ohlcv": "recorded"
+    },
+    "hypothesis": "A fixed 50/50 blend of the current-best and the 55/20 Turtle may keep bull profits while the Turtle cushions bear markets.",
+    "parameters": {
+      "adx_min": 20.0,
+      "allow_short": true,
+      "atr_period": 14,
+      "baseline_weight": 0.5,
+      "btc_ma": 200,
+      "btc_regime": 0,
+      "entry": 55,
+      "exit_lookback": 20,
+      "fast": 20,
+      "mode": "blend",
+      "slow": 100,
+      "stop_pct": 0.1,
+      "switch_ema": 200,
+      "trail_atr": 4.0,
+      "vol_target": 0.6,
+      "vol_window": 42
+    },
+    "queue_order": 2,
+    "scenarios": [
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "base",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 0,
+        "stop_delay_bps": 0.0
+      },
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "delayed-stop",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 1,
+        "stop_delay_bps": 20.0
+      }
+    ],
+    "spec_hash": "44810046ceff5f51619b905bc26959320c9e7a53f91873456822ea924e9b299c",
+    "strategy_id": "baseline_turtle_combo",
+    "timeframe": "4h",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ADAUSDT",
+      "LTCUSDT"
+    ],
+    "version": 1
+  },
+  {
+    "citations": [
+      "run-003 EXP-102 and trading-bot/strategy_lab.py:strat_ema_adx_btc"
+    ],
+    "experiment_id": "EXP-203",
+    "feature_sources": {
+      "ohlcv": "recorded"
+    },
+    "hypothesis": "Keep the current-best longs at two-thirds weight and add only the Turtle's short side at one-third weight, so falling markets can earn instead of sitting flat.",
+    "parameters": {
+      "adx_min": 20.0,
+      "allow_short": true,
+      "atr_period": 14,
+      "baseline_weight": 0.67,
+      "btc_ma": 200,
+      "btc_regime": 0,
+      "entry": 55,
+      "exit_lookback": 20,
+      "fast": 20,
+      "mode": "short_overlay",
+      "slow": 100,
+      "stop_pct": 0.1,
+      "switch_ema": 200,
+      "trail_atr": 4.0,
+      "vol_target": 0.6,
+      "vol_window": 42
+    },
+    "queue_order": 3,
+    "scenarios": [
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "base",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 0,
+        "stop_delay_bps": 0.0
+      },
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "delayed-stop",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 1,
+        "stop_delay_bps": 20.0
+      }
+    ],
+    "spec_hash": "00b917167330d385c7355f20c2e1f5ffdf396a90e0335a3854fb198208f6e859",
+    "strategy_id": "baseline_turtle_combo",
+    "timeframe": "4h",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ADAUSDT",
+      "LTCUSDT"
+    ],
+    "version": 1
+  },
+  {
+    "citations": [
+      "run-003 EXP-102 and trading-bot/strategy_lab.py:strat_ema_adx_btc"
+    ],
+    "experiment_id": "EXP-204",
+    "feature_sources": {
+      "ohlcv": "recorded"
+    },
+    "hypothesis": "A 70/30 baseline-weighted blend may retain more of the bull-market baseline return while adding Turtle diversification.",
+    "parameters": {
+      "adx_min": 20.0,
+      "allow_short": true,
+      "atr_period": 14,
+      "baseline_weight": 0.7,
+      "btc_ma": 200,
+      "btc_regime": 0,
+      "entry": 55,
+      "exit_lookback": 20,
+      "fast": 20,
+      "mode": "blend",
+      "slow": 100,
+      "stop_pct": 0.1,
+      "switch_ema": 200,
+      "trail_atr": 4.0,
+      "vol_target": 0.6,
+      "vol_window": 42
+    },
+    "queue_order": 4,
+    "scenarios": [
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "base",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 0,
+        "stop_delay_bps": 0.0
+      },
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "delayed-stop",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 1,
+        "stop_delay_bps": 20.0
+      }
+    ],
+    "spec_hash": "2cc2c008bec85445097d192ba5920b2e2b90af99b1ca7ea757281decb124f165",
+    "strategy_id": "baseline_turtle_combo",
+    "timeframe": "4h",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ADAUSDT",
+      "LTCUSDT"
+    ],
+    "version": 1
+  }
+]

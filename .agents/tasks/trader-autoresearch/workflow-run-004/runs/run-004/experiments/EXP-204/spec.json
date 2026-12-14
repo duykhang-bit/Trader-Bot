@@ -1,0 +1,71 @@
+{
+  "citations": [
+    "run-003 EXP-102 and trading-bot/strategy_lab.py:strat_ema_adx_btc"
+  ],
+  "experiment_id": "EXP-204",
+  "feature_sources": {
+    "ohlcv": "recorded"
+  },
+  "hypothesis": "A 70/30 baseline-weighted blend may retain more of the bull-market baseline return while adding Turtle diversification.",
+  "parameters": {
+    "adx_min": 20.0,
+    "allow_short": true,
+    "atr_period": 14,
+    "baseline_weight": 0.7,
+    "btc_ma": 200,
+    "btc_regime": 0,
+    "entry": 55,
+    "exit_lookback": 20,
+    "fast": 20,
+    "mode": "blend",
+    "slow": 100,
+    "stop_pct": 0.1,
+    "switch_ema": 200,
+    "trail_atr": 4.0,
+    "vol_target": 0.6,
+    "vol_window": 42
+  },
+  "scenarios": [
+    {
+      "allocation_fraction": 1.0,
+      "fee_rate": 0.0005,
+      "force_close_on_missing_bar": true,
+      "initial_equity": 200.0,
+      "leverage": 1.0,
+      "liquidation_fee_rate": 0.005,
+      "maintenance_margin_rate": 0.005,
+      "name": "base",
+      "slippage_bps": 2.0,
+      "stop_delay_bars": 0,
+      "stop_delay_bps": 0.0
+    },
+    {
+      "allocation_fraction": 1.0,
+      "fee_rate": 0.0005,
+      "force_close_on_missing_bar": true,
+      "initial_equity": 200.0,
+      "leverage": 1.0,
+      "liquidation_fee_rate": 0.005,
+      "maintenance_margin_rate": 0.005,
+      "name": "delayed-stop",
+      "slippage_bps": 2.0,
+      "stop_delay_bars": 1,
+      "stop_delay_bps": 20.0
+    }
+  ],
+  "strategy_id": "baseline_turtle_combo",
+  "timeframe": "4h",
+  "universe": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "BNBUSDT",
+    "XRPUSDT",
+    "DOGEUSDT",
+    "LINKUSDT",
+    "AVAXUSDT",
+    "ADAUSDT",
+    "LTCUSDT"
+  ],
+  "version": 1
+}

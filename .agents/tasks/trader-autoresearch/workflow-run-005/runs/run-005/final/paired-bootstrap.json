@@ -1,0 +1,12 @@
+{
+  "block_days": 7,
+  "lower_95pct_excess_return_sum": -0.24115689111498753,
+  "method": "paired_moving_block_bootstrap",
+  "observations": 286,
+  "observed_excess_return_sum": -0.05037730790914052,
+  "passed": false,
+  "probability_excess_above_zero": 0.2985,
+  "reason": "preregistered_one_sided_95pct_threshold",
+  "samples": 2000,
+  "seed": 20261130
+}

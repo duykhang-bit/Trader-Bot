@@ -1,0 +1,2 @@
+period,gross_pnl_usd,fees_usd,slippage_usd,funding_pnl_usd,liquidation_pnl_usd,net_pnl_usd,return_pct,ending_equity_usd,average_exposure_pct,trade_count,wins,losses
+2026,24.155038423983374,4.209746797607539,1.6838987190430155,-1.6693175430787486,0.0,16.59207536425407,8.296037682127036,216.59207536425407,22.513070106237862,217,76,141

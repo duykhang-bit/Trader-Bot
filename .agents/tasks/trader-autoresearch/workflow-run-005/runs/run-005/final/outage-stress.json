@@ -1,0 +1,17 @@
+{
+  "ending_equity_usd": 207.47713612714122,
+  "exercised": true,
+  "exposed_positions_before": 3,
+  "failed_stop_outage_events": 3,
+  "leverage": 1.0,
+  "liquidation_count": 0,
+  "max_drawdown_pct": 11.193980431937613,
+  "minimum_equity_usd": 178.3732239115753,
+  "near_ruin": false,
+  "outage_timestamp": "2026-07-21T04:00:00+00:00",
+  "profit_usd": 7.477136127141222,
+  "reason": "deterministic_exposed_bar",
+  "ruined": false,
+  "scenario": "synchronized-outage",
+  "starting_equity_usd": 200.0
+}
