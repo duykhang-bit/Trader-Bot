@@ -21,7 +21,7 @@ The downloader uses the official Binance USD-M monthly public archive and verifi
 | OI liquidation zones | estimated | scenario estimate, never recorded liquidation events |
 | Historical order book and force-liquidation stream | unavailable unless separately recorded live | prohibited from backfilling or invention |
 
-Every symbol must cover every locked hourly timestamp. A checksum error, duplicate, missing bar, non-finite price, or mismatched trade/mark universe fails closed. The common cutoff and 60/20/20 chronological train/validation/final-test boundaries are frozen in `manifest.json`. Separate cache files are written per split so experiment commands never open a file containing final-test rows.
+Every symbol must cover every hourly timestamp from the exact requested start through the interval-aligned last bar of the complete cutoff. The manifest records requested and observed boundaries so synchronized leading or trailing omissions cannot disappear inside a shorter common overlap. A checksum error, duplicate, missing bar, non-finite price, or mismatched trade/mark universe fails closed. The common cutoff and 60/20/20 chronological train/validation/final-test boundaries are frozen in `manifest.json`. Separate cache files are written per split so experiment commands never open a file containing final-test rows.
 
 ## Reproduction commands
 
@@ -61,7 +61,7 @@ Only the independent final reviewer may run:
 py -3 -m autoresearch.cli finalize --artifact-root "C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\.agents\tasks\trader-autoresearch" --run-id run-001
 ```
 
-`finalize` creates `final/final-read-receipt.json` before consuming the final split. A second call fails because both the final directory and receipt are immutable. It evaluates the locked champion, current-best baseline, and equal-weight buy-and-hold over identical final rows.
+`finalize` creates `final/final-read-receipt.json` before consuming the final split. A second call fails because both the final directory and receipt are immutable. It evaluates the locked champion, current-best baseline, and equal-weight buy-and-hold over identical final rows. It writes the canonical gate and optional accepted handoff under the sealed run, records their hashes in `terminal-manifest.json`, and writes root copies only as report mirrors.
 
 Render and verify without network access:
 
@@ -71,7 +71,7 @@ py -3 -m autoresearch.cli verify --artifact-root "C:\Users\khangld10\Documents\A
 py -3 -m autoresearch.cli replay --artifact-root "C:\Users\khangld10\Documents\APP\Trader-Bot\.worktrees\trader-autoresearch\.agents\tasks\trader-autoresearch" --run-id run-001 --offline
 ```
 
-`verify` checks cached-source hashes, preregistration/result hashes, immutable run checksums, ledger reconciliation, one-time final access, report regeneration, and the accepted-candidate invariant. `replay --offline` performs the same reconciliation and report comparison without contacting Binance.
+`verify` checks cached-source hashes, preregistration/result hashes, immutable run checksums, ledger-derived summaries, the recomputed final gate, every spec/validation/final-evidence binding, one-time final access, report regeneration, and the accepted-candidate invariant. `replay --offline` recomputes train/validation evaluations and verifies sealed final ledgers, summaries, terminal hashes, and reports without reopening final-test cache rows or contacting Binance.
 
 ## Causal execution model
 
@@ -79,8 +79,9 @@ py -3 -m autoresearch.cli replay --artifact-root "C:\Users\khangld10\Documents\A
 - Trade-price bars provide executable prices. Mark-price highs/lows trigger stops and liquidation.
 - If a stop and target are both touched in one bar, the stop wins. A gap through a stop fills at the adverse opening price. Delayed stops add preregistered bars and adverse basis points. A liquidation that protection cannot precede wins.
 - Each isolated position uses the configured maintenance margin and liquidation fee. Leverage sensitivity always includes 1x through 10x from $200 starting equity.
-- Entry/exit fees, modeled slippage, archived funding, liquidation charges, and forced end-of-test closure are separate ledger components.
-- Outages and failed stops are deterministic adverse scenarios. They cannot reproduce every exchange incident, and reports must retain that limitation.
+- Entry/exit fees, modeled slippage, archived funding, liquidation charges, and forced end-of-test closure are separate ledger components. A carried position funds before an exit at the same settlement timestamp; a settlement later inside an aggregate bar is conservatively booked before an unknown-time intrabar exit.
+- Outages and failed stops are deterministic adverse scenarios selected only on a bar with carried candidate exposure. The ledger must contain a `failed_stop_outage` flatten or the check fails. They cannot reproduce every exchange incident, and reports retain that limitation.
+- The three frozen start dates each run a separate flat $200 account. Pre-start rows may warm indicators, but positions, costs, equity, and execution state never carry into a cohort.
 - The identity `starting equity + gross PnL - fees - slippage + funding PnL + liquidation PnL = ending equity` must reconcile for every scenario.
 
 ## Metrics and reports
@@ -96,7 +97,7 @@ The final gate fails closed for any of the following:
 - lookahead, future leakage, non-chronological tuning, repeated final-test access, cherry-picked start, or an omitted losing period;
 - malformed/unbound artifacts or ledger reconciliation error;
 - ruin, any liquidation, near-ruin equity, or maximum drawdown at or above the user-rejected 46%;
-- failed doubled-cost, delayed-stop, outage/failed-stop, parameter-neighborhood, multiple-start, deterministic paired 7-day block-bootstrap (fixed seed and one-sided 95% threshold), or leave-one-symbol-out check;
+- failed doubled-cost, delayed-stop, outage/failed-stop, parameter-neighborhood, multiple-start, deterministic paired 7-day block-bootstrap (fixed seed and one-sided 95% threshold), or leave-one-symbol-out check; every blocking stress rejects drawdown at or above 46%, minimum equity at or below 20% of start, ruin, or liquidation;
 - final-test profit that does not exceed the exact current-best baseline.
 
 When `max_drawdown_pct` is unset, `APPROVED` additionally requires candidate drawdown no worse than current-best. Higher profit with higher drawdown is `NEEDS_RISK_DECISION`, not approval. If the user later reviews a cap below 46%, a robust higher-profit candidate may be approved only when it remains within that cap. `accepted-candidate.json` exists if and only if the verdict is `APPROVED`, and it binds the exact strategy spec, leverage, and evidence hashes.

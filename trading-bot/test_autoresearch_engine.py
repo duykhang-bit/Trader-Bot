@@ -148,6 +148,25 @@ class AutoResearchEngineTests(unittest.TestCase):
         self.assertEqual(funding_event["price"], frame.loc[frame.index[2], "open"])
         self.assertAlmostEqual(result.reconcile(), 0.0)
 
+    def test_funding_books_before_same_bar_stop(self):
+        frame = bars([
+            (100, 101, 99, 100),
+            (100, 102, 99, 101),
+            (101, 102, 90, 95),
+            (95, 96, 94, 95),
+        ])
+        funding = pd.DataFrame(
+            {"funding_rate": [0.001]}, index=pd.DatetimeIndex([frame.index[2]])
+        )
+        result = self.run_one(frame, [1, 1, 1, 0], stop=0.05, funding=funding)
+        events = result.ledger.reset_index(drop=True)
+        funding_index = events.index[events["event"] == "funding"][0]
+        stop_index = events.index[events["reason"] == "stop"][0]
+        self.assertLess(funding_index, stop_index)
+        self.assertLess(events.loc[funding_index, "funding_pnl"], 0)
+        self.assertLess(result.trades.iloc[0]["funding_pnl"], 0)
+        result.reconcile()
+
     def test_leverage_sensitivity_covers_one_through_ten(self):
         frame = bars([
             (100, 101, 99, 100),

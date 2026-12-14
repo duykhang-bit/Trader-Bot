@@ -1,0 +1,116 @@
+{
+  "accepted_candidate_exists": false,
+  "artifact_verify_exit": 0,
+  "created_at": "2026-12-11T10:49:53.913Z",
+  "definition_unchanged_after_launch": true,
+  "ended_at": "2026-12-11T10:54:32.941Z",
+  "final_test_reads": 0,
+  "inputs": {
+    "artifact_root": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\trader-autoresearch\\.agents\\tasks\\trader-autoresearch\\workflow-launch-c1b6da0d-final",
+    "data_cutoff": "2026-11-30",
+    "experiment_budget": "1",
+    "max_drawdown_pct": "unset",
+    "run_id": "launch-c1b6da0d-final",
+    "worktree": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\trader-autoresearch"
+  },
+  "node_tree": {
+    "children": [
+      {
+        "agentName": "wf-coder",
+        "captured_output_hash": "4344fb222a0eaf7f4875257e809fd943007f7f700ccb8ea468ebcb23a8e72f24",
+        "completionSignal": "success",
+        "completionSignalSource": "send_message",
+        "endedAt": "2026-12-11T10:52:56.386Z",
+        "nodeId": "freeze-research-contract",
+        "startedAt": "2026-12-11T10:49:53.975Z",
+        "status": "completed",
+        "type": "step"
+      },
+      {
+        "children": [
+          {
+            "children": [
+              {
+                "agentName": "wf-coder",
+                "captured_output_hash": "4fddfd3673796397e3584badb907e8c95ba11dcfed8fd74f3864e792ddcd7bfe",
+                "completionSignal": "success",
+                "completionSignalSource": "send_message",
+                "endedAt": "2026-12-11T10:53:09.539Z",
+                "iteration": 0,
+                "nodeId": "research-one",
+                "startedAt": "2026-12-11T10:52:56.417Z",
+                "status": "completed",
+                "type": "step"
+              },
+              {
+                "agentName": "wf-code-reviewer",
+                "captured_output_hash": "e2deef0a8d0e1219f95d855371504b4877f49d8be83563ce767c3bd10114623e",
+                "completionSignal": "success",
+                "completionSignalSource": "send_message",
+                "endedAt": "2026-12-11T10:53:25.729Z",
+                "iteration": 0,
+                "nodeId": "independent-experiment-review",
+                "startedAt": "2026-12-11T10:53:09.550Z",
+                "status": "completed",
+                "type": "step"
+              }
+            ],
+            "endedAt": "2026-12-11T10:53:25.739Z",
+            "iteration": 0,
+            "nodeId": "one-experiment-at-a-time#0",
+            "startedAt": "2026-12-11T10:52:56.413Z",
+            "status": "completed",
+            "type": "sequence"
+          }
+        ],
+        "endedAt": "2026-12-11T10:53:25.744Z",
+        "nodeId": "one-experiment-at-a-time",
+        "startedAt": "2026-12-11T10:52:56.409Z",
+        "status": "completed",
+        "type": "repeat"
+      },
+      {
+        "agentName": "wf-code-reviewer",
+        "captured_output_hash": "5dff7109adf5f69535b4ff8807d7814a4fbd7d45a3a8683903d30f5c7ab60af6",
+        "completionSignal": "success",
+        "completionSignalSource": "send_message",
+        "endedAt": "2026-12-11T10:54:05.365Z",
+        "nodeId": "independent-final-gate",
+        "startedAt": "2026-12-11T10:53:25.750Z",
+        "status": "completed",
+        "type": "step"
+      },
+      {
+        "agentName": "wf-coder",
+        "captured_output_hash": "760055dd26d49aa88695d3c4db254cb9401c2af691703345ce7ad19de127ae70",
+        "completionSignal": "success",
+        "completionSignalSource": "send_message",
+        "endedAt": "2026-12-11T10:54:32.933Z",
+        "nodeId": "render-and-verify",
+        "startedAt": "2026-12-11T10:54:05.373Z",
+        "status": "completed",
+        "type": "step"
+      }
+    ],
+    "endedAt": "2026-12-11T10:54:32.941Z",
+    "nodeId": "wf_2382aa467c64649d",
+    "startedAt": "2026-12-11T10:49:53.970Z",
+    "status": "completed",
+    "type": "sequence"
+  },
+  "offline_replay_exit": 0,
+  "post_launch_saved_definition_sha256": "c1b6da0d2eaa9ef3cd22741f664034d9fc4b2f1b794ed08a361b12ff95947f07",
+  "run_label": "trader-autoresearch-launch-c1b6da0d-final",
+  "runtime_definition_payload_hash": "d01a2f3171a0c0131d188dc57d124a5a67de8d92cf27f8f8aa9b42cf6b04107b",
+  "runtime_definition_semantically_matches_saved": true,
+  "saved_definition_path": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\trader-autoresearch\\.kiro\\workflows\\trader-autoresearch.workflow.json",
+  "saved_definition_payload_hash": "d01a2f3171a0c0131d188dc57d124a5a67de8d92cf27f8f8aa9b42cf6b04107b",
+  "saved_definition_sha256": "c1b6da0d2eaa9ef3cd22741f664034d9fc4b2f1b794ed08a361b12ff95947f07",
+  "schema_version": 1,
+  "started_at": "2026-12-11T10:49:53.970Z",
+  "status": "completed",
+  "terminal_verdict": "NO_CANDIDATE",
+  "workflow_id": "wf_2382aa467c64649d",
+  "workflow_name": "trader-autoresearch",
+  "workflow_state_sha256": "abc9c173afbb6d54994b54cbcc1a2f08f4ac51cc3ec5aa77b8793fe73040b32e"
+}

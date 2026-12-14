@@ -1,0 +1,53 @@
+{
+  "baseline_drawdown_pct": null,
+  "baseline_metrics_hash": null,
+  "baseline_profit_usd": null,
+  "candidate_drawdown_pct": null,
+  "candidate_metrics_hash": null,
+  "candidate_profit_usd": null,
+  "final_artifact_hashes": {
+    "data-invalid.json": "185e42669ba9ccd72f506ec450638cbcd7c11a42d494e8a9a40fa3e93d037491",
+    "leverage-sensitivity.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+    "pareto.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
+  },
+  "max_drawdown_pct": null,
+  "reasons": [
+    "invalid_recorded_market_data",
+    "missing 48 1h bars; first: 2023-02-24 00:00:00+00:00, 2023-02-24 01:00:00+00:00, 2023-02-24 02:00:00+00:00",
+    "final_test_not_accessed"
+  ],
+  "reviewed_at": "2026-12-11T10:53:54.755620+00:00",
+  "reviewer_role": "independent_final_reviewer",
+  "robustness": {
+    "chronological_split": false,
+    "cost_stress_passed": false,
+    "data_coverage_passed": false,
+    "delayed_stop_stress_passed": false,
+    "failures": [
+      "non_chronological_split",
+      "cost_stress_failed",
+      "delayed_stop_stress_failed",
+      "outage_stress_failed",
+      "parameter_neighborhood_failed",
+      "multiple_start_dates_failed",
+      "statistical_test_failed",
+      "leave_one_symbol_out_failed",
+      "data_coverage_failed",
+      "final_test_must_run_exactly_once"
+    ],
+    "final_test_runs": 0,
+    "hypothesis_preregistered": true,
+    "immutable_artifacts": true,
+    "leave_one_symbol_out_passed": false,
+    "multiple_start_dates_passed": false,
+    "no_lookahead": true,
+    "notes": [
+      "Final-test data was not read because recorded mark-price coverage failed closed."
+    ],
+    "outage_stress_passed": false,
+    "parameter_neighborhood_passed": false,
+    "statistical_test_passed": false
+  },
+  "schema_version": 1,
+  "verdict": "NO_CANDIDATE"
+}

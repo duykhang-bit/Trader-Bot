@@ -12,9 +12,11 @@ from autoresearch.reporting import render_metrics_file, verify_metrics_report
 
 
 class AutoResearchMetricsTests(unittest.TestCase):
-    def result(self):
-        index = pd.date_range("2024-01-01", periods=75, freq="1D", tz="UTC")
-        close = np.concatenate((np.linspace(100, 80, 31), np.linspace(80, 125, 44)))
+    def result(self, start_index=0):
+        full_index = pd.date_range("2024-01-01", periods=75, freq="1D", tz="UTC")
+        full_close = np.concatenate((np.linspace(100, 80, 31), np.linspace(80, 125, 44)))
+        index = full_index[start_index:]
+        close = full_close[start_index:]
         frame = pd.DataFrame(
             {
                 "open": close,
@@ -30,8 +32,9 @@ class AutoResearchMetricsTests(unittest.TestCase):
         )
         funding = pd.DataFrame(
             {"funding_rate": [0.0001, -0.00005]},
-            index=pd.DatetimeIndex([index[20], index[50]]),
+            index=pd.DatetimeIndex([full_index[20], full_index[50]]),
         )
+        funding = funding.loc[funding.index >= index[0]]
         return PortfolioSimulator(ExecutionScenario(), "metrics-synthetic").run(
             {"BTCUSDT": frame}, {"BTCUSDT": signal}, {"BTCUSDT": frame},
             {"BTCUSDT": funding},
@@ -42,6 +45,11 @@ class AutoResearchMetricsTests(unittest.TestCase):
         metrics = generate_metrics(
             result,
             baselines={"current_best": {"profit_usd": 5}, "buy_and_hold": {"profit_usd": 10}},
+            start_date_results={
+                "2024-01-01": self.result(0),
+                "2024-01-20": self.result(19),
+                "2024-02-07": self.result(37),
+            },
         )
         expected_summary = {
             "starting_equity_usd", "ending_equity_usd", "profit_usd", "gross_pnl_usd",
@@ -58,6 +66,9 @@ class AutoResearchMetricsTests(unittest.TestCase):
             self.assertIn(dimension, metrics)
         self.assertEqual(metrics["per_symbol"][0]["symbol"], "BTCUSDT")
         self.assertGreaterEqual(len(metrics["start_date_cohorts"]), 3)
+        self.assertTrue(all(row["starting_equity_usd"] == 200 for row in metrics["start_date_cohorts"]))
+        self.assertTrue(all(row["fresh_flat_account"] for row in metrics["start_date_cohorts"]))
+        self.assertTrue(all("minimum_equity_usd" in row for row in metrics["start_date_cohorts"]))
         self.assertTrue(any(row["net_pnl_usd"] < 0 for row in metrics["monthly"]))
         self.assertTrue(metrics["losing_months"])
         self.assertAlmostEqual(metrics["summary"]["reconciliation_error_usd"], 0.0)

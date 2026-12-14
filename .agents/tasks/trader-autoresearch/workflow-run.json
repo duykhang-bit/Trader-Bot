@@ -16,7 +16,7 @@
     "path": ".kiro/workflows/trader-autoresearch.workflow.json",
     "launch_commit": "58160b7c9182a255c4ba5c8650a2de55d960e4c0",
     "launch_git_blob": "463ca439ff25d389aaa36d6754a05a7761e886f9",
-    "current_sha256": "c5484809aaf241ee6e11957ba6a486a453da4466dceaff146836dab1fc9a9d9d",
+    "current_sha256": "c1b6da0d2eaa9ef3cd22741f664034d9fc4b2f1b794ed08a361b12ff95947f07",
     "updated_after_launch": true,
     "update_reason": "Make INVALID_DATA a durable terminal path instead of pausing or fabricating a benchmark when verified archives contain gaps."
   },
@@ -92,6 +92,39 @@
       }
     }
   ],
+  "current_definition_launch": {
+    "workflow_id": "wf_2382aa467c64649d",
+    "status": "completed",
+    "run_label": "trader-autoresearch-launch-c1b6da0d-final",
+    "definition_sha256": "c1b6da0d2eaa9ef3cd22741f664034d9fc4b2f1b794ed08a361b12ff95947f07",
+    "definition_unchanged_after_launch": true,
+    "runtime_definition_semantically_matches_saved": true,
+    "launched_at": "2026-12-11T10:49:53.913Z",
+    "completed_at": "2026-12-11T10:54:32.941Z",
+    "inputs": {
+      "worktree": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\trader-autoresearch",
+      "artifact_root": "C:\\Users\\khangld10\\Documents\\APP\\Trader-Bot\\.worktrees\\trader-autoresearch\\.agents\\tasks\\trader-autoresearch\\workflow-launch-c1b6da0d-final",
+      "run_id": "launch-c1b6da0d-final",
+      "data_cutoff": "2026-11-30",
+      "experiment_budget": "1",
+      "max_drawdown_pct": "unset"
+    },
+    "node_results": {
+      "freeze-research-contract": "completed",
+      "one-experiment-at-a-time": "completed in 1 of 5 allowed iterations",
+      "research-one": "completed without experiment for terminal INVALID_DATA",
+      "independent-experiment-review": "INVALID_DATA_CONFIRMED",
+      "independent-final-gate": "NO_CANDIDATE",
+      "render-and-verify": "completed; render, verify, and offline replay exited 0"
+    },
+    "launch_record_path": "workflow-launch-c1b6da0d-final/launch-record.json",
+    "terminal_outcome": {
+      "verdict": "NO_CANDIDATE",
+      "experiments_completed": 0,
+      "final_test_reads": 0,
+      "accepted_candidate_exists": false
+    }
+  },
   "terminal_outcome": {
     "verdict": "NO_CANDIDATE",
     "reason": "Official Binance USD-M mark-price archives contain 48 missing hourly bars for each of the ten registered symbols; the run failed closed.",

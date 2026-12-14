@@ -483,7 +483,51 @@ class PortfolioSimulator:
                     1 + 1 / self.scenario.leverage - self.scenario.maintenance_margin_rate
                 )
 
+        def apply_funding(
+            symbol: str,
+            settlements: pd.DataFrame,
+            bar_index: int,
+        ) -> None:
+            """Book archived settlements before any later same-bar exit."""
+
+            if settlements.empty or symbol not in positions:
+                return
+            position = positions[symbol]
+            mark_price = float(marks_by_symbol[symbol].iloc[bar_index]["open"])
+            if not np.isfinite(mark_price):
+                mark_price = (
+                    float(marks_by_symbol[symbol].iloc[bar_index - 1]["close"])
+                    if bar_index > 0
+                    else position.entry_price
+                )
+            for funding_time, row in settlements.iterrows():
+                position = positions.get(symbol)
+                if position is None:
+                    break
+                rate = float(row["funding_rate"])
+                payment = -position.direction * position.notional(mark_price) * rate
+                position.funding_pnl += payment
+                add_event(
+                    funding_time,
+                    "funding",
+                    symbol,
+                    mark_price,
+                    position.quantity,
+                    "archived_funding_settlement",
+                    funding_pnl=payment,
+                )
+
         for bar_index, timestamp in enumerate(common):
+            next_timestamp = common[bar_index + 1] if bar_index + 1 < len(common) else timestamp + (
+                common[-1] - common[-2]
+            )
+            # Positions carried across an exact settlement timestamp fund before
+            # any delayed stop, signal exit, outage flatten, or intrabar trigger.
+            for symbol in list(positions):
+                settlements = funding_by_symbol[symbol]
+                if not settlements.empty and timestamp in settlements.index:
+                    apply_funding(symbol, settlements.loc[[timestamp]], bar_index)
+
             # Missing data is an explicit outage scenario, never silently forward-filled.
             invalid_symbols = []
             for symbol in symbols:
@@ -564,6 +608,18 @@ class PortfolioSimulator:
                             float(signal["target_pct"]),
                         )
 
+            # Settlements later inside an aggregate bar occur after open-time
+            # actions but before unknown-time intrabar exits. This conservative
+            # ordering cannot omit funding from a position exposed at settlement.
+            for symbol in list(positions):
+                settlements = funding_by_symbol[symbol]
+                if settlements.empty:
+                    continue
+                inside = settlements.loc[
+                    (settlements.index > timestamp) & (settlements.index < next_timestamp)
+                ]
+                apply_funding(symbol, inside, bar_index)
+
             # Conservative intrabar trigger ordering uses mark highs/lows.
             for symbol in list(positions):
                 if symbol in invalid_symbols:
@@ -589,35 +645,6 @@ class PortfolioSimulator:
                 elif action == "liquidation":
                     close_position(symbol, timestamp, fill_price, "mark_price_liquidation", liquidation=True)
                     blocked[symbol] = True
-
-            # Apply every archived settlement inside this bar interval.
-            next_timestamp = common[bar_index + 1] if bar_index + 1 < len(common) else timestamp + (
-                common[-1] - common[-2]
-            )
-            for symbol in list(positions):
-                settlements = funding_by_symbol[symbol]
-                if settlements.empty:
-                    continue
-                mask = (settlements.index >= timestamp) & (settlements.index < next_timestamp)
-                for funding_time, row in settlements.loc[mask].iterrows():
-                    position = positions.get(symbol)
-                    if position is None:
-                        break
-                    rate = float(row["funding_rate"])
-                    # Funding is settled at the current timestamp. Use the mark-bar
-                    # open so an aggregated bar's future close cannot leak into cost accounting.
-                    mark_price = float(marks_by_symbol[symbol].loc[timestamp, "open"])
-                    payment = -position.direction * position.notional(mark_price) * rate
-                    position.funding_pnl += payment
-                    add_event(
-                        funding_time,
-                        "funding",
-                        symbol,
-                        mark_price,
-                        position.quantity,
-                        "archived_funding_settlement",
-                        funding_pnl=payment,
-                    )
 
             self._append_curve(curve, timestamp, equity, positions, trades_by_symbol, bar_index)
             if ruined:
@@ -665,6 +692,7 @@ class PortfolioSimulator:
                 "trigger_source": "mark-price high/low",
                 "fill_source": "trade-price bar",
                 "collision_policy": "stop before target; liquidation when protection cannot precede it",
+                "funding_ordering": "exact-bar settlements precede open exits; interior settlements precede intrabar exits",
                 "symbols": list(symbols),
             },
         )

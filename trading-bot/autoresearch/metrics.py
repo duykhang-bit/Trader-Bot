@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Mapping
 
 import numpy as np
 import pandas as pd
@@ -220,37 +220,43 @@ def _group_attribution(result: SimulationResult, column: str) -> list[dict[str, 
     return rows
 
 
-def _start_date_cohorts(
-    result: SimulationResult, start_dates: Iterable[str | pd.Timestamp] | None
+def build_start_date_cohorts(
+    cohort_results: Mapping[str | pd.Timestamp, SimulationResult] | None,
 ) -> list[dict[str, Any]]:
-    curve = _daily_curve(result)
-    if curve.empty:
-        return []
-    if start_dates is None:
-        candidates = sorted({0, len(curve) // 4, len(curve) // 2})
-        start_dates = [curve.iloc[index]["timestamp"] for index in candidates]
+    """Summarize independently simulated flat-account start-date cohorts."""
+
     rows: list[dict[str, Any]] = []
-    for raw_start in start_dates:
-        start = pd.Timestamp(raw_start)
-        if start.tzinfo is None:
-            start = start.tz_localize("UTC")
-        else:
-            start = start.tz_convert("UTC")
-        cohort = curve[curve["timestamp"] >= start].copy()
-        if cohort.empty:
+    for raw_start, result in (cohort_results or {}).items():
+        result.reconcile(tolerance=1e-7)
+        curve = _daily_curve(result)
+        if curve.empty:
             continue
-        starting = float(cohort.iloc[0]["equity"])
-        ending = float(cohort.iloc[-1]["equity"])
-        drawdown = _drawdown(cohort["equity"], cohort["timestamp"])
+        requested_start = pd.Timestamp(raw_start)
+        requested_start = (
+            requested_start.tz_localize("UTC")
+            if requested_start.tzinfo is None
+            else requested_start.tz_convert("UTC")
+        )
+        starting = float(result.scenario.initial_equity)
+        ending = float(result.ending_equity)
+        minimum = float(curve["equity"].min())
+        drawdown = _drawdown(curve["equity"], curve["timestamp"])
         rows.append(
             {
-                "start_date": cohort.iloc[0]["timestamp"].isoformat(),
-                "end_date": cohort.iloc[-1]["timestamp"].isoformat(),
+                "requested_start_date": requested_start.isoformat(),
+                "start_date": curve.iloc[0]["timestamp"].isoformat(),
+                "end_date": curve.iloc[-1]["timestamp"].isoformat(),
                 "starting_equity_usd": _safe_float(starting),
                 "ending_equity_usd": _safe_float(ending),
+                "minimum_equity_usd": _safe_float(minimum),
                 "profit_usd": _safe_float(ending - starting),
-                "return_pct": _safe_float((ending / starting - 1) * 100) if starting else 0.0,
+                "return_pct": _safe_float((ending / starting - 1) * 100),
                 "max_drawdown_pct": drawdown["max_drawdown_pct"],
+                "ruined": bool(result.ruined),
+                "near_ruin": bool(minimum <= starting * 0.2),
+                "liquidation_count": int(result.liquidation_count),
+                "trade_count": int(len(result.trades)),
+                "fresh_flat_account": True,
             }
         )
     return rows
@@ -294,7 +300,7 @@ def _losing_months(monthly: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def generate_metrics(
     result: SimulationResult,
     baselines: Mapping[str, Mapping[str, Any]] | None = None,
-    start_dates: Iterable[str | pd.Timestamp] | None = None,
+    start_date_results: Mapping[str | pd.Timestamp, SimulationResult] | None = None,
 ) -> dict[str, Any]:
     """Generate every reported number from simulator ledgers and marked equity."""
 
@@ -357,7 +363,7 @@ def generate_metrics(
         "per_symbol": _group_attribution(result, "symbol"),
         "per_strategy": _group_attribution(result, "strategy"),
         "trade_distribution": distribution,
-        "start_date_cohorts": _start_date_cohorts(result, start_dates),
+        "start_date_cohorts": build_start_date_cohorts(start_date_results),
         "losing_months": _losing_months(monthly),
         "baselines": dict(baselines or {}),
         "model_limitations": [

@@ -338,26 +338,57 @@ def lock_common_coverage(
     mark_bars: Mapping[str, pd.DataFrame],
     interval: str,
     cutoff: str | datetime | pd.Timestamp | None = None,
+    requested_start: str | datetime | pd.Timestamp | None = None,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame], pd.DatetimeIndex]:
-    """Require every symbol and mark series to cover every locked bar."""
+    """Require every symbol and mark series to cover the requested locked range."""
 
     if not trade_bars or set(trade_bars) != set(mark_bars):
         raise DataIntegrityError("trade and mark datasets must have the same non-empty universe")
     all_frames = [*trade_bars.values(), *mark_bars.values()]
     for frame in all_frames:
         validate_regular_bars(frame, interval)
-    start = max(pd.Timestamp(frame["open_time"].iloc[0]) for frame in all_frames)
-    end = min(pd.Timestamp(frame["open_time"].iloc[-1]) for frame in all_frames)
+    observed_start = max(pd.Timestamp(frame["open_time"].iloc[0]) for frame in all_frames)
+    observed_end = min(pd.Timestamp(frame["open_time"].iloc[-1]) for frame in all_frames)
+    step = interval_timedelta(interval)
+
+    if requested_start is not None:
+        start = pd.Timestamp(requested_start)
+        start = start.tz_localize("UTC") if start.tzinfo is None else start.tz_convert("UTC")
+        start = start.floor(step)
+        late = [
+            pd.Timestamp(frame["open_time"].iloc[0])
+            for frame in all_frames
+            if pd.Timestamp(frame["open_time"].iloc[0]) > start
+        ]
+        if late:
+            raise DataIntegrityError(
+                f"requested coverage starts at {start.isoformat()}, but observed data starts at "
+                f"{max(late).isoformat()}"
+            )
+    else:
+        start = observed_start
+
     if cutoff is not None:
         cutoff_ts = pd.Timestamp(cutoff)
-        if cutoff_ts.tzinfo is None:
-            cutoff_ts = cutoff_ts.tz_localize("UTC")
-        else:
-            cutoff_ts = cutoff_ts.tz_convert("UTC")
-        end = min(end, cutoff_ts)
+        cutoff_ts = (
+            cutoff_ts.tz_localize("UTC") if cutoff_ts.tzinfo is None else cutoff_ts.tz_convert("UTC")
+        )
+        end = cutoff_ts.floor(step)
+        early = [
+            pd.Timestamp(frame["open_time"].iloc[-1])
+            for frame in all_frames
+            if pd.Timestamp(frame["open_time"].iloc[-1]) < end
+        ]
+        if early:
+            raise DataIntegrityError(
+                f"requested coverage ends at {end.isoformat()}, but observed data ends at "
+                f"{min(early).isoformat()}"
+            )
+    else:
+        end = observed_end
     if start >= end:
         raise DataIntegrityError("datasets have no overlapping coverage")
-    common = pd.date_range(start, end, freq=interval_timedelta(interval), tz="UTC")
+    common = pd.date_range(start, end, freq=step, tz="UTC")
     if len(common) < 5:
         raise DataIntegrityError("common coverage is too short")
     trimmed_trade: dict[str, pd.DataFrame] = {}
@@ -367,7 +398,7 @@ def lock_common_coverage(
             indexed = frame.set_index("open_time", drop=False)
             missing = common.difference(indexed.index)
             if len(missing):
-                raise DataIntegrityError(f"{symbol} is missing bars inside common coverage")
+                raise DataIntegrityError(f"{symbol} is missing bars inside requested coverage")
             destination[symbol] = indexed.loc[common].copy()
     return trimmed_trade, trimmed_mark, common
 

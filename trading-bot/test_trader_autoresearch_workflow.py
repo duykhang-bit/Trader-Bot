@@ -78,6 +78,11 @@ class TraderAutoResearchWorkflowTests(unittest.TestCase):
         self.assertIn("autoresearch.cli verify", render["prompt"])
         self.assertIn("autoresearch.cli replay", render["prompt"])
         self.assertIn("--offline", render["prompt"])
+        self.assertIn("without opening any final-test cache file again", render["prompt"])
+        final = next(step for step in self.workflow["steps"] if step["id"] == "independent-final-gate")
+        self.assertIn("terminal-manifest.json", final["prompt"])
+        self.assertIn("fresh-flat-account $200", final["prompt"])
+        self.assertIn("recorded failed-stop flatten", final["prompt"])
 
 
 if __name__ == "__main__":

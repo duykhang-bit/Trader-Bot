@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pandas as pd
 
 from autoresearch.artifacts import (
+    ArtifactIntegrityError,
     ArtifactStore,
     ImmutableArtifactError,
     hash_payload,
@@ -122,6 +123,28 @@ class AutoResearchDataTests(unittest.TestCase):
                 {"BTCUSDT": full, "ETHUSDT": missing},
                 {"BTCUSDT": full, "ETHUSDT": missing},
                 "1h",
+            )
+
+    def test_common_coverage_rejects_synchronized_late_start(self):
+        late = kline_frame(periods=7, start="2024-01-01T01:00:00Z")
+        with self.assertRaisesRegex(DataIntegrityError, "requested coverage starts"):
+            lock_common_coverage(
+                {"BTCUSDT": late},
+                {"BTCUSDT": late},
+                "1h",
+                cutoff="2024-01-01T07:59:59Z",
+                requested_start="2024-01-01T00:00:00Z",
+            )
+
+    def test_common_coverage_rejects_synchronized_early_end(self):
+        early = kline_frame(periods=7)
+        with self.assertRaisesRegex(DataIntegrityError, "requested coverage ends"):
+            lock_common_coverage(
+                {"BTCUSDT": early},
+                {"BTCUSDT": early},
+                "1h",
+                cutoff="2024-01-01T07:59:59Z",
+                requested_start="2024-01-01T00:00:00Z",
             )
 
     def test_resampling_uses_complete_closed_groups_only(self):
@@ -280,6 +303,16 @@ class AutoResearchDataTests(unittest.TestCase):
                 "risk-pareto-report.md",
             ):
                 self.assertTrue((root / report).is_file())
+            rewritten = json.loads((root / "risk-gate.json").read_text(encoding="utf-8"))
+            rewritten["verdict"] = "APPROVED"
+            (root / "risk-gate.json").write_text(
+                json.dumps(rewritten, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+            (root / "accepted-candidate.json").write_text(
+                json.dumps({"handoff_hash": hash_payload({})}) + "\n", encoding="utf-8"
+            )
+            with self.assertRaises(ArtifactIntegrityError):
+                command_verify(args)
 
 
 if __name__ == "__main__":

@@ -229,6 +229,12 @@ def _gate_manifest(max_drawdown: float | None) -> dict[str, Any]:
         "approval": "higher final-test profit and no worse drawdown when max_drawdown_pct is unset",
         "rejected_drawdown_pct": 46.0,
         "max_drawdown_pct": max_drawdown,
+        "multiple_start_policy": "three frozen final-split dates, each a fresh flat $200 simulation",
+        "blocking_stress_limits": {
+            "max_drawdown_pct_exclusive": 46.0,
+            "minimum_equity_fraction_exclusive": 0.2,
+            "liquidations": 0,
+        },
         "blocking_checks": [
             "lookahead", "future_leakage", "final_test_reuse", "ruin", "liquidation",
             "cost_stress", "delayed_stop_stress", "outage_stress", "parameter_stability",
@@ -283,6 +289,39 @@ def _bar_quality_rows(
     return rows
 
 
+def _coverage_boundaries(
+    trades: Mapping[str, pd.DataFrame],
+    marks: Mapping[str, pd.DataFrame],
+    requested_start: str,
+    requested_cutoff: str,
+    interval: str = "1h",
+) -> dict[str, Any]:
+    observations = []
+    for dataset, frames in (("trade_klines", trades), ("mark_price_klines", marks)):
+        for symbol, frame in sorted(frames.items()):
+            timestamps = pd.DatetimeIndex(pd.to_datetime(frame.get("open_time"), utc=True))
+            observations.append(
+                {
+                    "dataset": dataset,
+                    "symbol": symbol,
+                    "observed_start": timestamps[0].isoformat() if len(timestamps) else None,
+                    "observed_end": timestamps[-1].isoformat() if len(timestamps) else None,
+                }
+            )
+    start = pd.Timestamp(requested_start)
+    start = start.tz_localize("UTC") if start.tzinfo is None else start.tz_convert("UTC")
+    cutoff = pd.Timestamp(requested_cutoff)
+    cutoff = cutoff.tz_localize("UTC") if cutoff.tzinfo is None else cutoff.tz_convert("UTC")
+    if len(str(requested_cutoff)) == 10:
+        cutoff = cutoff + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
+    return {
+        "requested_start": start.floor(interval_timedelta(interval)).isoformat(),
+        "requested_cutoff": str(requested_cutoff),
+        "requested_last_open": cutoff.floor(interval_timedelta(interval)).isoformat(),
+        "observed": observations,
+    }
+
+
 def _record_invalid_data_run(
     args: argparse.Namespace,
     artifact_root: Path,
@@ -294,6 +333,9 @@ def _record_invalid_data_run(
     marks: Mapping[str, pd.DataFrame],
 ) -> int:
     archive_files = _archive_inventory(cache_dir)
+    coverage_boundaries = _coverage_boundaries(
+        trades, marks, args.start_date, args.data_cutoff, "1h"
+    )
     integrity = {
         "status": "INVALID_DATA",
         "recorded_at": _now(),
@@ -303,6 +345,7 @@ def _record_invalid_data_run(
         "archive_bytes": sum(int(row["bytes"]) for row in archive_files),
         "archive_files": archive_files,
         "bar_quality": _bar_quality_rows(trades, marks, "1h"),
+        "coverage_boundaries": coverage_boundaries,
         "final_test_accessed": False,
     }
     manifest = {
@@ -326,6 +369,7 @@ def _record_invalid_data_run(
         "archive_contract": "Official Binance USD-M monthly ZIP plus .CHECKSUM SHA-256",
         "data_integrity_path": "data-integrity.json",
         "data_integrity_sha256": hash_payload(integrity),
+        "coverage_boundaries": coverage_boundaries,
         "invalid_reason": str(error),
     }
     store = ArtifactStore(artifact_root, args.run_id)
@@ -382,11 +426,22 @@ def command_prepare(args: argparse.Namespace) -> int:
             metrics[symbol] = _load_metrics_days(
                 client, symbol, args.start_date, args.data_cutoff, args.offline
             ) if args.include_metrics else None
-        trades, marks, common = lock_common_coverage(trades, marks, "1h", cutoff=cutoff)
+        coverage_boundaries = _coverage_boundaries(
+            trades, marks, args.start_date, args.data_cutoff, "1h"
+        )
+        trades, marks, common = lock_common_coverage(
+            trades,
+            marks,
+            "1h",
+            cutoff=cutoff,
+            requested_start=args.start_date,
+        )
     except (ArchiveNotFound, DataIntegrityError) as exc:
         return _record_invalid_data_run(
             args, artifact_root, cache_dir, budget, max_drawdown, exc, trades, marks
         )
+    coverage_boundaries["locked_common_start"] = common[0].isoformat()
+    coverage_boundaries["locked_common_end"] = common[-1].isoformat()
     normalized_root = cache_dir / "normalized" / args.run_id
     file_manifest: dict[str, dict[str, Any]] = {}
     # Build the split before writing files so research commands never open a file
@@ -395,6 +450,12 @@ def command_prepare(args: argparse.Namespace) -> int:
         CURRENT_BEST_UNIVERSE, "1h", args.data_cutoff, common, {}, created_at=_now()
     )
     split = provisional.split
+    final_lower, final_upper = split.interval(SplitName.FINAL_TEST)
+    final_common = common[
+        (common >= pd.Timestamp(final_lower)) & (common < pd.Timestamp(final_upper))
+    ]
+    cohort_indexes = sorted({0, len(final_common) // 4, len(final_common) // 2})
+    multiple_start_dates = [final_common[index].isoformat() for index in cohort_indexes]
     for symbol in CURRENT_BEST_UNIVERSE:
         file_manifest[symbol] = {}
         for kind, frame, column in (
@@ -426,6 +487,9 @@ def command_prepare(args: argparse.Namespace) -> int:
             "starting_equity_usd": 200.0,
             "leverage_sensitivity": list(range(1, 11)),
             "archive_contract": "Official Binance USD-M monthly ZIP plus .CHECKSUM SHA-256",
+            "coverage_boundaries": coverage_boundaries,
+            "multiple_start_dates": multiple_start_dates,
+            "multiple_start_policy": "fresh $200 flat accounts; indicators may use pre-start warm-up only",
         }
     )
     hypotheses = _default_hypotheses()
@@ -523,20 +587,21 @@ def _slice_map(
     return output
 
 
-def _simulate_spec(
+def _evaluation_inputs(
     spec: ExperimentSpec,
     manifest: Mapping[str, Any],
-    allowed_splits: tuple[SplitName, ...],
     evaluation_split: SplitName,
-    scenario: ExecutionScenario | None = None,
-    loaded: tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame], dict[str, pd.DataFrame]] | None = None,
-) -> SimulationResult:
-    if evaluation_split not in allowed_splits:
-        raise PermissionError("evaluation split was not loaded by this command")
-    trades, marks, funding = loaded or _load_splits(manifest, allowed_splits)
+    loaded: tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame], dict[str, pd.DataFrame]],
+    evaluation_start: str | pd.Timestamp | None = None,
+) -> tuple[
+    dict[str, pd.DataFrame],
+    dict[str, pd.DataFrame],
+    dict[str, pd.DataFrame],
+    dict[str, pd.DataFrame],
+]:
+    trades, marks, funding = loaded
     resampled_trade, resampled_mark = _resample_maps(trades, marks, spec.timeframe)
-    compiled = compile_strategy(spec)
-    targets = compiled.targets(resampled_trade)
+    targets = compile_strategy(spec).targets(resampled_trade)
     # Compilers may need a benchmark context symbol (for example BTC), but the
     # simulator must allocate capital only to the preregistered universe.
     resampled_trade = {symbol: resampled_trade[symbol] for symbol in spec.universe}
@@ -544,28 +609,68 @@ def _simulate_spec(
     targets = {symbol: targets[symbol] for symbol in spec.universe}
     split = SplitManifest.from_dict(manifest["split"])
     lower, upper = split.interval(evaluation_split)
+    if evaluation_start is not None:
+        requested_lower = pd.Timestamp(evaluation_start)
+        requested_lower = (
+            requested_lower.tz_localize("UTC")
+            if requested_lower.tzinfo is None
+            else requested_lower.tz_convert("UTC")
+        )
+        if requested_lower < pd.Timestamp(lower) or requested_lower >= pd.Timestamp(upper):
+            raise ValueError("cohort start is outside the requested evaluation split")
+        lower = requested_lower.isoformat()
     eval_trade = _slice_map(resampled_trade, lower, upper)
     eval_mark = _slice_map(resampled_mark, lower, upper)
-    # Signal timestamps are held in the index rather than in a data column.
     eval_targets = {
-        symbol: frame.loc[(frame.index >= pd.Timestamp(lower)) & (frame.index < pd.Timestamp(upper))].copy()
+        symbol: frame.loc[
+            (frame.index >= pd.Timestamp(lower)) & (frame.index < pd.Timestamp(upper))
+        ].copy()
         for symbol, frame in targets.items()
     }
-    eval_funding = {}
+    eval_funding: dict[str, pd.DataFrame] = {}
     for symbol in spec.universe:
         frame = funding[symbol]
         if frame.empty:
             eval_funding[symbol] = frame
             continue
         values = pd.to_datetime(frame["funding_time"], utc=True)
-        eval_funding[symbol] = frame.loc[(values >= pd.Timestamp(lower)) & (values < pd.Timestamp(upper))].copy()
+        eval_funding[symbol] = frame.loc[
+            (values >= pd.Timestamp(lower)) & (values < pd.Timestamp(upper))
+        ].copy()
+    return eval_trade, eval_targets, eval_mark, eval_funding
+
+
+def _simulate_spec(
+    spec: ExperimentSpec,
+    manifest: Mapping[str, Any],
+    allowed_splits: tuple[SplitName, ...],
+    evaluation_split: SplitName,
+    scenario: ExecutionScenario | None = None,
+    loaded: tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame], dict[str, pd.DataFrame]] | None = None,
+    evaluation_start: str | pd.Timestamp | None = None,
+) -> SimulationResult:
+    if evaluation_split not in allowed_splits:
+        raise PermissionError("evaluation split was not loaded by this command")
+    loaded = loaded or _load_splits(manifest, allowed_splits)
+    eval_trade, eval_targets, eval_mark, eval_funding = _evaluation_inputs(
+        spec, manifest, evaluation_split, loaded, evaluation_start=evaluation_start
+    )
     return PortfolioSimulator(scenario or spec.scenarios[0], strategy_id=spec.strategy_id).run(
         eval_trade, eval_targets, eval_mark, eval_funding
     )
 
 
-def _write_evaluation(directory: Path, result: SimulationResult, baselines: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    metrics = generate_metrics(result, baselines=baselines)
+def _write_evaluation(
+    directory: Path,
+    result: SimulationResult,
+    baselines: Mapping[str, Any] | None = None,
+    start_date_results: Mapping[str | pd.Timestamp, SimulationResult] | None = None,
+) -> dict[str, Any]:
+    metrics = generate_metrics(
+        result,
+        baselines=baselines,
+        start_date_results=start_date_results,
+    )
     write_metrics_artifacts(directory, metrics, result)
     return metrics
 
@@ -656,6 +761,18 @@ def command_experiment(args: argparse.Namespace) -> int:
             loaded=loaded,
         )
         validation_stress.append(_summary_for_sensitivity(stress_result))
+    validation_inputs = _evaluation_inputs(spec, manifest, SplitName.VALIDATION, loaded)
+    validation_outage_result, validation_outage = _outage_stress(
+        spec, *validation_inputs, reference=validation_result
+    )
+    validation_stress.append(validation_outage)
+    ledgers = {
+        "validation-ledger": validation_result.ledger_records(),
+        "validation-trades": validation_result.trade_records(),
+        "validation-equity": validation_result.equity_records(),
+    }
+    if validation_outage_result is not None:
+        ledgers["validation-outage-ledger"] = validation_outage_result.ledger_records()
     store.write_experiment_results(
         experiment_id,
         {
@@ -666,11 +783,7 @@ def command_experiment(args: argparse.Namespace) -> int:
             "validation_stress": validation_stress,
             "final_test_accessed": False,
         },
-        {
-            "validation-ledger": validation_result.ledger_records(),
-            "validation-trades": validation_result.trade_records(),
-            "validation-equity": validation_result.equity_records(),
-        },
+        ledgers,
     )
     state["review_pending"] = experiment_id
     state["updated_at"] = _now()
@@ -710,16 +823,20 @@ def command_review(args: argparse.Namespace) -> int:
     stress_rows = result.get("validation_stress", [])
     cost_rows = [row for row in stress_rows if row.get("scenario") == "double-cost"]
     delayed_rows = [row for row in stress_rows if row.get("scenario") == "delayed-stop"]
+    outage_rows = [row for row in stress_rows if row.get("scenario") == "synchronized-outage"]
     audit = RobustnessAudit(
         final_test_runs=0,
         cost_stress_passed=bool(cost_rows) and all(
-            row["profit_usd"] > 0 and not row["ruined"] and row["liquidation_count"] == 0
-            for row in cost_rows
+            _blocking_stress_passed(row, require_profit=True) for row in cost_rows
         ),
         delayed_stop_stress_passed=bool(delayed_rows) and all(
-            not row["ruined"] and row["liquidation_count"] == 0
-            and row["max_drawdown_pct"] < 46.0
-            for row in delayed_rows
+            _blocking_stress_passed(row) for row in delayed_rows
+        ),
+        outage_stress_passed=bool(outage_rows) and all(
+            bool(row.get("exercised"))
+            and int(row.get("failed_stop_outage_events", 0)) > 0
+            and _blocking_stress_passed(row)
+            for row in outage_rows
         ),
     )
     decision = validation_promotion(candidate, champion, audit)
@@ -766,11 +883,84 @@ def _summary_for_sensitivity(result: SimulationResult) -> dict[str, Any]:
     return {
         "leverage": result.scenario.leverage,
         "scenario": result.scenario.name,
+        "starting_equity_usd": summary["starting_equity_usd"],
+        "ending_equity_usd": summary["ending_equity_usd"],
+        "minimum_equity_usd": summary["minimum_equity_usd"],
         "profit_usd": summary["profit_usd"],
         "max_drawdown_pct": summary["max_drawdown_pct"],
+        "near_ruin": summary["near_ruin"],
         "ruined": summary["ruined"],
         "liquidation_count": summary["liquidation_count"],
+        "failed_stop_outage_events": int(
+            (result.ledger["reason"] == "failed_stop_outage").sum()
+        ) if len(result.ledger) else 0,
     }
+
+
+def _blocking_stress_passed(row: Mapping[str, Any], require_profit: bool = False) -> bool:
+    starting = float(row.get("starting_equity_usd", 200.0))
+    minimum = float(row.get("minimum_equity_usd", 0.0))
+    return bool(
+        (not require_profit or float(row.get("profit_usd", 0.0)) > 0)
+        and not bool(row.get("ruined", True))
+        and not bool(row.get("near_ruin", minimum <= starting * 0.2))
+        and int(row.get("liquidation_count", 1)) == 0
+        and float(row.get("max_drawdown_pct", 100.0)) < 46.0
+        and minimum > starting * 0.2
+    )
+
+
+def _outage_stress(
+    spec: ExperimentSpec,
+    eval_trade: Mapping[str, pd.DataFrame],
+    eval_targets: Mapping[str, pd.DataFrame],
+    eval_mark: Mapping[str, pd.DataFrame],
+    eval_funding: Mapping[str, pd.DataFrame],
+    reference: SimulationResult,
+) -> tuple[SimulationResult | None, dict[str, Any]]:
+    """Exercise a deterministic outage only while exposure is carried."""
+
+    curve = reference.equity_curve.copy()
+    curve["timestamp"] = pd.to_datetime(curve["timestamp"], utc=True)
+    eligible = [
+        curve.iloc[index]["timestamp"]
+        for index in range(1, len(curve))
+        if int(curve.iloc[index - 1]["positions"]) > 0
+        and curve.iloc[index]["timestamp"] in next(iter(eval_trade.values())).index
+    ]
+    if not eligible:
+        base = _summary_for_sensitivity(reference)
+        return None, {
+            **base,
+            "scenario": "synchronized-outage",
+            "outage_timestamp": None,
+            "exposed_positions_before": 0,
+            "failed_stop_outage_events": 0,
+            "exercised": False,
+            "reason": "no_exposed_bar_available",
+        }
+    outage_timestamp = eligible[len(eligible) // 2]
+    outage_trade = {symbol: frame.copy() for symbol, frame in eval_trade.items()}
+    outage_mark = {symbol: frame.copy() for symbol, frame in eval_mark.items()}
+    price_columns = ("open", "high", "low", "close")
+    for symbol in spec.universe:
+        outage_trade[symbol].loc[outage_timestamp, list(price_columns)] = float("nan")
+        outage_mark[symbol].loc[outage_timestamp, list(price_columns)] = float("nan")
+    outage_scenario = replace(spec.scenarios[0], name="synchronized-outage", stop_delay_bps=50.0)
+    result = PortfolioSimulator(outage_scenario, spec.strategy_id).run(
+        outage_trade, eval_targets, outage_mark, eval_funding
+    )
+    row = _summary_for_sensitivity(result)
+    prior = curve[curve["timestamp"] < outage_timestamp].iloc[-1]
+    row.update(
+        {
+            "outage_timestamp": outage_timestamp.isoformat(),
+            "exposed_positions_before": int(prior["positions"]),
+            "exercised": bool(row["failed_stop_outage_events"] > 0),
+            "reason": "deterministic_exposed_bar",
+        }
+    )
+    return result, row
 
 
 def _parameter_neighbors(spec: ExperimentSpec) -> list[ExperimentSpec]:
@@ -876,6 +1066,35 @@ def _paired_block_bootstrap(
     }
 
 
+def _invalid_gate_decision(
+    state: Mapping[str, Any], manifest: Mapping[str, Any]
+) -> GateDecision:
+    reason = str(state.get("stop_reason") or manifest.get("invalid_reason") or "invalid market data")
+    audit = RobustnessAudit(
+        chronological_split=False,
+        final_test_runs=0,
+        cost_stress_passed=False,
+        delayed_stop_stress_passed=False,
+        outage_stress_passed=False,
+        parameter_neighborhood_passed=False,
+        multiple_start_dates_passed=False,
+        statistical_test_passed=False,
+        leave_one_symbol_out_passed=False,
+        data_coverage_passed=False,
+        notes=("Final-test data was not read because recorded mark-price coverage failed closed.",),
+    )
+    return GateDecision(
+        verdict=GateVerdict.NO_CANDIDATE,
+        reasons=("invalid_recorded_market_data", reason, "final_test_not_accessed"),
+        candidate_profit_usd=None,
+        candidate_drawdown_pct=None,
+        baseline_profit_usd=None,
+        baseline_drawdown_pct=None,
+        max_drawdown_pct=manifest.get("max_drawdown_pct"),
+        robustness=audit,
+    )
+
+
 def _finalize_invalid_data(
     store: ArtifactStore, state: dict[str, Any], manifest: Mapping[str, Any]
 ) -> int:
@@ -896,42 +1115,18 @@ def _finalize_invalid_data(
     )
     write_json_create_once(final_dir / "pareto.json", [])
     write_json_create_once(final_dir / "leverage-sensitivity.json", [])
-    audit = RobustnessAudit(
-        chronological_split=False,
-        final_test_runs=0,
-        cost_stress_passed=False,
-        delayed_stop_stress_passed=False,
-        outage_stress_passed=False,
-        parameter_neighborhood_passed=False,
-        multiple_start_dates_passed=False,
-        statistical_test_passed=False,
-        leave_one_symbol_out_passed=False,
-        data_coverage_passed=False,
-        notes=("Final-test data was not read because recorded mark-price coverage failed closed.",),
-    )
-    decision = GateDecision(
-        verdict=GateVerdict.NO_CANDIDATE,
-        reasons=("invalid_recorded_market_data", reason, "final_test_not_accessed"),
-        candidate_profit_usd=None,
-        candidate_drawdown_pct=None,
-        baseline_profit_usd=None,
-        baseline_drawdown_pct=None,
-        max_drawdown_pct=manifest.get("max_drawdown_pct"),
-        robustness=audit,
-    )
+    decision = _invalid_gate_decision(state, manifest)
     final_evidence_hashes = {
         path.relative_to(final_dir).as_posix(): sha256_file(path)
         for path in final_dir.rglob("*") if path.is_file()
     }
-    write_json_create_once(
-        store.artifact_root / "risk-gate.json",
-        {
-            **decision.to_dict(),
-            "final_artifact_hashes": final_evidence_hashes,
-            "reviewed_at": _now(),
-            "reviewer_role": "independent_final_reviewer",
-        },
-    )
+    gate = {
+        **decision.to_dict(),
+        "final_artifact_hashes": final_evidence_hashes,
+        "reviewed_at": _now(),
+        "reviewer_role": "independent_final_reviewer",
+    }
+    store.write_terminal_decision(gate)
     state["phase"] = "FINALIZED"
     state["terminal_verdict"] = GateVerdict.NO_CANDIDATE.value
     state["invalid_data"] = True
@@ -957,7 +1152,6 @@ def command_finalize(args: argparse.Namespace) -> int:
     receipt = final_dir / "final-read-receipt.json"
     # Write the immutable receipt before the only cache load that contains final rows.
     loaded_all = _load_final_evaluation_splits(manifest, receipt)
-    split = SplitManifest.from_dict(manifest["split"])
 
     baseline_spec = current_best_spec()
     buy_hold = buy_and_hold_spec()
@@ -977,45 +1171,47 @@ def command_finalize(args: argparse.Namespace) -> int:
     stress_passed = delayed_passed = True
     outage_passed = neighborhood_passed = starts_passed = loso_passed = statistical_passed = True
     robustness_notes: list[str] = []
+    cohort_rows: list[dict[str, Any]] = []
     if champion_id:
         candidate_spec = store.registered_spec(champion_id)
         candidate_result = _simulate_spec(
             candidate_spec, manifest, tuple(SplitName), SplitName.FINAL_TEST, loaded=loaded_all
         )
-        candidate_metrics = _write_evaluation(
-            final_dir / "candidate", candidate_result,
-            baselines={"current_best": baseline_metrics["summary"], "buy_and_hold": buy_hold_metrics["summary"]},
+        eval_trade, eval_targets, eval_mark, eval_funding = _evaluation_inputs(
+            candidate_spec, manifest, SplitName.FINAL_TEST, loaded_all
         )
+
+        # Each frozen start is a separate flat $200 account. Signals retain only
+        # pre-start indicator warm-up from the sealed in-memory data.
+        cohort_results: dict[str, SimulationResult] = {}
+        for index, start_date in enumerate(manifest.get("multiple_start_dates", []), start=1):
+            cohort_result = _simulate_spec(
+                candidate_spec,
+                manifest,
+                tuple(SplitName),
+                SplitName.FINAL_TEST,
+                loaded=loaded_all,
+                evaluation_start=start_date,
+            )
+            cohort_results[str(start_date)] = cohort_result
+            _write_evaluation(
+                final_dir / "multiple-starts" / f"cohort-{index:02d}", cohort_result
+            )
+        candidate_metrics = _write_evaluation(
+            final_dir / "candidate",
+            candidate_result,
+            baselines={
+                "current_best": baseline_metrics["summary"],
+                "buy_and_hold": buy_hold_metrics["summary"],
+            },
+            start_date_results=cohort_results,
+        )
+        cohort_rows = list(candidate_metrics.get("start_date_cohorts", []))
+
         statistical = _paired_block_bootstrap(candidate_result, baseline_result)
         write_json_create_once(final_dir / "paired-bootstrap.json", statistical)
         statistical_passed = bool(statistical["passed"])
-        # Same frozen signals, all 1x-10x leverage and preregistered adverse settings.
-        trades, marks, funding = loaded_all
-        trade_context, mark_context = _resample_maps(trades, marks, candidate_spec.timeframe)
-        targets = compile_strategy(candidate_spec).targets(trade_context)
-        lower, upper = split.interval(SplitName.FINAL_TEST)
-        eval_trade = {
-            symbol: _slice_map({symbol: trade_context[symbol]}, lower, upper)[symbol]
-            for symbol in candidate_spec.universe
-        }
-        eval_mark = {
-            symbol: _slice_map({symbol: mark_context[symbol]}, lower, upper)[symbol]
-            for symbol in candidate_spec.universe
-        }
-        eval_targets = {
-            symbol: targets[symbol].loc[
-                (targets[symbol].index >= pd.Timestamp(lower))
-                & (targets[symbol].index < pd.Timestamp(upper))
-            ].copy()
-            for symbol in candidate_spec.universe
-        }
-        eval_funding = {
-            symbol: funding[symbol].loc[
-                (pd.to_datetime(funding[symbol]["funding_time"], utc=True) >= pd.Timestamp(lower))
-                & (pd.to_datetime(funding[symbol]["funding_time"], utc=True) < pd.Timestamp(upper))
-            ].copy() if len(funding[symbol]) else funding[symbol].copy()
-            for symbol in candidate_spec.universe
-        }
+
         sensitivity = leverage_sensitivity(
             eval_trade, eval_targets, eval_mark, eval_funding,
             base_scenario=candidate_spec.scenarios[0], strategy_id=candidate_spec.strategy_id,
@@ -1028,41 +1224,30 @@ def command_finalize(args: argparse.Namespace) -> int:
             )
             stress_results.append(_summary_for_sensitivity(result))
         write_json_create_once(final_dir / "stress-scenarios.json", stress_results)
-        stress_passed = all(
-            not row["ruined"] and row["liquidation_count"] == 0 and row["profit_usd"] > 0
-            for row in stress_results if row["scenario"] == "double-cost"
+        cost_rows = [row for row in stress_results if row["scenario"] == "double-cost"]
+        delayed_rows = [row for row in stress_results if row["scenario"] == "delayed-stop"]
+        stress_passed = bool(cost_rows) and all(
+            _blocking_stress_passed(row, require_profit=True) for row in cost_rows
         )
-        delayed_passed = all(
-            not row["ruined"] and row["liquidation_count"] == 0
-            and row["max_drawdown_pct"] < 46.0
-            for row in stress_results if row["scenario"] == "delayed-stop"
+        delayed_passed = bool(delayed_rows) and all(
+            _blocking_stress_passed(row) for row in delayed_rows
         )
 
-        # Deterministic synchronized outage: no forward fill, forced adverse flatten.
-        outage_trade = {symbol: frame.copy() for symbol, frame in eval_trade.items()}
-        outage_mark = {symbol: frame.copy() for symbol, frame in eval_mark.items()}
-        outage_index = len(next(iter(outage_trade.values()))) // 2
-        for symbol in candidate_spec.universe:
-            outage_trade[symbol].iloc[
-                outage_index,
-                [outage_trade[symbol].columns.get_loc(column) for column in ("open", "high", "low", "close")],
-            ] = float("nan")
-            outage_mark[symbol].iloc[
-                outage_index,
-                [outage_mark[symbol].columns.get_loc(column) for column in ("open", "high", "low", "close")],
-            ] = float("nan")
-        outage_scenario = replace(
-            candidate_spec.scenarios[0], name="synchronized-outage", stop_delay_bps=50.0
+        outage_result, outage_row = _outage_stress(
+            candidate_spec,
+            eval_trade,
+            eval_targets,
+            eval_mark,
+            eval_funding,
+            candidate_result,
         )
-        outage_result = PortfolioSimulator(outage_scenario, candidate_spec.strategy_id).run(
-            outage_trade, eval_targets, outage_mark, eval_funding
-        )
-        outage_row = _summary_for_sensitivity(outage_result)
         write_json_create_once(final_dir / "outage-stress.json", outage_row)
-        outage_passed = (
-            not outage_row["ruined"]
-            and outage_row["liquidation_count"] == 0
-            and outage_row["max_drawdown_pct"] < 46.0
+        if outage_result is not None:
+            _write_evaluation(final_dir / "outage-stress-evidence", outage_result)
+        outage_passed = bool(
+            outage_row.get("exercised")
+            and int(outage_row.get("failed_stop_outage_events", 0)) > 0
+            and _blocking_stress_passed(outage_row)
         )
 
         neighborhood_rows: list[dict[str, Any]] = []
@@ -1077,11 +1262,7 @@ def command_finalize(args: argparse.Namespace) -> int:
         positive_neighbors = sum(row["profit_usd"] > 0 for row in neighborhood_rows)
         neighborhood_passed = bool(neighborhood_rows) and (
             positive_neighbors / len(neighborhood_rows) >= 0.6
-            and all(
-                not row["ruined"] and row["liquidation_count"] == 0
-                and row["max_drawdown_pct"] < 46.0
-                for row in neighborhood_rows
-            )
+            and all(_blocking_stress_passed(row) for row in neighborhood_rows)
         )
 
         loso_rows: list[dict[str, Any]] = []
@@ -1110,17 +1291,20 @@ def command_finalize(args: argparse.Namespace) -> int:
         profitable_loso = sum(row["profit_usd"] > 0 for row in loso_rows)
         loso_passed = bool(loso_rows) and (
             profitable_loso / len(loso_rows) >= 0.7
-            and all(
-                not row["ruined"] and row["liquidation_count"] == 0
-                and row["max_drawdown_pct"] < 46.0
-                for row in loso_rows
-            )
+            and all(_blocking_stress_passed(row) for row in loso_rows)
         )
-        cohorts = candidate_metrics.get("start_date_cohorts", [])
-        starts_passed = len(cohorts) >= 3 and sum(row["profit_usd"] > 0 for row in cohorts) >= 2
+        frozen_starts = list(manifest.get("multiple_start_dates", []))
+        starts_passed = (
+            len(frozen_starts) >= 3
+            and len(cohort_rows) == len(frozen_starts)
+            and sum(row["profit_usd"] > 0 for row in cohort_rows) >= 2
+            and all(_blocking_stress_passed(row) for row in cohort_rows)
+        )
         robustness_notes.append(
-            "Final robustness artifacts were generated from the single sealed in-memory final read; none selected new parameters."
+            "Final robustness artifacts were generated from the single sealed in-memory final read; "
+            "multiple starts use fresh flat accounts and no check selected new parameters."
         )
+    write_json_create_once(final_dir / "multiple-start-dates.json", cohort_rows)
     write_json_create_once(final_dir / "leverage-sensitivity.json", sensitivity_rows)
 
     audit = RobustnessAudit(
@@ -1151,29 +1335,36 @@ def command_finalize(args: argparse.Namespace) -> int:
         path.relative_to(final_dir).as_posix(): sha256_file(path)
         for path in final_dir.rglob("*") if path.is_file()
     }
-    gate_path = Path(args.artifact_root) / "risk-gate.json"
-    write_json_create_once(
-        gate_path,
+    gate = {
+        **decision.to_dict(),
+        "final_artifact_hashes": final_evidence_hashes,
+        "reviewed_at": _now(),
+        "reviewer_role": "independent_final_reviewer",
+    }
+    validation_hashes = (
         {
-            **decision.to_dict(),
-            "final_artifact_hashes": final_evidence_hashes,
-            "reviewed_at": _now(),
-            "reviewer_role": "independent_final_reviewer",
-        },
-    )
-    if decision.approved and candidate_spec is not None:
-        candidate_hashes = {
-            path.relative_to(final_dir).as_posix(): sha256_file(path)
-            for path in final_dir.rglob("*") if path.is_file()
+            "validation_metrics": sha256_file(
+                store.experiments_dir / champion_id / "result" / "metrics.json"
+            )
         }
+        if champion_id else {}
+    )
+    handoff = None
+    if decision.approved and candidate_spec is not None:
         handoff = build_accepted_handoff(
             candidate_spec,
             decision,
-            {"validation_metrics": sha256_file(store.experiments_dir / champion_id / "result" / "metrics.json")},
-            candidate_hashes,
+            validation_hashes,
+            final_evidence_hashes,
             approved_leverage=float(candidate_spec.scenarios[0].leverage),
         )
-        write_json_create_once(Path(args.artifact_root) / "accepted-candidate.json", handoff)
+    store.write_terminal_decision(
+        gate,
+        accepted_candidate=handoff,
+        validation_champion=champion_id,
+        champion_spec_hash=candidate_spec.spec_hash if candidate_spec is not None else None,
+        validation_artifact_hashes=validation_hashes,
+    )
     state["phase"] = "FINALIZED"
     state["terminal_verdict"] = decision.verdict.value
     state["updated_at"] = _now()
@@ -1196,6 +1387,72 @@ def _verify_cache(manifest: Mapping[str, Any]) -> None:
                 path = Path(metadata["path"])
                 if not path.is_file() or sha256_file(path) != metadata["sha256"]:
                     raise ArtifactIntegrityError(f"cached source verification failed: {path}")
+
+
+def _payloads_close(left: Any, right: Any, tolerance: float = 1e-7) -> bool:
+    if isinstance(left, Mapping) and isinstance(right, Mapping):
+        return set(left) == set(right) and all(
+            _payloads_close(left[key], right[key], tolerance) for key in left
+        )
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(
+            _payloads_close(a, b, tolerance) for a, b in zip(left, right)
+        )
+    if (
+        isinstance(left, (int, float)) and not isinstance(left, bool)
+        and isinstance(right, (int, float)) and not isinstance(right, bool)
+    ):
+        left_value, right_value = float(left), float(right)
+        return abs(left_value - right_value) <= tolerance * max(
+            1.0, abs(left_value), abs(right_value)
+        )
+    return left == right
+
+
+def _payload_mismatch_paths(
+    left: Any, right: Any, path: str = "summary", tolerance: float = 1e-7
+) -> list[str]:
+    if isinstance(left, Mapping) and isinstance(right, Mapping):
+        missing = [f"{path}.{key}" for key in set(left).symmetric_difference(right)]
+        for key in set(left).intersection(right):
+            missing.extend(_payload_mismatch_paths(left[key], right[key], f"{path}.{key}", tolerance))
+        return missing
+    if isinstance(left, list) and isinstance(right, list):
+        if len(left) != len(right):
+            return [path]
+        rows: list[str] = []
+        for index, (a, b) in enumerate(zip(left, right)):
+            rows.extend(_payload_mismatch_paths(a, b, f"{path}[{index}]", tolerance))
+        return rows
+    return [] if _payloads_close(left, right, tolerance) else [path]
+
+
+def _sealed_result_from_directory(
+    directory: Path, metrics: Mapping[str, Any] | None = None
+) -> SimulationResult:
+    metrics = dict(metrics or load_json(directory / "metrics.json"))
+    summary = metrics["summary"]
+    ledger = pd.read_csv(directory / "ledger.csv")
+    trades = pd.read_csv(directory / "trades.csv")
+    equity_curve = pd.read_csv(directory / "equity.csv")
+    for frame, columns in (
+        (ledger, ("timestamp",)),
+        (trades, ("entry_time", "exit_time")),
+        (equity_curve, ("timestamp",)),
+    ):
+        for column in columns:
+            if column in frame:
+                frame[column] = pd.to_datetime(frame[column], utc=True)
+    return SimulationResult(
+        scenario=ExecutionScenario.from_dict(metrics["scenario"]),
+        strategy_id=str(metrics["strategy_id"]),
+        ledger=ledger,
+        trades=trades,
+        equity_curve=equity_curve,
+        ending_equity=float(summary["ending_equity_usd"]),
+        ruined=bool(summary["ruined"]),
+        liquidation_count=int(summary["liquidation_count"]),
+    )
 
 
 def _verify_metric_directory(directory: Path) -> None:
@@ -1223,6 +1480,16 @@ def _verify_metric_directory(directory: Path) -> None:
     )
     if abs(expected - float(summary["ending_equity_usd"])) > 1e-7:
         raise ArtifactIntegrityError(f"ending equity does not reconcile in {metrics_path}")
+    trades_path = directory / "trades.csv"
+    equity_path = directory / "equity.csv"
+    if trades_path.is_file() and equity_path.is_file():
+        replayed = _sealed_result_from_directory(directory, metrics)
+        recomputed = generate_metrics(replayed)["summary"]
+        if not _payloads_close(recomputed, summary):
+            mismatches = ", ".join(_payload_mismatch_paths(recomputed, summary)[:8])
+            raise ArtifactIntegrityError(
+                f"sealed summary does not replay from ledgers: {metrics_path}: {mismatches}"
+            )
 
 
 def _verify_invalid_sources(store: ArtifactStore, manifest: Mapping[str, Any]) -> None:
@@ -1245,6 +1512,245 @@ def _verify_invalid_sources(store: ArtifactStore, manifest: Mapping[str, Any]) -
             raise ArtifactIntegrityError(f"invalid-data source archive hash mismatch: {path}")
 
 
+def _recompute_final_audit(
+    store: ArtifactStore,
+    manifest: Mapping[str, Any],
+    champion_id: str | None,
+) -> RobustnessAudit:
+    final_dir = store.run_dir / "final"
+    final_reads = int((final_dir / "final-read-receipt.json").is_file())
+    if not champion_id:
+        return RobustnessAudit(final_test_runs=final_reads)
+
+    stress_rows = load_json(final_dir / "stress-scenarios.json")
+    cost_rows = [row for row in stress_rows if row.get("scenario") == "double-cost"]
+    delayed_rows = [row for row in stress_rows if row.get("scenario") == "delayed-stop"]
+    cost_passed = bool(cost_rows) and all(
+        _blocking_stress_passed(row, require_profit=True) for row in cost_rows
+    )
+    delayed_passed = bool(delayed_rows) and all(
+        _blocking_stress_passed(row) for row in delayed_rows
+    )
+
+    outage = load_json(final_dir / "outage-stress.json")
+    outage_ledger = pd.read_csv(final_dir / "outage-stress-evidence" / "ledger.csv")
+    failed_outage_events = int((outage_ledger["reason"] == "failed_stop_outage").sum())
+    outage_passed = bool(
+        outage.get("exercised")
+        and failed_outage_events == int(outage.get("failed_stop_outage_events", -1))
+        and failed_outage_events > 0
+        and _blocking_stress_passed(outage)
+    )
+
+    neighbors = load_json(final_dir / "parameter-neighborhood.json")
+    positive_neighbors = sum(float(row["profit_usd"]) > 0 for row in neighbors)
+    neighborhood_passed = bool(neighbors) and (
+        positive_neighbors / len(neighbors) >= 0.6
+        and all(_blocking_stress_passed(row) for row in neighbors)
+    )
+
+    cohorts = load_json(final_dir / "multiple-start-dates.json")
+    frozen_starts = list(manifest.get("multiple_start_dates", []))
+    cohort_directories = sorted((final_dir / "multiple-starts").glob("cohort-*"))
+    cohort_evidence_matches = len(cohort_directories) == len(cohorts)
+    for row, directory in zip(cohorts, cohort_directories):
+        metrics = load_json(directory / "metrics.json")
+        summary = metrics["summary"]
+        curve = pd.read_csv(directory / "equity.csv")
+        expected = {
+            "start_date": pd.Timestamp(curve.iloc[0]["timestamp"]).isoformat(),
+            "end_date": pd.Timestamp(curve.iloc[-1]["timestamp"]).isoformat(),
+            "starting_equity_usd": summary["starting_equity_usd"],
+            "ending_equity_usd": summary["ending_equity_usd"],
+            "minimum_equity_usd": summary["minimum_equity_usd"],
+            "profit_usd": summary["profit_usd"],
+            "return_pct": summary["return_pct"],
+            "max_drawdown_pct": summary["max_drawdown_pct"],
+            "ruined": summary["ruined"],
+            "near_ruin": summary["near_ruin"],
+            "liquidation_count": summary["liquidation_count"],
+            "trade_count": summary["trade_count"],
+        }
+        cohort_evidence_matches = cohort_evidence_matches and all(
+            _payloads_close(row.get(key), value) for key, value in expected.items()
+        )
+    starts_passed = bool(
+        len(frozen_starts) >= 3
+        and len(cohorts) == len(frozen_starts)
+        and [row.get("requested_start_date") for row in cohorts] == frozen_starts
+        and cohort_evidence_matches
+        and sum(float(row["profit_usd"]) > 0 for row in cohorts) >= 2
+        and all(bool(row.get("fresh_flat_account")) for row in cohorts)
+        and all(_blocking_stress_passed(row) for row in cohorts)
+    )
+
+    loso_rows = load_json(final_dir / "leave-one-symbol-out.json")
+    profitable_loso = sum(float(row["profit_usd"]) > 0 for row in loso_rows)
+    loso_passed = bool(loso_rows) and (
+        profitable_loso / len(loso_rows) >= 0.7
+        and all(_blocking_stress_passed(row) for row in loso_rows)
+    )
+
+    stored_bootstrap = load_json(final_dir / "paired-bootstrap.json")
+    candidate_result = _sealed_result_from_directory(final_dir / "candidate")
+    baseline_result = _sealed_result_from_directory(final_dir / "current-best")
+    replayed_bootstrap = _paired_block_bootstrap(candidate_result, baseline_result)
+    if not _payloads_close(stored_bootstrap, replayed_bootstrap):
+        raise ArtifactIntegrityError("paired bootstrap does not replay from sealed equity ledgers")
+
+    coverage = manifest.get("coverage_boundaries", {})
+    data_coverage_passed = bool(
+        coverage.get("requested_start") == coverage.get("locked_common_start")
+        and coverage.get("requested_last_open") == coverage.get("locked_common_end")
+    )
+    notes = (
+        "Final robustness artifacts were generated from the single sealed in-memory final read; "
+        "multiple starts use fresh flat accounts and no check selected new parameters.",
+    )
+    return RobustnessAudit(
+        final_test_runs=final_reads,
+        cost_stress_passed=cost_passed,
+        delayed_stop_stress_passed=delayed_passed,
+        outage_stress_passed=outage_passed,
+        parameter_neighborhood_passed=neighborhood_passed,
+        multiple_start_dates_passed=starts_passed,
+        statistical_test_passed=bool(replayed_bootstrap["passed"]),
+        leave_one_symbol_out_passed=loso_passed,
+        data_coverage_passed=data_coverage_passed,
+        notes=notes,
+    )
+
+
+def _decision_payload(gate: Mapping[str, Any]) -> dict[str, Any]:
+    keys = (
+        "schema_version", "verdict", "reasons", "candidate_profit_usd",
+        "candidate_drawdown_pct", "baseline_profit_usd", "baseline_drawdown_pct",
+        "max_drawdown_pct", "robustness", "candidate_metrics_hash",
+        "baseline_metrics_hash",
+    )
+    return {key: gate.get(key) for key in keys}
+
+
+def _verify_terminal_decision(
+    store: ArtifactStore,
+    manifest: Mapping[str, Any],
+    state: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    terminal_path = store.run_dir / "terminal-manifest.json"
+    if not terminal_path.is_file():
+        raise ArtifactIntegrityError("sealed terminal-manifest.json is missing")
+    terminal = load_json(terminal_path)
+    if terminal.get("run_id") != store.run_id:
+        raise ArtifactIntegrityError("terminal manifest belongs to another run")
+
+    def run_path(relative: Any) -> Path:
+        if not isinstance(relative, str) or not relative:
+            raise ArtifactIntegrityError("terminal manifest contains an invalid path")
+        path = (store.run_dir / relative).resolve()
+        try:
+            path.relative_to(store.run_dir.resolve())
+        except ValueError as exc:
+            raise ArtifactIntegrityError("terminal path escapes the sealed run") from exc
+        return path
+
+    gate_path = run_path(terminal.get("risk_gate_path"))
+    if not gate_path.is_file() or sha256_file(gate_path) != terminal.get("risk_gate_sha256"):
+        raise ArtifactIntegrityError("canonical risk gate hash mismatch")
+    root_gate = store.artifact_root / "risk-gate.json"
+    if not root_gate.is_file() or sha256_file(root_gate) != terminal.get("risk_gate_sha256"):
+        raise ArtifactIntegrityError("root risk gate does not match the sealed canonical gate")
+    gate = load_json(gate_path)
+
+    expected_final_hashes = dict(terminal.get("final_artifact_hashes", {}))
+    if gate.get("final_artifact_hashes") != expected_final_hashes:
+        raise ArtifactIntegrityError("gate and terminal manifest final hashes differ")
+    actual_final_hashes = {
+        path.relative_to(store.run_dir / "final").as_posix(): sha256_file(path)
+        for path in (store.run_dir / "final").rglob("*") if path.is_file()
+    }
+    if actual_final_hashes != expected_final_hashes:
+        raise ArtifactIntegrityError("sealed final evidence set does not match the terminal manifest")
+
+    accepted_relative = terminal.get("accepted_candidate_path")
+    handoff: dict[str, Any] | None = None
+    root_accepted = store.artifact_root / "accepted-candidate.json"
+    if accepted_relative is None:
+        if terminal.get("accepted_candidate_sha256") is not None or root_accepted.exists():
+            raise ArtifactIntegrityError("unexpected accepted-candidate artifact")
+    else:
+        accepted_path = run_path(accepted_relative)
+        accepted_hash = terminal.get("accepted_candidate_sha256")
+        if not accepted_path.is_file() or sha256_file(accepted_path) != accepted_hash:
+            raise ArtifactIntegrityError("canonical accepted-candidate hash mismatch")
+        if not root_accepted.is_file() or sha256_file(root_accepted) != accepted_hash:
+            raise ArtifactIntegrityError("root accepted candidate does not match the sealed handoff")
+        handoff = load_json(accepted_path)
+
+    champion_id = terminal.get("validation_champion")
+    if champion_id != state.get("validation_champion"):
+        raise ArtifactIntegrityError("terminal champion does not match research state")
+    validation_hashes = dict(terminal.get("validation_artifact_hashes", {}))
+    if champion_id:
+        spec = store.registered_spec(champion_id)
+        if terminal.get("champion_spec_hash") != spec.spec_hash:
+            raise ArtifactIntegrityError("terminal champion spec hash mismatch")
+        expected_validation = {
+            "validation_metrics": sha256_file(
+                store.experiments_dir / champion_id / "result" / "metrics.json"
+            )
+        }
+        if validation_hashes != expected_validation:
+            raise ArtifactIntegrityError("terminal validation artifact hash mismatch")
+    elif terminal.get("champion_spec_hash") is not None or validation_hashes:
+        raise ArtifactIntegrityError("terminal manifest binds a nonexistent champion")
+
+    if manifest.get("status") == "INVALID_DATA":
+        expected_decision = _invalid_gate_decision(state, manifest)
+    else:
+        baseline_metrics = load_json(store.run_dir / "final" / "current-best" / "metrics.json")
+        candidate_path = store.run_dir / "final" / "candidate" / "metrics.json"
+        candidate_metrics = load_json(candidate_path) if champion_id and candidate_path.is_file() else None
+        recomputed_audit = _recompute_final_audit(store, manifest, champion_id)
+        expected_decision = final_gate(
+            candidate_metrics,
+            baseline_metrics,
+            audit=recomputed_audit,
+            max_drawdown_pct=manifest.get("max_drawdown_pct"),
+        )
+    if _decision_payload(gate) != expected_decision.to_dict():
+        raise ArtifactIntegrityError("sealed risk gate does not match recomputed final_gate")
+    if state.get("terminal_verdict") != expected_decision.verdict.value:
+        raise ArtifactIntegrityError("research state verdict does not match the sealed gate")
+    if (expected_decision.verdict is GateVerdict.APPROVED) != (handoff is not None):
+        raise ArtifactIntegrityError("accepted-candidate existence does not match recomputed approval")
+
+    if handoff is not None:
+        claimed_hash = handoff.get("handoff_hash")
+        unhashed = dict(handoff)
+        unhashed.pop("handoff_hash", None)
+        if claimed_hash != hash_payload(unhashed):
+            raise ArtifactIntegrityError("accepted-candidate handoff hash mismatch")
+        spec = store.registered_spec(champion_id)
+        expected_spec_fields = {
+            "experiment_id": spec.experiment_id,
+            "strategy_id": spec.strategy_id,
+            "timeframe": spec.timeframe,
+            "universe": list(spec.universe),
+            "parameters": dict(spec.parameters),
+            "feature_sources": {key: value.value for key, value in spec.feature_sources.items()},
+            "spec_hash": spec.spec_hash,
+            "approved_leverage": float(spec.scenarios[0].leverage),
+            "gate": expected_decision.to_dict(),
+            "validation_artifact_hashes": validation_hashes,
+            "final_artifact_hashes": expected_final_hashes,
+            "real_mode_default": "OFF",
+        }
+        for key, expected in expected_spec_fields.items():
+            if handoff.get(key) != expected:
+                raise ArtifactIntegrityError(f"accepted-candidate binding mismatch: {key}")
+    return gate, handoff
+
+
 def command_verify(args: argparse.Namespace) -> int:
     store = ArtifactStore(args.artifact_root, args.run_id)
     manifest = load_json(store.run_dir / "manifest.json")
@@ -1255,17 +1761,9 @@ def command_verify(args: argparse.Namespace) -> int:
         if state.get("phase") != "FINALIZED" or not state.get("invalid_data"):
             raise ArtifactIntegrityError("invalid-data run is not terminal")
         store.verify_checksums()
-        gate = load_json(Path(args.artifact_root) / "risk-gate.json")
-        if gate.get("verdict") != GateVerdict.NO_CANDIDATE.value:
-            raise ArtifactIntegrityError("invalid-data run must end with NO_CANDIDATE")
-        if (Path(args.artifact_root) / "accepted-candidate.json").exists():
-            raise ArtifactIntegrityError("invalid-data run cannot have an accepted candidate")
+        gate, _ = _verify_terminal_decision(store, manifest, state)
         if (store.run_dir / "final" / "final-read-receipt.json").exists():
             raise ArtifactIntegrityError("invalid-data run must not consume final-test data")
-        for relative, expected_hash in gate.get("final_artifact_hashes", {}).items():
-            path = store.run_dir / "final" / relative
-            if not path.is_file() or sha256_file(path) != expected_hash:
-                raise ArtifactIntegrityError(f"terminal invalid-data evidence hash mismatch: {relative}")
         verify_bundle(args.artifact_root, args.run_id)
         if args.assert_no_runtime_candidate:
             bot_root = Path(__file__).resolve().parents[1]
@@ -1279,19 +1777,7 @@ def command_verify(args: argparse.Namespace) -> int:
     store.verify_registrations()
     if state.get("phase") == "FINALIZED":
         store.verify_checksums()
-        gate = load_json(Path(args.artifact_root) / "risk-gate.json")
-        for relative, expected_hash in gate.get("final_artifact_hashes", {}).items():
-            path = store.run_dir / "final" / relative
-            if not path.is_file() or sha256_file(path) != expected_hash:
-                raise ArtifactIntegrityError(f"terminal gate evidence hash mismatch: {relative}")
-        accepted = Path(args.artifact_root) / "accepted-candidate.json"
-        if (gate["verdict"] == GateVerdict.APPROVED.value) != accepted.exists():
-            raise ArtifactIntegrityError("accepted-candidate existence does not match the terminal gate")
-        if accepted.exists():
-            handoff = load_json(accepted)
-            handoff_hash = handoff.pop("handoff_hash", None)
-            if handoff_hash != hash_payload(handoff):
-                raise ArtifactIntegrityError("accepted-candidate handoff hash mismatch")
+        gate, _ = _verify_terminal_decision(store, manifest, state)
         if not (store.run_dir / "final" / "final-read-receipt.json").is_file():
             raise ArtifactIntegrityError("one-time final read receipt is missing")
     for directory in store.run_dir.rglob("*"):
@@ -1332,28 +1818,12 @@ def _replay_evaluations(store: ArtifactStore, manifest: Mapping[str, Any], state
                     loaded=research_loaded,
                 )
                 _assert_replayed_summary(path, result)
-    if state.get("phase") != "FINALIZED":
-        return
-    all_loaded = _load_splits(
-        manifest, (SplitName.TRAIN, SplitName.VALIDATION, SplitName.FINAL_TEST)
-    )
-    for label, spec in (("current-best", current_best_spec()), ("buy-and-hold", buy_and_hold_spec())):
-        path = store.run_dir / "final" / label / "metrics.json"
-        result = _simulate_spec(
-            spec, manifest, tuple(SplitName), SplitName.FINAL_TEST, loaded=all_loaded
-        )
-        _assert_replayed_summary(path, result)
-    champion_id = state.get("validation_champion")
-    candidate_path = store.run_dir / "final" / "candidate" / "metrics.json"
-    if champion_id and candidate_path.exists():
-        result = _simulate_spec(
-            store.registered_spec(champion_id),
-            manifest,
-            tuple(SplitName),
-            SplitName.FINAL_TEST,
-            loaded=all_loaded,
-        )
-        _assert_replayed_summary(candidate_path, result)
+    # Final ledgers, summaries, report hashes, and the terminal gate are verified
+    # by command_verify. Replay must never reopen the receipted final-test cache.
+    if state.get("phase") == "FINALIZED":
+        for directory in (store.run_dir / "final").rglob("*"):
+            if directory.is_dir():
+                _verify_metric_directory(directory)
 
 
 def command_replay(args: argparse.Namespace) -> int:

@@ -124,11 +124,13 @@ def render_metrics_markdown(metrics: Mapping[str, Any], title: str = "Research M
     lines.extend(["", "## Multiple start dates", ""])
     lines.extend(
         _markdown_table(
-            ("Start", "End", "Profit USD", "Return %", "Max DD %"),
+            ("Start", "End", "Profit USD", "Return %", "Max DD %", "Min equity USD", "Ruin", "Liquidations"),
             (
                 (
                     row["start_date"], row["end_date"], row["profit_usd"],
                     row["return_pct"], row["max_drawdown_pct"],
+                    row.get("minimum_equity_usd"), row.get("ruined"),
+                    row.get("liquidation_count"),
                 )
                 for row in metrics.get("start_date_cohorts", [])
             ),
@@ -198,6 +200,10 @@ def render_provenance(manifest: Mapping[str, Any]) -> str:
         f"Locked cutoff: `{manifest['data_cutoff']}`",
         f"Common rows: `{manifest['common_rows']}`",
         f"Symbols: `{', '.join(manifest['symbols'])}`",
+        f"Requested start: `{manifest.get('coverage_boundaries', {}).get('requested_start', 'n/a')}`",
+        f"Requested last bar: `{manifest.get('coverage_boundaries', {}).get('requested_last_open', 'n/a')}`",
+        f"Observed locked start: `{manifest.get('coverage_boundaries', {}).get('locked_common_start', 'n/a')}`",
+        f"Observed locked end: `{manifest.get('coverage_boundaries', {}).get('locked_common_end', 'n/a')}`",
         "",
         "## Chronological split",
         "",

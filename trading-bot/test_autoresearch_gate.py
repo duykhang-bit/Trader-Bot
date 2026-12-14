@@ -1,5 +1,6 @@
 import unittest
 
+from autoresearch.cli import _blocking_stress_passed
 from autoresearch.gate import RobustnessAudit, final_gate, validation_promotion
 from autoresearch.model import GateVerdict
 
@@ -49,6 +50,25 @@ class AutoResearchGateTests(unittest.TestCase):
                     final_gate(candidate, metrics(40, 12), audit).verdict,
                     GateVerdict.REJECTED,
                 )
+
+    def test_blocking_stress_rejects_drawdown_and_near_ruin(self):
+        safe = {
+            "starting_equity_usd": 200,
+            "minimum_equity_usd": 150,
+            "profit_usd": 10,
+            "max_drawdown_pct": 20,
+            "near_ruin": False,
+            "ruined": False,
+            "liquidation_count": 0,
+        }
+        self.assertTrue(_blocking_stress_passed(safe, require_profit=True))
+        self.assertFalse(_blocking_stress_passed({**safe, "max_drawdown_pct": 46}))
+        self.assertFalse(
+            _blocking_stress_passed(
+                {**safe, "minimum_equity_usd": 40, "near_ruin": True}
+            )
+        )
+        self.assertFalse(_blocking_stress_passed({**safe, "liquidation_count": 1}))
 
     def test_no_candidate_is_explicit(self):
         decision = final_gate(None, metrics(40, 12), RobustnessAudit())

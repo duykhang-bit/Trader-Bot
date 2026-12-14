@@ -251,6 +251,55 @@ class ArtifactStore:
     def state_path(self) -> Path:
         return self.artifact_root / "research-state.json"
 
+    @property
+    def terminal_dir(self) -> Path:
+        return self.run_dir / "terminal"
+
+    def write_terminal_decision(
+        self,
+        gate: Mapping[str, Any],
+        accepted_candidate: Mapping[str, Any] | None = None,
+        validation_champion: str | None = None,
+        champion_spec_hash: str | None = None,
+        validation_artifact_hashes: Mapping[str, str] | None = None,
+    ) -> Path:
+        """Write canonical in-run terminal claims plus root report mirrors."""
+
+        try:
+            self.terminal_dir.mkdir(parents=False, exist_ok=False)
+        except FileExistsError as exc:
+            raise ImmutableArtifactError("terminal decision artifacts already exist") from exc
+        canonical_gate = write_json_create_once(self.terminal_dir / "risk-gate.json", gate)
+        canonical_handoff: Path | None = None
+        if accepted_candidate is not None:
+            canonical_handoff = write_json_create_once(
+                self.terminal_dir / "accepted-candidate.json", accepted_candidate
+            )
+        manifest = {
+            "schema_version": 1,
+            "run_id": self.run_id,
+            "risk_gate_path": canonical_gate.relative_to(self.run_dir).as_posix(),
+            "risk_gate_sha256": sha256_file(canonical_gate),
+            "accepted_candidate_path": (
+                canonical_handoff.relative_to(self.run_dir).as_posix()
+                if canonical_handoff is not None else None
+            ),
+            "accepted_candidate_sha256": (
+                sha256_file(canonical_handoff) if canonical_handoff is not None else None
+            ),
+            "validation_champion": validation_champion,
+            "champion_spec_hash": champion_spec_hash,
+            "validation_artifact_hashes": dict(validation_artifact_hashes or {}),
+            "final_artifact_hashes": dict(gate.get("final_artifact_hashes", {})),
+        }
+        terminal_manifest = write_json_create_once(self.run_dir / "terminal-manifest.json", manifest)
+        write_json_create_once(self.artifact_root / "risk-gate.json", gate)
+        if accepted_candidate is not None:
+            write_json_create_once(
+                self.artifact_root / "accepted-candidate.json", accepted_candidate
+            )
+        return terminal_manifest
+
     def update_state(self, state: Mapping[str, Any]) -> Path:
         required = {"run_id", "phase", "experiments_completed", "loop_complete"}
         missing = required.difference(state)
@@ -280,36 +329,57 @@ class ArtifactStore:
 
     def verify_checksums(self, require_seal: bool = True) -> dict[str, str]:
         checksum_path = self.run_dir / "checksums.sha256"
+        terminal_checksum_path = self.run_dir / "terminal-checksums.sha256"
         if not checksum_path.exists():
             if require_seal:
                 raise ArtifactIntegrityError("checksums.sha256 is missing")
             return {}
-        expected: dict[str, str] = {}
-        for line in checksum_path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            try:
-                digest, relative = line.split("  ", 1)
-            except ValueError as exc:
-                raise ArtifactIntegrityError("malformed checksum line") from exc
-            if len(digest) != 64 or relative in expected:
-                raise ArtifactIntegrityError("malformed or duplicate checksum entry")
-            path = _safe_child(self.run_dir, relative)
-            if not path.is_file():
-                raise ArtifactIntegrityError(f"checksummed artifact is missing: {relative}")
-            actual = sha256_file(path)
-            if actual != digest:
-                raise ArtifactIntegrityError(f"checksum mismatch: {relative}")
-            expected[relative] = digest
+
+        def verify_file(path: Path) -> dict[str, str]:
+            rows: dict[str, str] = {}
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    digest, relative = line.split("  ", 1)
+                except ValueError as exc:
+                    raise ArtifactIntegrityError("malformed checksum line") from exc
+                if len(digest) != 64 or relative in rows:
+                    raise ArtifactIntegrityError("malformed or duplicate checksum entry")
+                artifact = _safe_child(self.run_dir, relative)
+                if not artifact.is_file():
+                    raise ArtifactIntegrityError(f"checksummed artifact is missing: {relative}")
+                if sha256_file(artifact) != digest:
+                    raise ArtifactIntegrityError(f"checksum mismatch: {relative}")
+                rows[relative] = digest
+            return rows
+
+        expected = verify_file(checksum_path)
+        supplemental: dict[str, str] = {}
+        if terminal_checksum_path.exists():
+            supplemental = verify_file(terminal_checksum_path)
+            if supplemental.get("checksums.sha256") != sha256_file(checksum_path):
+                raise ArtifactIntegrityError("terminal checksum does not bind checksums.sha256")
+            overlap = set(expected).intersection(supplemental)
+            if overlap:
+                raise ArtifactIntegrityError(
+                    f"duplicate base/terminal checksum entries: {', '.join(sorted(overlap))}"
+                )
         actual_files = {
             path.relative_to(self.run_dir).as_posix()
             for path in self.run_dir.rglob("*")
-            if path.is_file() and path != checksum_path
+            if path.is_file() and path not in {checksum_path, terminal_checksum_path}
         }
-        unsealed = actual_files.difference(expected)
+        covered = set(expected) | (set(supplemental) - {"checksums.sha256"})
+        unsealed = actual_files.difference(covered)
         if unsealed:
             raise ArtifactIntegrityError(f"unsealed artifacts: {', '.join(sorted(unsealed))}")
-        return expected
+        unexpected = covered.difference(actual_files)
+        if unexpected:
+            raise ArtifactIntegrityError(
+                f"checksum entries are not run artifacts: {', '.join(sorted(unexpected))}"
+            )
+        return {**expected, **supplemental}
 
     def verify_registrations(self) -> None:
         if not self.experiments_dir.exists():

@@ -1,0 +1,16 @@
+{
+  "accepted_candidate_path": null,
+  "accepted_candidate_sha256": null,
+  "champion_spec_hash": null,
+  "final_artifact_hashes": {
+    "data-invalid.json": "185e42669ba9ccd72f506ec450638cbcd7c11a42d494e8a9a40fa3e93d037491",
+    "leverage-sensitivity.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+    "pareto.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
+  },
+  "risk_gate_path": "terminal/risk-gate.json",
+  "risk_gate_sha256": "ba2722571f90f6a8ca5cd3e2f337e29680784500191afb6931a049d426d25102",
+  "run_id": "launch-c1b6da0d-final",
+  "schema_version": 1,
+  "validation_artifact_hashes": {},
+  "validation_champion": null
+}
