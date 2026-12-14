@@ -999,6 +999,7 @@ def api_state():
         "intraday_paper": _get_intraday_paper_safe(),
         "cross_sectional": _get_cross_sectional_safe(),
         "funding_fade": _get_funding_fade_safe(),
+        "autopilot": _get_autopilot_safe(),
         "copy_trading": _get_copy_trading_safe(),
         "grid_copy": _get_grid_copy_safe(),
         "risk_alert": _get_risk_alert_safe(),
@@ -1568,6 +1569,42 @@ def _get_intraday_paper_safe():
         return {"enabled": False, "mode": "PAPER_ONLY", "errors": [str(exc)]}
 
 
+def _autopilot_service():
+    with _lock:
+        return _state.get("_autopilot_service") if _state else None
+def _get_autopilot_safe():
+    try:
+        service = _autopilot_service()
+        if service is None:
+            return {"available": False}
+        snap = service.snapshot()
+        snap["available"] = True
+        # Lịch sử dài chỉ cần phần cuối cho UI (poll 5s)
+        snap["closed"] = snap.get("closed", [])[-50:]
+        snap["events"] = snap.get("events", [])[-40:]
+        snap["equity"] = snap.get("equity", [])[-300:]
+        return snap
+    except Exception as exc:
+        return {"available": False, "error": str(exc)}
+@app.route("/api/autopilot/config", methods=["POST"])
+@require_auth
+def api_autopilot_config():
+    service = _autopilot_service()
+    if service is None:
+        return jsonify({"ok": False, "error": "AutoPilot chưa khởi động"}), 503
+    d = request.get_json() or {}
+    try:
+        result = service.set_config(
+            enabled=(bool(d["enabled"]) if "enabled" in d else None),
+            mode=(str(d["mode"]).upper() if d.get("mode") else None),
+            real_capital=d.get("real_capital"),
+            paper_capital=d.get("paper_capital"),
+            leverage=d.get("leverage"),
+            confirm=bool(d.get("confirm")),
+        )
+    except (TypeError, ValueError) as exc:
+        result = {"ok": False, "error": f"Dữ liệu không hợp lệ: {exc}"}
+    return jsonify(result), (200 if result.get("ok") else 400)
 def _get_funding_fade_safe():
     try:
         with _lock:

@@ -145,6 +145,7 @@ main{max-width:1320px;margin:0 auto;padding:22px 28px 40px}
 .legend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:8px}
 .seg{display:flex;gap:4px}
 .seg button{border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:7px;padding:3px 10px;font:inherit;font-size:12px;cursor:pointer}
+.ap-in{border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:7px;padding:5px 8px;font:inherit;width:110px}
 .seg button.on{background:var(--blue);color:#fff;border-color:var(--blue)}
 table{width:100%;border-collapse:collapse;font-size:13px}
 th{text-align:left;color:var(--muted);font-weight:600;font-size:12px;padding:8px 10px;border-bottom:1px solid var(--line);background:var(--soft)}
@@ -209,6 +210,7 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
   <nav class="tabs">
     <button class="tab on" data-v="overview">Overview</button>
     <button class="tab" data-v="positions">Positions</button>
+    <button class="tab" data-v="autopilot">AutoPilot</button>
     <button class="tab" data-v="lab">Strategy Lab</button>
     <button class="tab" data-v="controls">Điều khiển</button>
     <a class="tab mob" href="/logout">Đăng xuất</a>
@@ -285,6 +287,41 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
   <div class="view" id="v-controls">
     <div class="note"><b>Điều khiển đầy đủ</b> · Toàn bộ chức năng của dashboard cũ nằm trong tab này. Các nút REAL vẫn giữ cơ chế xác nhận và mặc định tắt.</div>
     <iframe id="controls-frame" class="controls-frame" title="Điều khiển đầy đủ"></iframe>
+  </div>
+
+  <!-- AUTOPILOT -->
+  <div class="view" id="v-autopilot">
+    <div class="note" id="ap-note">Đang tải AutoPilot…</div>
+    <div class="grid4" id="ap-kpi"></div>
+    <div class="row2">
+      <div class="card">
+        <div class="head"><div><h3>Cài đặt</h3><div class="sub">Bot EMA20/100 + ADX&gt;20 + BTC trên EMA200 · nến 4h · chỉ LONG · 10 coin × 10% ký quỹ · SL 8%</div></div>
+          <span id="ap-badge" class="badge warn">--</span></div>
+        <div class="mini"><span>Chế độ</span><div class="seg" id="ap-mode"><button data-m="PAPER">PAPER</button><button data-m="REAL">REAL</button></div></div><br>
+        <div class="mini"><span>Đòn bẩy</span><div class="seg" id="ap-lev"><button data-l="1">1x</button><button data-l="2">2x</button><button data-l="3">3x</button><button data-l="4">4x</button><button data-l="5">5x</button></div></div><br>
+        <div class="mini"><span>Vốn PAPER ($)</span><span><input class="ap-in" id="ap-paper" type="number" min="10" step="10"> <button class="btn sm" id="ap-paper-save">Lưu</button></span></div><br>
+        <div class="mini"><span>Vốn REAL ($, tối thiểu 50)</span><span><input class="ap-in" id="ap-real" type="number" min="0" step="10"> <button class="btn sm" id="ap-real-save">Lưu</button></span></div><br>
+        <button class="btn primary" id="ap-toggle" style="width:100%">--</button>
+        <div class="sub" style="margin-top:8px">Đổi chế độ / đòn bẩy chỉ khi AutoPilot không có vị thế. Tắt thì vị thế đang mở vẫn giữ SL.</div>
+      </div>
+      <div class="card">
+        <div class="head"><div><h3>Backtest theo đòn bẩy</h3><div class="sub" id="ap-bt-sub"></div></div></div>
+        <div class="tscroll"><table><thead><tr><th>Đòn bẩy</th><th>Lợi nhuận</th><th>Max DD</th></tr></thead><tbody id="ap-bt"></tbody></table></div>
+        <div class="sub" style="margin-top:8px">Đòn bẩy cao hơn 4x lời giảm, sụt vốn rất sâu; trên 7x là cháy. Quá khứ không đảm bảo tương lai.</div>
+      </div>
+    </div>
+    <div class="row2">
+      <div class="card">
+        <div class="head"><div><h3>Vị thế AutoPilot</h3><div class="sub">Tín hiệu nến 4h gần nhất: <b id="ap-signal">--</b></div></div></div>
+        <div class="tscroll"><table><thead><tr><th>Coin</th><th>Lev</th><th>Entry</th><th>SL</th><th>Ký quỹ</th><th>Mở lúc</th></tr></thead><tbody id="ap-pos"></tbody></table></div>
+        <div class="head" style="margin-top:14px"><div><h3>Lệnh đã đóng</h3></div></div>
+        <div class="tscroll"><table><thead><tr><th>Coin</th><th>Chế độ</th><th>Entry</th><th>Exit</th><th>PnL</th><th>Lý do</th><th>Đóng lúc</th></tr></thead><tbody id="ap-closed"></tbody></table></div>
+      </div>
+      <div class="card">
+        <div class="head"><div><h3>Nhật ký</h3></div></div>
+        <div id="ap-events" style="max-height:520px;overflow:auto;font-size:12px"></div>
+      </div>
+    </div>
   </div>
 
   <!-- STRATEGY LAB -->
@@ -412,6 +449,7 @@ async function loadState(){
   const w=[...(s.financial_warnings||[]),...(s.errors||[])];
   $('warn').style.display=w.length?'block':'none';$('warn').textContent=w.join(' · ');
 
+  renderAutopilot(s.autopilot);
   const t=s.trades_history||[];
   $('trades').innerHTML=t.length?t.map(x=>`<tr><td><span class="sym">${(x.symbol||'').replace('USDT','')}</span></td>
     <td class="side-${(x.side||'')[0]}">${x.side||''}</td><td>${fmt(x.entry,4)}</td><td>${fmt(x.close,4)}</td>
@@ -475,6 +513,56 @@ async function loadLab(){
   lineChart($('lab-chart'),top,{base:100});
   $('lab-legend').innerHTML=S.slice(0,3).map((s,i)=>`<span style="white-space:nowrap;font-size:12px"><i style="background:${cols[i]}"></i>${s.key}</span>`).join('');
 }
+
+// ── AutoPilot ──
+const apT=t=>t?new Date(t*1000).toLocaleString('vi-VN',{hour12:false}):'--';
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let apLast=null,apEdit=false;
+function renderAutopilot(a){
+  apLast=a;
+  if(!a||!a.available){$('ap-note').textContent='AutoPilot chưa khởi động'+(a&&a.error?': '+a.error:'');return}
+  const st=a.stats||{},paper=a.mode==='PAPER',np=Object.keys(a.positions||{}).length;
+  const eq=paper?((a.equity||[]).slice(-1)[0]||[0,a.paper_capital])[1]:null;
+  $('ap-note').innerHTML=`<b>${a.enabled?'Đang BẬT':'Đang TẮT'}</b> · chế độ <b>${a.mode}</b> · ${a.leverage}x · cập nhật ${apT(a.updated_at)}`+(a.error?` · <span class="neg">lỗi: ${esc(a.error)}</span>`:'');
+  const k=(l,v,c,sub)=>`<div class="card kpi"><div class="lbl">${l}</div><div class="val ${c}">${v}</div><span class="pill flat">${sub}</span></div>`;
+  $('ap-kpi').innerHTML=k(paper?'Equity PAPER':'Vốn REAL',paper?fmt(eq):fmt(a.real_capital),'',paper?('Vốn đầu '+fmt(a.paper_capital)+' · tiền mặt '+fmt(a.paper_cash)):'Mỗi coin ký quỹ '+fmt(a.real_capital/10))
+   +k('PnL đã chốt',sgn(st.realized),cls(st.realized),(st.trades||0)+' lệnh')
+   +k('Win rate',fmt(st.win_rate,1)+'%','',(st.wins||0)+' thắng')
+   +k('Vị thế mở',np,'',(a.blocked||[]).length+' coin chờ reset sau SL');
+  const b=$('ap-badge');b.textContent=a.enabled?(paper?'PAPER ON':'REAL ON'):'OFF';b.className='badge '+(a.enabled?(paper?'warn':'good'):'bad');
+  document.querySelectorAll('#ap-mode button').forEach(x=>x.classList.toggle('on',x.dataset.m===a.mode));
+  document.querySelectorAll('#ap-lev button').forEach(x=>x.classList.toggle('on',+x.dataset.l===+a.leverage));
+  if(!apEdit){$('ap-paper').value=a.paper_capital;$('ap-real').value=a.real_capital}
+  $('ap-toggle').textContent=a.enabled?'TẮT AutoPilot':'BẬT AutoPilot ('+a.mode+' · '+a.leverage+'x)';
+  $('ap-toggle').className='btn '+(a.enabled?'danger':'primary');
+  const bt=a.backtest||{rows:[]};
+  $('ap-bt-sub').textContent=`TEST ${bt.period} · vốn $${bt.capital} · SL ${bt.stop_pct}%`;
+  $('ap-bt').innerHTML=bt.rows.map(r=>`<tr style="${+r.lev===+a.leverage?'font-weight:700':''}"><td>${r.lev}x${+r.lev===+a.leverage?' ◀':''}</td><td class="${cls(r.ret)}">${sgn(r.ret)}%</td><td class="neg">-${fmt(r.dd,1)}%</td></tr>`).join('');
+  const sig=a.last_signal||{},on=Object.keys(sig).filter(s=>sig[s]>0);
+  $('ap-signal').textContent=Object.keys(sig).length?(on.length?on.map(s=>s.replace('USDT','')).join(', '):'không coin nào'):'chưa có';
+  const P=Object.entries(a.positions||{});
+  $('ap-pos').innerHTML=P.length?P.map(([s,p])=>`<tr><td><span class="sym">${esc(s.replace('USDT',''))}</span></td><td>${p.lev}x</td><td>${fmt(p.entry,5)}</td><td>${fmt(p.sl,5)}</td><td>${fmt(p.margin)}</td><td>${apT(p.opened_at)}</td></tr>`).join(''):'<tr><td colspan="6" class="empty">Chưa có vị thế</td></tr>';
+  const C=(a.closed||[]).slice().reverse();
+  $('ap-closed').innerHTML=C.length?C.map(c=>`<tr><td><span class="sym">${esc(c.symbol.replace('USDT',''))}</span></td><td>${c.mode}</td><td>${fmt(c.entry,5)}</td><td>${c.exit?fmt(c.exit,5):'--'}</td><td class="${cls(c.pnl)}"><b>${sgn(c.pnl)}</b></td><td>${esc(c.reason||c.note||'tín hiệu')}</td><td>${apT(c.closed_at)}</td></tr>`).join(''):'<tr><td colspan="7" class="empty">Chưa có lệnh đóng</td></tr>';
+  const E=(a.events||[]).slice().reverse();
+  $('ap-events').innerHTML=E.length?E.map(e=>`<div class="mini" style="padding:5px 0;border-bottom:1px solid var(--line)"><span>${apT(e.ts)}</span><b style="text-align:right;font-weight:500">${esc(e.msg)}</b></div>`).join(''):'<div class="empty">Chưa có sự kiện</div>';
+}
+async function apSet(btn,body){return act(btn,async()=>{const r=await post('/api/autopilot/config',body);return {msg:r.ok?'Đã lưu':(r.error||'Lỗi')}})}
+['ap-paper','ap-real'].forEach(id=>{$(id).onfocus=()=>apEdit=true;$(id).onblur=()=>setTimeout(()=>apEdit=false,300)});
+document.querySelectorAll('#ap-mode button').forEach(b=>b.onclick=()=>{
+  const m=b.dataset.m;if(!apLast||m===apLast.mode)return;
+  if(m==='REAL'&&!confirm(`Chuyển AutoPilot sang REAL (tiền thật)?\n\nĐòn bẩy ${apLast.leverage}x, vốn $${apLast.real_capital}, mỗi coin ký quỹ 10%, SL 8% (= lỗ ${8*apLast.leverage}% ký quỹ mỗi lệnh).\nBacktest ${apLast.leverage}x sụt vốn tối đa ~${((apLast.backtest.rows.find(r=>+r.lev===+apLast.leverage))||{}).dd}%.`))return;
+  apSet(b,{mode:m,confirm:m==='REAL'})});
+document.querySelectorAll('#ap-lev button').forEach(b=>b.onclick=()=>{
+  const l=+b.dataset.l;if(!apLast||l===+apLast.leverage)return;
+  if(l>=4&&!confirm(`Đòn bẩy ${l}x: backtest sụt vốn tối đa ~${(apLast.backtest.rows.find(r=>+r.lev===l)||{}).dd}%. Vẫn chọn?`))return;
+  apSet(b,{leverage:l})});
+$('ap-paper-save').onclick=e=>apSet(e.currentTarget,{paper_capital:+$('ap-paper').value});
+$('ap-real-save').onclick=e=>apSet(e.currentTarget,{real_capital:+$('ap-real').value});
+$('ap-toggle').onclick=e=>{if(!apLast)return;const on=!apLast.enabled;
+  if(on&&apLast.mode==='REAL'&&!confirm(`BẬT AutoPilot REAL: vào lệnh thật ${apLast.leverage}x với vốn $${apLast.real_capital}?`))return;
+  if(!on&&!confirm('Tắt AutoPilot? Vị thế đang mở giữ nguyên SL, không mở lệnh mới.'))return;
+  apSet(e.currentTarget,{enabled:on,confirm:on&&apLast.mode==='REAL'})};
 
 function refreshAll(){loadState().catch(()=>{});loadEquity().catch(()=>{});loadDaily().catch(()=>{})}
 refreshAll();setInterval(()=>loadState().catch(()=>{}),5000);setInterval(()=>{loadEquity().catch(()=>{});loadDaily().catch(()=>{})},60000);

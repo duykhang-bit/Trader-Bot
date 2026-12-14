@@ -274,10 +274,23 @@ def _finish_pump_reservation(prepared, *, placed: bool, in_trade: bool = True):
 
 
 def _is_grid_symbol(symbol: str) -> bool:
-    """Symbols owned by GridCopyService: other monitors must not touch them."""
+    """Symbols owned by a self-managed strategy (GridCopyService or REAL
+    AutoPilot): partial TP, profit lock, trailing and cleanup must not touch them."""
     symbol = str(symbol or "").strip().upper()
     with lock:
-        return symbol in state.get("grid_copy_symbols", set())
+        if symbol in state.get("grid_copy_symbols", set()):
+            return True
+        # Entry in flight: AutoPilot records ownership only after the
+        # callback returns, so keep the symbol fenced for a short window.
+        if time.time() - state.get("autopilot_pending_symbols", {}).get(symbol, 0) < 120:
+            return True
+        autopilot = state.get("_autopilot_service")
+    if autopilot is None:
+        return False
+    try:
+        return symbol in autopilot.owned_symbols()
+    except Exception:
+        return False
 
 
 def _is_profit_protection_excluded(symbol: str) -> bool:
@@ -8824,6 +8837,85 @@ if __name__ == "__main__":
     )
     state["_copy_trading_service"] = copy_trading
     copy_trading.start()
+    # ── AutoPilot: bot EMA 10 coin (4h), mặc định PAPER; REAL chỉ khi người dùng bật ──
+    def _ap_runtime_on():
+        with lock:
+            return bool(state.get("running")) and not bool(state.get("paused"))
+
+    def _ap_open(symbol, margin, lev, stop_pct):
+        try:
+            if not _ap_runtime_on():
+                return {"ok": False, "error": "Bot đang Pause"}
+            if _get_live_position_amt(exchange, symbol) != 0:
+                return {"ok": False, "error": "Coin đang có vị thế khác, không vào"}
+            available = float(exchange.get_account_balance() or 0)
+            if margin > available * 0.90:
+                return {"ok": False, "error": f"Không đủ tiền: ký quỹ ${margin:.2f} > 90% khả dụng ${available:.2f}"}
+            eff = int(exchange.set_leverage(symbol, lev) or 0)
+            if eff != lev:
+                return {"ok": False, "error": f"Binance không cho {lev}x với {symbol} (được {eff}x)"}
+            price = float(exchange.get_ticker_price(symbol) or 0)
+            from qty_utils import calc_qty_precise
+            qty, _ = calc_qty_precise(exchange, symbol, margin, lev, price)
+            if qty <= 0 or qty * price < 5 or qty * price > margin * lev * 1.10:
+                return {"ok": False, "error": f"Khối lượng ${qty*price:.2f} không khớp ký quỹ ${margin:.2f}×{lev}x"}
+            cid = f"ap_{int(time.time()*1000):x}"[:36]
+            with lock:
+                state.setdefault("autopilot_pending_symbols", {})[symbol] = time.time()
+            placed = _place_entry_order_safely(exchange, symbol, "BUY", qty, order_type="MARKET",
+                                               client_order_id=cid, submit_guard=_ap_runtime_on)
+            if not placed:
+                with lock:
+                    state.get("autopilot_pending_symbols", {}).pop(symbol, None)
+                return {"ok": False, "error": "EntryGate chặn (đã có vị thế/pending/đủ số lệnh)"}
+            _cache_entry(symbol, "LONG", price, qty)
+            with lock:
+                state.setdefault("profit_protection_excluded_symbols", set()).add(symbol)
+            sl = price * (1 - stop_pct)
+            try:
+                exchange.place_stop_loss_order(symbol, "SELL", qty, sl)
+            except Exception as exc:
+                flattened = _recover_unprotected_position(exchange, notifier, symbol, "AutoPilot")
+                return {"ok": False, "error": f"SL lỗi, đã đóng={flattened}: {exc}"}
+            with lock:
+                _append_trade({"time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "symbol": symbol,
+                               "side": "LONG", "entry": price, "sl": sl, "tp": 0, "qty": qty,
+                               "status": "OPEN", "note": "autopilot_ema"})
+            try:
+                notifier.telegram.send(f"🤖 <b>AUTOPILOT REAL</b> LONG {symbol}\nEntry ${price:.6g} · SL ${sl:.6g} · {lev}x · ký quỹ ${margin:.2f}")
+            except Exception:
+                pass
+            return {"ok": True, "qty": qty, "entry": price, "sl": sl}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)[:200]}
+
+    def _ap_close(symbol, pos):
+        try:
+            p = exchange.get_position(symbol) or {}
+            amt = float(p.get("positionAmt") or 0)
+            if amt > 0 and amt <= float(pos.get("qty") or 0) * 1.01 + 1e-12:
+                exchange.place_market_order(symbol, "SELL", amt, reduce_only=True)
+            elif amt != 0:
+                return {"ok": True, "note": "vị thế không phải của AutoPilot, không đụng"}
+            _cancel_reduce_only_orders(exchange, symbol, "AutoPilotClose")
+            _remove_entry_cache(symbol)
+            with lock:
+                state.get("profit_protection_excluded_symbols", set()).discard(symbol)
+            return {"ok": True, "exit": float(exchange.get_ticker_price(symbol) or 0)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)[:200]}
+
+    try:
+        from autopilot import AutoPilotService
+        autopilot = AutoPilotService(exchange, open_callback=_ap_open, close_callback=_ap_close,
+                                     position_fn=exchange.get_position)
+        state["_autopilot_service"] = autopilot
+        with lock:
+            state.setdefault("profit_protection_excluded_symbols", set()).update(autopilot.owned_symbols())
+        autopilot.start()
+        atexit.register(autopilot.stop)
+    except Exception as exc:
+        logger.warning(f"[AutoPilot] start failed: {exc}")
     atexit.register(copy_trading.stop)
 
     # Neutral grid copying a Binance grid bot's range/grid count. Its symbols
