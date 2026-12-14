@@ -1,0 +1,226 @@
+"""Unit tests for autopilot_v2.AutoPilotV2Service (no network)."""
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+import numpy as np
+import pandas as pd
+
+import autopilot_v2 as ap2
+
+BAR = ap2.BAR_MS
+NOW = 1_800_000_000
+SYMS = list(ap2.UNIVERSE)
+
+
+def klines(now_ms, n=450, slope=0.002):
+    last_open = (now_ms // BAR) * BAR - BAR
+    rows = []
+    for i in range(n):
+        o = last_open - (n - 1 - i) * BAR
+        p = 100.0 * (1 + slope) ** i
+        rows.append([o, p, p * 1.01, p * 0.99, p, 1000, o + BAR - 1])
+    return rows
+
+
+class FakeExchange:
+    def __init__(self, clock):
+        self.clock = clock
+        self.prices = {s: 100.0 for s in SYMS}
+        self.orders = []
+
+    def get_klines(self, symbol, interval, limit=500):
+        return klines(self.clock[0] * 1000)
+
+    def get_ticker_price(self, symbol):
+        return self.prices[symbol]
+
+    def place_market_order(self, *a, **k):
+        self.orders.append(a)
+
+
+class V2Test(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.file = os.path.join(self.tmp.name, "ap2.json")
+        self.clock = [NOW]
+        self.ex = FakeExchange(self.clock)
+        self.sig = {s: 0 for s in SYMS}
+        self.info = {s: {"high": 101.0, "low": 99.0, "close": 100.0, "atr": 2.0} for s in SYMS}  # 4×ATR = 8%
+        patcher = mock.patch.object(ap2, "signals", lambda frames: (dict(self.sig), {k: dict(v) for k, v in self.info.items()}))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.calls = {"open": [], "close": [], "move": []}
+        self.svc = self._make()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _make(self):
+        c = self.calls
+        return ap2.AutoPilotV2Service(
+            self.ex, now_fn=lambda: self.clock[0], persistence_file=self.file,
+            open_callback=lambda *a: (c["open"].append(a) or {"ok": True, "qty": 1.0, "entry": 100.0, "sl": a[4]}),
+            close_callback=lambda s, p: (c["close"].append(s) or {"ok": True, "exit": 100.0}),
+            move_stop_callback=lambda s, p, new: (c["move"].append((s, round(new, 6))) or {"ok": True}))
+
+    def next_bar(self):
+        self.clock[0] += BAR // 1000
+
+    def pos(self, s):
+        return self.svc.snapshot()["positions"].get(s)
+
+    def test_defaults(self):
+        snap = self.svc.snapshot()
+        self.assertEqual((snap["enabled"], snap["mode"], snap["risk_pct"], snap["leverage"]), (False, "PAPER", 0.01, 5))
+
+    def test_risk_sizing_long_and_short(self):
+        self.sig.update({"BTCUSDT": 1, "ETHUSDT": -1})
+        self.svc.run_once()
+        lng, sht = self.pos("BTCUSDT"), self.pos("ETHUSDT")
+        # risk 1% / stop 8% → notional 12.5% of $200 = $25
+        self.assertAlmostEqual(lng["notional"], 25.0)
+        self.assertAlmostEqual(lng["margin"], 5.0)
+        self.assertAlmostEqual(lng["stop"], lng["entry"] * 0.92)
+        self.assertEqual(sht["side"], -1)
+        self.assertAlmostEqual(sht["stop"], sht["entry"] * 1.08)
+        self.assertEqual(self.ex.orders, [])
+        self.assertEqual(self.calls["open"], [])
+
+    def test_loss_at_stop_is_about_risk_pct(self):
+        self.sig["SOLUSDT"] = 1
+        self.svc.run_once()
+        p = self.pos("SOLUSDT")
+        self.ex.prices["SOLUSDT"] = p["stop"] * 0.999
+        self.svc.check_stops()
+        pnl = self.svc.snapshot()["closed"][-1]["pnl"]
+        self.assertAlmostEqual(pnl, -2.0, delta=0.1)   # 1% of $200 + fees
+
+    def test_notional_cap(self):
+        self.info["BTCUSDT"]["atr"] = 0.05             # stop 0.2% → capped at 50% of equity
+        self.sig["BTCUSDT"] = 1
+        self.svc.run_once()
+        self.assertAlmostEqual(self.pos("BTCUSDT")["notional"], 100.0)
+
+    def test_trailing_moves_only_in_favour(self):
+        self.sig.update({"BTCUSDT": 1, "ETHUSDT": -1})
+        self.svc.run_once()
+        l0, s0 = self.pos("BTCUSDT")["stop"], self.pos("ETHUSDT")["stop"]
+        self.info["BTCUSDT"].update(high=110.0)       # 110 − 6 = 104 > 92
+        self.info["ETHUSDT"].update(low=90.0)         # 90 + 6 = 96 < 108
+        self.ex.prices.update({"BTCUSDT": 108.0, "ETHUSDT": 92.0})
+        self.next_bar()
+        self.svc.run_once()
+        self.assertAlmostEqual(self.pos("BTCUSDT")["stop"], 104.0)
+        self.assertAlmostEqual(self.pos("ETHUSDT")["stop"], 96.0)
+        self.info["BTCUSDT"].update(high=100.0)       # would loosen → ignored
+        self.info["ETHUSDT"].update(low=100.0)
+        self.next_bar()
+        self.svc.run_once()
+        self.assertAlmostEqual(self.pos("BTCUSDT")["stop"], 104.0)
+        self.assertAlmostEqual(self.pos("ETHUSDT")["stop"], 96.0)
+        self.assertLess(l0, 104.0)
+        self.assertGreater(s0, 96.0)
+
+    def test_trailing_beyond_price_closes(self):
+        self.sig["BTCUSDT"] = 1
+        self.svc.run_once()
+        self.info["BTCUSDT"].update(high=120.0)       # new stop 114, price 105
+        self.ex.prices["BTCUSDT"] = 105.0
+        self.next_bar()
+        self.svc.run_once()
+        self.assertIsNone(self.pos("BTCUSDT"))
+        self.assertIn("trailing", self.svc.snapshot()["closed"][-1]["reason"])
+
+    def test_flip_long_to_short(self):
+        self.sig["BTCUSDT"] = 1
+        self.svc.run_once()
+        self.sig["BTCUSDT"] = -1
+        self.next_bar()
+        self.svc.run_once()
+        self.assertEqual(self.pos("BTCUSDT")["side"], -1)
+        self.assertEqual(self.svc.snapshot()["closed"][-1]["side"], 1)
+
+    def test_stop_blocks_same_side_until_reset(self):
+        self.sig["XRPUSDT"] = -1
+        self.svc.run_once()
+        self.ex.prices["XRPUSDT"] = self.pos("XRPUSDT")["stop"] * 1.001
+        self.svc.check_stops()
+        self.assertEqual(self.svc.snapshot()["blocked"], {"XRPUSDT": -1})
+        self.ex.prices["XRPUSDT"] = 100.0
+        self.next_bar()
+        self.svc.run_once()
+        self.assertIsNone(self.pos("XRPUSDT"))
+        self.sig["XRPUSDT"] = 0
+        self.next_bar()
+        self.svc.run_once()
+        self.assertEqual(self.svc.snapshot()["blocked"], {})
+        self.sig["XRPUSDT"] = -1
+        self.next_bar()
+        self.svc.run_once()
+        self.assertEqual(self.pos("XRPUSDT")["side"], -1)
+
+    def test_real_uses_callbacks(self):
+        self.svc.set_config(mode="REAL", confirm=True, real_capital=200)
+        self.sig["ETHUSDT"] = -1
+        self.svc.run_once()
+        sym, side, notional, lev, stop = self.calls["open"][0]
+        self.assertEqual((sym, side, lev), ("ETHUSDT", "SHORT", 5))
+        self.assertAlmostEqual(notional, 25.0)
+        self.assertAlmostEqual(stop, 108.0)
+        self.assertEqual(self.svc.owned_symbols(), {"ETHUSDT"})
+        self.info["ETHUSDT"].update(low=90.0)
+        self.ex.prices["ETHUSDT"] = 92.0
+        self.next_bar()
+        self.svc.run_once()
+        self.assertEqual(self.calls["move"], [("ETHUSDT", 96.0)])
+        self.sig["ETHUSDT"] = 0
+        self.next_bar()
+        self.svc.run_once()
+        self.assertEqual(self.calls["close"], ["ETHUSDT"])
+        self.assertEqual(self.svc.owned_symbols(), set())
+
+    def test_sync_real_removes_and_blocks(self):
+        self.svc.set_config(mode="REAL", confirm=True, real_capital=200)
+        self.sig["ETHUSDT"] = -1
+        self.svc.run_once()
+        self.svc.sync_real(lambda s: {"positionAmt": "0"})
+        snap = self.svc.snapshot()
+        self.assertEqual(snap["positions"], {})
+        self.assertEqual(snap["blocked"], {"ETHUSDT": -1})
+
+    def test_config_validation(self):
+        self.assertTrue(self.svc.set_config(risk_pct=1)["ok"])
+        self.assertEqual(self.svc.snapshot()["risk_pct"], 0.01)
+        self.assertTrue(self.svc.set_config(risk_pct=0.015)["ok"])
+        self.assertFalse(self.svc.set_config(risk_pct=0.03)["ok"])
+        self.assertFalse(self.svc.set_config(mode="REAL")["ok"])
+        self.assertTrue(self.svc.set_config(mode="REAL", confirm=True)["ok"])
+        self.assertFalse(self.svc.set_config(enabled=True)["ok"])
+        self.assertTrue(self.svc.set_config(real_capital=60, enabled=True)["ok"])
+
+    def test_persists(self):
+        self.sig["BTCUSDT"] = -1
+        self.svc.run_once()
+        self.assertEqual(self._make().snapshot()["positions"]["BTCUSDT"]["side"], -1)
+
+
+class SignalTest(unittest.TestCase):
+    def frames(self, slope):
+        rows = klines(NOW * 1000, slope=slope)
+        idx = pd.to_datetime([r[0] for r in rows], unit="ms", utc=True)
+        df = pd.DataFrame({"open": [r[1] for r in rows], "high": [r[2] for r in rows], "low": [r[3] for r in rows],
+                           "close": [r[4] for r in rows], "volume": [r[5] for r in rows]}, index=idx)
+        return {s: df for s in SYMS}
+
+    def test_uptrend_long_downtrend_short(self):
+        up, _ = ap2.signals(self.frames(0.003))
+        dn, info = ap2.signals(self.frames(-0.003))
+        self.assertTrue(all(v == 1 for v in up.values()))
+        self.assertTrue(all(v == -1 for v in dn.values()))
+        self.assertTrue(all(np.isfinite(i["atr"]) and i["atr"] > 0 for i in info.values()))
+
+
+if __name__ == "__main__":
+    unittest.main()

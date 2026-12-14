@@ -1,0 +1,386 @@
+"""AutoPilot v2: LONG + SHORT theo xu hướng, 10 coin, nến 4h, chia vốn theo rủi ro.
+
+Khớp với autopilot_v2_dd_research.py (sizing "risk", cap 0.5):
+- LONG khi EMA50 > EMA200, ADX(14) > 20 và BTC trên EMA200. SHORT khi ngược lại
+  (EMA50 < EMA200, ADX > 20, BTC dưới EMA200). Tín hiệu tính trên nến 4h ĐÃ ĐÓNG.
+- SL ban đầu cách giá vào 4×ATR (tối đa 18%). Mỗi nến 4h, SL dời theo giá: 3×ATR
+  dưới đỉnh nến (LONG) hoặc trên đáy nến (SHORT), chỉ dời theo hướng có lợi.
+- Mất tín hiệu thì đóng. Dính SL thì chờ tín hiệu chiều đó tắt rồi bật lại mới vào lại.
+- Khối lượng: lệnh dính SL mất đúng risk_pct vốn (mặc định 1%); giá trị lệnh tối đa
+  50% vốn mỗi coin. Đòn bẩy sàn cố định 5x, chỉ để giảm ký quỹ; rủi ro do risk_pct quyết định.
+- Mặc định PAPER. REAL chỉ chạy khi người dùng bật + xác nhận.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import os
+import threading
+import time
+
+import numpy as np
+
+import strategy_lab as lab
+from autopilot import BAR_MS, CHECK_SEC, FEE, SLIP, _f, closed_frame
+
+logger = logging.getLogger(__name__)
+
+PERSISTENCE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs", "autopilot_v2.json")
+UNIVERSE = tuple(lab.SYMBOLS)
+KLINE_LIMIT = 1000
+MIN_BARS = 400
+FAST, SLOW, ADX_MIN, BTC_MA = 50, 200, 20.0, 200
+STOP_ATR, TRAIL_ATR = 4.0, 3.0
+LEVERAGE = 5
+MAX_STOP_DIST = 0.9 / LEVERAGE      # SL luôn trước giá thanh lý
+NOTIONAL_CAP = 0.5                  # giá trị lệnh tối đa / vốn, mỗi coin
+RISK_CHOICES = (0.005, 0.01, 0.015)
+# autopilot_v2_dd_research.py, TEST 07/2025–11/2026 (BTC −47%), $200
+BACKTEST = {"period": "07/2025–11/2026", "capital": 200, "knob": "risk", "rows": [
+    {"risk": 0.5, "ret": 32.8, "dd": 14.2}, {"risk": 1.0, "ret": 68.2, "dd": 26.8},
+    {"risk": 1.5, "ret": 99.5, "dd": 37.9}]}
+
+
+def signals(frames):
+    """frames: {symbol: DataFrame nến đã đóng, cùng index}. Trả về (sig, bar_info)."""
+    btc = frames["BTCUSDT"]["close"].to_numpy(float)
+    btc_up = btc[-1] > lab.ema(btc, BTC_MA)[-1]
+    btc_dn = btc[-1] < lab.ema(btc, BTC_MA)[-1]
+    sig, info = {}, {}
+    for s, f in frames.items():
+        h, l, c = (f[k].to_numpy(float) for k in ("high", "low", "close"))
+        fast, slow = lab.ema(c, FAST)[-1], lab.ema(c, SLOW)[-1]
+        strong = lab.adx(h, l, c)[-1] > ADX_MIN
+        atr = float(lab.atr(h, l, c)[-1])
+        sig[s] = 1 if (fast > slow and strong and btc_up) else (-1 if (fast < slow and strong and btc_dn) else 0)
+        info[s] = {"high": float(h[-1]), "low": float(l[-1]), "close": float(c[-1]), "atr": atr}
+    return sig, info
+
+
+class AutoPilotV2Service:
+    def __init__(self, exchange, *, open_callback=None, close_callback=None, move_stop_callback=None,
+                 position_fn=None, now_fn=time.time, persistence_file=PERSISTENCE_FILE):
+        self.exchange = exchange
+        self.open_callback = open_callback
+        self.close_callback = close_callback
+        self.move_stop_callback = move_stop_callback
+        self.position_fn = position_fn
+        self._now = now_fn
+        self._file = persistence_file
+        self._lock = threading.RLock()
+        self._stop = threading.Event()
+        self._thread = None
+        self.universe = UNIVERSE
+        self._data = {"enabled": False, "mode": "PAPER", "paper_capital": 200.0, "paper_cash": 200.0,
+                      "real_capital": 0.0, "risk_pct": 0.01, "leverage": LEVERAGE, "blocked": {},
+                      "positions": {}, "closed": [], "events": [], "equity": [],
+                      "last_bar": 0, "last_signal": {}, "updated_at": 0.0, "error": ""}
+        self._load()
+
+    # ---------------- persistence ----------------
+    def _load(self):
+        try:
+            with open(self._file, "r", encoding="utf-8") as fh:
+                saved = json.load(fh)
+            for k in self._data:
+                if k in saved:
+                    self._data[k] = saved[k]
+        except FileNotFoundError:
+            pass
+        except Exception as exc:
+            logger.warning("[AutoPilotV2] load failed: %s", exc)
+
+    def _persist(self):
+        try:
+            os.makedirs(os.path.dirname(self._file), exist_ok=True)
+            tmp = self._file + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(self._data, fh, ensure_ascii=False)
+            os.replace(tmp, self._file)
+        except Exception as exc:
+            logger.warning("[AutoPilotV2] persist failed: %s", exc)
+
+    def _event(self, kind, msg):
+        self._data["events"] = (self._data["events"] + [{"ts": self._now(), "kind": kind, "msg": msg}])[-200:]
+        logger.info("[AutoPilotV2] %s: %s", kind, msg)
+
+    # ---------------- public ----------------
+    def owned_symbols(self) -> set:
+        with self._lock:
+            return set(self._data["positions"]) if self._data["mode"] == "REAL" else set()
+
+    def snapshot(self):
+        with self._lock:
+            d = copy.deepcopy(self._data)
+        closed = d["closed"]
+        n = len(closed)
+        wins = sum(1 for c in closed if c["pnl"] > 0)
+        d["stats"] = {"trades": n, "wins": wins, "win_rate": round(wins / n * 100, 1) if n else 0.0,
+                      "realized": round(sum(c["pnl"] for c in closed), 4)}
+        d["universe"] = list(self.universe)
+        d["backtest"] = BACKTEST
+        d["version"] = "v2"
+        return d
+
+    def set_config(self, *, enabled=None, mode=None, real_capital=None, paper_capital=None, risk_pct=None, confirm=False):
+        with self._lock:
+            if risk_pct is not None:
+                r = round(_f(risk_pct), 4)
+                if r > 0.05:            # cho phép gửi 1 (=1%) hoặc 0.01
+                    r = round(r / 100, 4)
+                if r not in RISK_CHOICES:
+                    return {"ok": False, "error": "Rủi ro mỗi lệnh chỉ 0.5%, 1% hoặc 1.5%"}
+                self._data["risk_pct"] = r
+            if mode is not None and mode != self._data["mode"]:
+                if mode not in ("PAPER", "REAL"):
+                    return {"ok": False, "error": "mode phải là PAPER hoặc REAL"}
+                if self._data["positions"]:
+                    return {"ok": False, "error": "Đang có vị thế AutoPilot v2, tắt và đóng hết trước khi đổi chế độ"}
+                if mode == "REAL" and not confirm:
+                    return {"ok": False, "error": "Cần xác nhận để bật REAL"}
+                self._data["mode"] = mode
+                self._event("mode", f"Chuyển sang {mode}")
+            if real_capital is not None:
+                cap = _f(real_capital)
+                if not 0 <= cap <= 100000:
+                    return {"ok": False, "error": "Vốn REAL không hợp lệ"}
+                self._data["real_capital"] = cap
+            if paper_capital is not None and not self._data["positions"]:
+                cap = _f(paper_capital, 200.0)
+                if cap < 10:
+                    return {"ok": False, "error": "Vốn PAPER tối thiểu $10"}
+                self._data["paper_capital"] = cap
+                self._data["paper_cash"] = cap
+                self._data["equity"] = []
+            if enabled is not None:
+                if enabled and self._data["mode"] == "REAL" and self._data["real_capital"] < 50:
+                    return {"ok": False, "error": "Vốn REAL tối thiểu $50"}
+                self._data["enabled"] = bool(enabled)
+                self._event("toggle", "BẬT" if enabled else "TẮT (vị thế đang mở vẫn giữ SL)")
+            self._persist()
+            return {"ok": True, **{k: self._data[k] for k in ("enabled", "mode", "real_capital", "paper_capital", "risk_pct")}}
+
+    def start(self):
+        if self._thread and self._thread.is_alive():
+            return self._thread
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._worker, name="autopilot-v2", daemon=True)
+        self._thread.start()
+        return self._thread
+
+    def stop(self, timeout=5):
+        self._stop.set()
+        if self._thread and self._thread is not threading.current_thread():
+            self._thread.join(timeout)
+
+    # ---------------- core ----------------
+    def _worker(self):
+        while not self._stop.is_set():
+            try:
+                with self._lock:
+                    on = self._data["enabled"]
+                self.check_stops()
+                if self.position_fn:
+                    self.sync_real(self.position_fn)
+                if on:
+                    self.run_once()
+            except Exception as exc:
+                logger.warning("[AutoPilotV2] worker error: %s", exc)
+                with self._lock:
+                    self._data["error"] = str(exc)[:200]
+                    self._persist()
+            self._stop.wait(CHECK_SEC)
+
+    def _price(self, symbol):
+        return _f(self.exchange.get_ticker_price(symbol))
+
+    def _equity_paper(self, prices):
+        eq = self._data["paper_cash"]
+        for s, p in self._data["positions"].items():
+            eq += p["side"] * p["qty"] * (prices.get(s, p["entry"]) - p["entry"])
+        return eq
+
+    def check_stops(self, prices=None):
+        """PAPER: chạm SL → đóng ở giá SL. REAL: SL nằm trên sàn, sync_real dọn."""
+        with self._lock:
+            if self._data["mode"] != "PAPER":
+                return
+            held = copy.deepcopy(self._data["positions"])
+        for s, p in held.items():
+            px = (prices or {}).get(s) or self._price(s)
+            if px > 0 and ((p["side"] > 0 and px <= p["stop"]) or (p["side"] < 0 and px >= p["stop"])):
+                self._close(s, p, p["stop"], "PAPER", reason="SL")
+                with self._lock:
+                    self._data["blocked"][s] = p["side"]
+                    self._persist()
+
+    def run_once(self):
+        now_ms = int(self._now() * 1000)
+        last_closed_open = (now_ms // BAR_MS) * BAR_MS - BAR_MS
+        with self._lock:
+            if self._data["last_bar"] >= last_closed_open:
+                return {"state": "waiting"}
+        frames = {s: closed_frame(self.exchange.get_klines(s, "4h", limit=KLINE_LIMIT), now_ms) for s in self.universe}
+        if any(len(f) < MIN_BARS for f in frames.values()):
+            raise RuntimeError("Thiếu dữ liệu nến 4h để tính tín hiệu")
+        bar = int(min(f.index[-1].value // 1_000_000 for f in frames.values()))
+        if bar < last_closed_open:
+            return {"state": "stale_data"}
+        common = None
+        for f in frames.values():
+            common = f.index if common is None else common.intersection(f.index)
+        frames = {s: f.loc[common] for s, f in frames.items()}
+        sig, info = signals(frames)
+        prices = {s: self._price(s) for s in self.universe}
+        self.check_stops(prices)
+        with self._lock:
+            mode = self._data["mode"]
+            held = copy.deepcopy(self._data["positions"])
+        # 1) vị thế đang giữ: mất tín hiệu → đóng; còn → dời SL theo nến vừa đóng
+        for s, p in held.items():
+            side, px, bi = p["side"], prices[s], info[s]
+            if sig.get(s, 0) != side:
+                self._close(s, p, px, mode, reason="tín hiệu tắt")
+                continue
+            if p.get("bar", 0) >= bar:
+                continue
+            new = max(p["stop"], bi["high"] - TRAIL_ATR * bi["atr"]) if side > 0 else \
+                min(p["stop"], bi["low"] + TRAIL_ATR * bi["atr"])
+            if abs(new - p["stop"]) / p["stop"] < 0.001:
+                continue
+            if (side > 0 and px <= new) or (side < 0 and px >= new):
+                self._close(s, p, px, mode, reason="trailing (giá đã qua SL mới)")
+                with self._lock:
+                    self._data["blocked"][s] = side
+                continue
+            self._move_stop(s, p, new, mode)
+        # 2) mở khóa coin đã dính SL khi tín hiệu chiều đó tắt
+        with self._lock:
+            self._data["blocked"] = {s: b for s, b in self._data["blocked"].items() if sig.get(s, 0) == b}
+            blocked = dict(self._data["blocked"])
+            risk = float(self._data["risk_pct"])
+            base = self._equity_paper(prices) if mode == "PAPER" else self._data["real_capital"]
+        # 3) vào lệnh mới
+        for s in self.universe:
+            want = sig.get(s, 0)
+            with self._lock:
+                already = s in self._data["positions"]
+            if not want or already or blocked.get(s) == want or prices[s] <= 0 or base <= 0:
+                continue
+            dist = min(STOP_ATR * info[s]["atr"] / prices[s], MAX_STOP_DIST)
+            if dist <= 0:
+                continue
+            notional = min(risk / dist, NOTIONAL_CAP) * base
+            self._open(s, want, notional, prices[s], dist, mode, bar)
+        with self._lock:
+            self._data["last_bar"] = bar
+            self._data["last_signal"] = {s: int(v) for s, v in sig.items()}
+            if mode == "PAPER":
+                self._data["equity"] = (self._data["equity"] + [[now_ms, round(self._equity_paper(prices), 4)]])[-1500:]
+            self._data["updated_at"] = self._now()
+            self._data["error"] = ""
+            self._persist()
+        return {"state": "decided", "bar": bar, "signal": sig}
+
+    def _open(self, symbol, side, notional, price, dist, mode, bar):
+        label = "LONG" if side > 0 else "SHORT"
+        if mode == "PAPER":
+            fill = price * (1 + side * SLIP)
+            qty = notional / fill
+            margin = notional / LEVERAGE
+            fee = notional * FEE
+            stop = fill * (1 - side * dist)
+            with self._lock:
+                used = sum(p["margin"] for p in self._data["positions"].values())
+                if used + margin > self._equity_paper({symbol: price}) + 1e-9:
+                    self._event("skip", f"PAPER {symbol}: không đủ ký quỹ")
+                    return
+                self._data["paper_cash"] -= fee
+                self._data["positions"][symbol] = {"side": side, "qty": qty, "entry": fill, "stop": stop,
+                                                   "notional": notional, "margin": margin, "lev": LEVERAGE,
+                                                   "fee_open": fee, "bar": bar, "opened_at": self._now()}
+                self._event("open", f"PAPER {label} {symbol} @ {fill:.6g} · giá trị ${notional:.2f} · SL {stop:.6g}")
+            return
+        if self.open_callback is None:
+            return
+        stop = price * (1 - side * dist)
+        res = self.open_callback(symbol, label, notional, LEVERAGE, stop) or {}
+        with self._lock:
+            if res.get("ok"):
+                self._data["positions"][symbol] = {"side": side, "qty": _f(res["qty"]), "entry": _f(res["entry"]),
+                                                   "stop": _f(res.get("sl"), stop), "notional": notional,
+                                                   "margin": notional / LEVERAGE, "lev": LEVERAGE,
+                                                   "bar": bar, "opened_at": self._now()}
+                self._event("open", f"REAL {label} {symbol} qty={res['qty']} @ {res['entry']}")
+            else:
+                self._event("skip", f"REAL {symbol} không vào: {res.get('error', 'lỗi')}")
+
+    def _move_stop(self, symbol, pos, new, mode):
+        if mode == "PAPER":
+            with self._lock:
+                if symbol in self._data["positions"]:
+                    self._data["positions"][symbol]["stop"] = new
+            return
+        if self.move_stop_callback is None:
+            return
+        res = self.move_stop_callback(symbol, pos, new) or {}
+        with self._lock:
+            if res.get("ok") and symbol in self._data["positions"]:
+                self._data["positions"][symbol]["stop"] = new
+                self._event("trail", f"REAL {symbol} dời SL → {new:.6g}")
+            elif not res.get("ok"):
+                self._event("error", f"REAL {symbol} dời SL lỗi: {res.get('error')}")
+
+    def _close(self, symbol, pos, price, mode, reason="signal"):
+        side = pos["side"]
+        if mode == "PAPER":
+            fill = price * (1 - side * SLIP)
+            gross = side * pos["qty"] * (fill - pos["entry"])
+            fee = pos["qty"] * fill * FEE
+            pnl = gross - fee - pos.get("fee_open", 0.0)
+            with self._lock:
+                if self._data["positions"].pop(symbol, None) is None:
+                    return
+                self._data["paper_cash"] += gross - fee
+                self._data["closed"] = (self._data["closed"] + [{
+                    "symbol": symbol, "side": side, "mode": "PAPER", "entry": pos["entry"], "exit": fill,
+                    "pnl": round(pnl, 4), "opened_at": pos["opened_at"], "closed_at": self._now(),
+                    "reason": reason}])[-1000:]
+                self._event("close", f"PAPER đóng {'LONG' if side > 0 else 'SHORT'} {symbol} ({reason}) @ {fill:.6g} PnL {pnl:+.2f}")
+            return
+        res = (self.close_callback(symbol, pos) if self.close_callback else {"ok": False, "error": "chưa nối"}) or {}
+        with self._lock:
+            if res.get("ok"):
+                exitp = _f(res.get("exit"), price)
+                pnl = side * (exitp - pos["entry"]) * pos["qty"] - (exitp + pos["entry"]) * pos["qty"] * FEE
+                self._data["positions"].pop(symbol, None)
+                self._data["closed"] = (self._data["closed"] + [{
+                    "symbol": symbol, "side": side, "mode": "REAL", "entry": pos["entry"], "exit": exitp,
+                    "pnl": round(pnl, 4), "opened_at": pos["opened_at"], "closed_at": self._now(),
+                    "reason": reason, "note": res.get("note", "")}])[-1000:]
+                self._event("close", f"REAL đóng {symbol} ({reason}) PnL ước tính {pnl:+.2f}")
+            else:
+                self._event("error", f"REAL đóng {symbol} lỗi: {res.get('error')} — thử lại nến sau")
+
+    def sync_real(self, position_fn):
+        """REAL: vị thế mất trên sàn (SL/đóng tay) → bỏ khỏi danh sách, khóa chiều đó."""
+        with self._lock:
+            if self._data["mode"] != "REAL":
+                return
+            held = copy.deepcopy(self._data["positions"])
+        for s, p in held.items():
+            try:
+                amt = _f((position_fn(s) or {}).get("positionAmt"))
+            except Exception:
+                continue
+            if amt * p["side"] <= 0:
+                with self._lock:
+                    self._data["positions"].pop(s, None)
+                    self._data["blocked"][s] = p["side"]
+                    self._data["closed"] = (self._data["closed"] + [{
+                        "symbol": s, "side": p["side"], "mode": "REAL", "entry": p["entry"], "exit": 0.0,
+                        "pnl": 0.0, "opened_at": p["opened_at"], "closed_at": self._now(),
+                        "reason": "SL/đóng trên sàn", "note": "PnL xem Binance"}])[-1000:]
+                    self._event("close", f"REAL {s} đã đóng trên sàn")
+                    self._persist()

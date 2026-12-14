@@ -1000,6 +1000,7 @@ def api_state():
         "cross_sectional": _get_cross_sectional_safe(),
         "funding_fade": _get_funding_fade_safe(),
         "autopilot": _get_autopilot_safe(),
+        "autopilot_v2": _get_autopilot_safe("_autopilot_v2_service"),
         "copy_trading": _get_copy_trading_safe(),
         "grid_copy": _get_grid_copy_safe(),
         "risk_alert": _get_risk_alert_safe(),
@@ -1569,12 +1570,12 @@ def _get_intraday_paper_safe():
         return {"enabled": False, "mode": "PAPER_ONLY", "errors": [str(exc)]}
 
 
-def _autopilot_service():
+def _autopilot_service(key="_autopilot_service"):
     with _lock:
-        return _state.get("_autopilot_service") if _state else None
-def _get_autopilot_safe():
+        return _state.get(key) if _state else None
+def _get_autopilot_safe(key="_autopilot_service"):
     try:
-        service = _autopilot_service()
+        service = _autopilot_service(key)
         if service is None:
             return {"available": False}
         snap = service.snapshot()
@@ -1600,6 +1601,25 @@ def api_autopilot_config():
             real_capital=d.get("real_capital"),
             paper_capital=d.get("paper_capital"),
             leverage=d.get("leverage"),
+            confirm=bool(d.get("confirm")),
+        )
+    except (TypeError, ValueError) as exc:
+        result = {"ok": False, "error": f"Dữ liệu không hợp lệ: {exc}"}
+    return jsonify(result), (200 if result.get("ok") else 400)
+@app.route("/api/autopilot-v2/config", methods=["POST"])
+@require_auth
+def api_autopilot_v2_config():
+    service = _autopilot_service("_autopilot_v2_service")
+    if service is None:
+        return jsonify({"ok": False, "error": "AutoPilot v2 chưa khởi động"}), 503
+    d = request.get_json() or {}
+    try:
+        result = service.set_config(
+            enabled=(bool(d["enabled"]) if "enabled" in d else None),
+            mode=(str(d["mode"]).upper() if d.get("mode") else None),
+            real_capital=d.get("real_capital"),
+            paper_capital=d.get("paper_capital"),
+            risk_pct=d.get("risk_pct"),
             confirm=bool(d.get("confirm")),
         )
     except (TypeError, ValueError) as exc:
