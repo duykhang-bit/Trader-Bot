@@ -1,0 +1,64 @@
+{
+  "citations": [
+    "Faith (2007), Way of the Turtle: 55-day entry, 20-day exit"
+  ],
+  "experiment_id": "EXP-102",
+  "feature_sources": {
+    "ohlcv": "recorded"
+  },
+  "hypothesis": "An ungated 55/20 long/short Turtle breakout may capture both directions without relying on a BTC regime filter.",
+  "parameters": {
+    "allow_short": true,
+    "atr_period": 14,
+    "btc_regime": 0,
+    "entry": 55,
+    "exit_lookback": 20,
+    "stop_pct": 0.1,
+    "trail_atr": 4.0,
+    "vol_target": 0.6,
+    "vol_window": 42
+  },
+  "scenarios": [
+    {
+      "allocation_fraction": 1.0,
+      "fee_rate": 0.0005,
+      "force_close_on_missing_bar": true,
+      "initial_equity": 200.0,
+      "leverage": 1.0,
+      "liquidation_fee_rate": 0.005,
+      "maintenance_margin_rate": 0.005,
+      "name": "base",
+      "slippage_bps": 2.0,
+      "stop_delay_bars": 0,
+      "stop_delay_bps": 0.0
+    },
+    {
+      "allocation_fraction": 1.0,
+      "fee_rate": 0.0005,
+      "force_close_on_missing_bar": true,
+      "initial_equity": 200.0,
+      "leverage": 1.0,
+      "liquidation_fee_rate": 0.005,
+      "maintenance_margin_rate": 0.005,
+      "name": "delayed-stop",
+      "slippage_bps": 2.0,
+      "stop_delay_bars": 1,
+      "stop_delay_bps": 20.0
+    }
+  ],
+  "strategy_id": "trend_breakout_ls",
+  "timeframe": "4h",
+  "universe": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "BNBUSDT",
+    "XRPUSDT",
+    "DOGEUSDT",
+    "LINKUSDT",
+    "AVAXUSDT",
+    "ADAUSDT",
+    "LTCUSDT"
+  ],
+  "version": 1
+}

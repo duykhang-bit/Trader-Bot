@@ -1,0 +1,345 @@
+[
+  {
+    "citations": [
+      "Donchian channel / Turtle breakout rules; LeBeau chandelier exit"
+    ],
+    "experiment_id": "EXP-101",
+    "feature_sources": {
+      "ohlcv": "recorded"
+    },
+    "hypothesis": "A long/short Donchian breakout gated by BTC's EMA200 regime, with a 3-ATR chandelier exit, may profit in falling markets where the long-only baseline cannot.",
+    "parameters": {
+      "allow_short": true,
+      "atr_period": 14,
+      "btc_regime": 200,
+      "entry": 20,
+      "exit_lookback": 10,
+      "stop_pct": 0.1,
+      "trail_atr": 3.0,
+      "vol_target": 0.6,
+      "vol_window": 42
+    },
+    "queue_order": 1,
+    "scenarios": [
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "base",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 0,
+        "stop_delay_bps": 0.0
+      },
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "delayed-stop",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 1,
+        "stop_delay_bps": 20.0
+      }
+    ],
+    "spec_hash": "5ba2d80007205601dc6bafe5b0d752135b5a5f9b7c42795c73ae96bcc60b08c9",
+    "strategy_id": "trend_breakout_ls",
+    "timeframe": "4h",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ADAUSDT",
+      "LTCUSDT"
+    ],
+    "version": 1
+  },
+  {
+    "citations": [
+      "Faith (2007), Way of the Turtle: 55-day entry, 20-day exit"
+    ],
+    "experiment_id": "EXP-102",
+    "feature_sources": {
+      "ohlcv": "recorded"
+    },
+    "hypothesis": "An ungated 55/20 long/short Turtle breakout may capture both directions without relying on a BTC regime filter.",
+    "parameters": {
+      "allow_short": true,
+      "atr_period": 14,
+      "btc_regime": 0,
+      "entry": 55,
+      "exit_lookback": 20,
+      "stop_pct": 0.1,
+      "trail_atr": 4.0,
+      "vol_target": 0.6,
+      "vol_window": 42
+    },
+    "queue_order": 2,
+    "scenarios": [
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "base",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 0,
+        "stop_delay_bps": 0.0
+      },
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "delayed-stop",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 1,
+        "stop_delay_bps": 20.0
+      }
+    ],
+    "spec_hash": "57c8b1daad514b4add4c0ba831c75599ce89a5da5944eeba87e7e81051c78264",
+    "strategy_id": "trend_breakout_ls",
+    "timeframe": "4h",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ADAUSDT",
+      "LTCUSDT"
+    ],
+    "version": 1
+  },
+  {
+    "citations": [
+      "User-specified liquidity sweep/reclaim; trading-bot/liquidity_reversal.py"
+    ],
+    "experiment_id": "EXP-103",
+    "feature_sources": {
+      "liquidity_sweep": "ohlcv_proxy",
+      "ohlcv": "recorded"
+    },
+    "hypothesis": "Buying a sweep below a prior 20-bar low that closes back above it, only above EMA200, and shorting the mirror below EMA200, with the stop beyond the wick and a 2R target, may buy dips and sell rips with bounded risk.",
+    "parameters": {
+      "adx_max": 0.0,
+      "allow_short": true,
+      "lookback": 20,
+      "max_hold": 30,
+      "reward_risk": 2.0,
+      "trend_ema": 200
+    },
+    "queue_order": 3,
+    "scenarios": [
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "base",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 0,
+        "stop_delay_bps": 0.0
+      },
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "delayed-stop",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 1,
+        "stop_delay_bps": 20.0
+      }
+    ],
+    "spec_hash": "3cb3373bfdcc99f02247c4274b787d4a90c2c5e2e2017ef09e92ed50794a72b7",
+    "strategy_id": "sweep_reclaim",
+    "timeframe": "4h",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ADAUSDT",
+      "LTCUSDT"
+    ],
+    "version": 1
+  },
+  {
+    "citations": [
+      "Range-fade variant of the user-specified sweep/reclaim idea"
+    ],
+    "experiment_id": "EXP-104",
+    "feature_sources": {
+      "liquidity_sweep": "ohlcv_proxy",
+      "ohlcv": "recorded"
+    },
+    "hypothesis": "The same sweep/reclaim entry inside low-ADX ranges, both directions, may buy range bottoms and sell range tops.",
+    "parameters": {
+      "adx_max": 20.0,
+      "allow_short": true,
+      "lookback": 30,
+      "max_hold": 30,
+      "reward_risk": 1.5,
+      "trend_ema": 0
+    },
+    "queue_order": 4,
+    "scenarios": [
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "base",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 0,
+        "stop_delay_bps": 0.0
+      },
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "delayed-stop",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 1,
+        "stop_delay_bps": 20.0
+      }
+    ],
+    "spec_hash": "a3645216f9841dba1f726664a51a88645cee1377c48c9233d17f9718fcffef62",
+    "strategy_id": "sweep_reclaim",
+    "timeframe": "4h",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ADAUSDT",
+      "LTCUSDT"
+    ],
+    "version": 1
+  },
+  {
+    "citations": [
+      "Diversification across uncorrelated systematic sleeves"
+    ],
+    "experiment_id": "EXP-105",
+    "feature_sources": {
+      "liquidity_sweep": "ohlcv_proxy",
+      "ohlcv": "recorded"
+    },
+    "hypothesis": "A 50/50 blend of the regime-gated breakout and trend-aligned sweep/reclaim may smooth returns because the sleeves trade different market states.",
+    "parameters": {
+      "adx_max": 0.0,
+      "allow_short": true,
+      "atr_period": 14,
+      "btc_regime": 200,
+      "entry": 20,
+      "exit_lookback": 10,
+      "lookback": 20,
+      "max_hold": 30,
+      "reward_risk": 2.0,
+      "stop_pct": 0.1,
+      "trail_atr": 3.0,
+      "trend_ema": 200,
+      "trend_weight": 0.5,
+      "vol_target": 0.6,
+      "vol_window": 42
+    },
+    "queue_order": 5,
+    "scenarios": [
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "base",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 0,
+        "stop_delay_bps": 0.0
+      },
+      {
+        "allocation_fraction": 1.0,
+        "fee_rate": 0.0005,
+        "force_close_on_missing_bar": true,
+        "initial_equity": 200.0,
+        "leverage": 1.0,
+        "liquidation_fee_rate": 0.005,
+        "maintenance_margin_rate": 0.005,
+        "name": "delayed-stop",
+        "slippage_bps": 2.0,
+        "stop_delay_bars": 1,
+        "stop_delay_bps": 20.0
+      }
+    ],
+    "spec_hash": "bf79cf1f9107564a2601efb0ad63e840bdc53daffeb03eee65e50d39004dd17e",
+    "strategy_id": "trend_sweep_blend",
+    "timeframe": "4h",
+    "universe": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ADAUSDT",
+      "LTCUSDT"
+    ],
+    "version": 1
+  },
+  {
+    "experiment_id": "INELIGIBLE-HISTORICAL-DEPTH",
+    "feature_sources": {
+      "force_liquidation_events": "unavailable",
+      "historical_orderbook": "unavailable"
+    },
+    "hypothesis": "Order-book walls and force-liquidation zones cannot be backfilled from OHLCV.",
+    "queue_order": 6,
+    "status": "unavailable"
+  }
+]

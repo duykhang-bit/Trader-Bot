@@ -72,6 +72,91 @@ def _parse_drawdown(value: str | None) -> float | None:
     return float(value)
 
 
+def _round3_hypotheses() -> list[dict[str, Any]]:
+    """Second-generation queue registered after run-002 rejected every round-1 idea.
+
+    run-002 showed the long-only baseline sits flat or loses in falling markets and
+    exits late. These specs add short exposure, faster ATR exits, and the user's
+    sweep-then-reclaim entry. They are frozen before any round-3 result exists.
+    """
+
+    base = ExecutionScenario()
+    stressed = replace(base, name="delayed-stop", stop_delay_bars=1, stop_delay_bps=20.0)
+    trend = {"entry": 20, "exit_lookback": 10, "trail_atr": 3.0, "atr_period": 14,
+             "btc_regime": 200, "vol_window": 42, "vol_target": 0.6, "allow_short": True,
+             "stop_pct": 0.10}
+    sweep = {"lookback": 20, "reward_risk": 2.0, "max_hold": 30, "trend_ema": 200,
+             "adx_max": 0.0, "allow_short": True}
+    sweep_sources = {"ohlcv": SourceKind.RECORDED, "liquidity_sweep": SourceKind.PROXY}
+    specs = [
+        ExperimentSpec(
+            "EXP-101",
+            "A long/short Donchian breakout gated by BTC's EMA200 regime, with a 3-ATR chandelier exit, may profit in falling markets where the long-only baseline cannot.",
+            "trend_breakout_ls", trend, CURRENT_BEST_UNIVERSE, "4h",
+            {"ohlcv": SourceKind.RECORDED}, (base, stressed),
+            ("Donchian channel / Turtle breakout rules; LeBeau chandelier exit",),
+        ),
+        ExperimentSpec(
+            "EXP-102",
+            "An ungated 55/20 long/short Turtle breakout may capture both directions without relying on a BTC regime filter.",
+            "trend_breakout_ls",
+            {**trend, "entry": 55, "exit_lookback": 20, "trail_atr": 4.0, "btc_regime": 0},
+            CURRENT_BEST_UNIVERSE, "4h", {"ohlcv": SourceKind.RECORDED}, (base, stressed),
+            ("Faith (2007), Way of the Turtle: 55-day entry, 20-day exit",),
+        ),
+        ExperimentSpec(
+            "EXP-103",
+            "Buying a sweep below a prior 20-bar low that closes back above it, only above EMA200, and shorting the mirror below EMA200, with the stop beyond the wick and a 2R target, may buy dips and sell rips with bounded risk.",
+            "sweep_reclaim", sweep, CURRENT_BEST_UNIVERSE, "4h", sweep_sources, (base, stressed),
+            ("User-specified liquidity sweep/reclaim; trading-bot/liquidity_reversal.py",),
+        ),
+        ExperimentSpec(
+            "EXP-104",
+            "The same sweep/reclaim entry inside low-ADX ranges, both directions, may buy range bottoms and sell range tops.",
+            "sweep_reclaim",
+            {**sweep, "lookback": 30, "reward_risk": 1.5, "trend_ema": 0, "adx_max": 20.0},
+            CURRENT_BEST_UNIVERSE, "4h", sweep_sources, (base, stressed),
+            ("Range-fade variant of the user-specified sweep/reclaim idea",),
+        ),
+        ExperimentSpec(
+            "EXP-105",
+            "A 50/50 blend of the regime-gated breakout and trend-aligned sweep/reclaim may smooth returns because the sleeves trade different market states.",
+            "trend_sweep_blend",
+            {**{k: v for k, v in trend.items() if k != "stop_pct"}, **sweep, "trend_weight": 0.5,
+             "stop_pct": 0.10},
+            CURRENT_BEST_UNIVERSE, "4h", sweep_sources, (base, stressed),
+            ("Diversification across uncorrelated systematic sleeves",),
+        ),
+    ]
+    rows = []
+    for order, spec in enumerate(specs, start=1):
+        row = spec.to_dict()
+        row["queue_order"] = order
+        row["spec_hash"] = spec.spec_hash
+        rows.append(row)
+    rows.append(
+        {
+            "queue_order": 6,
+            "experiment_id": "INELIGIBLE-HISTORICAL-DEPTH",
+            "status": "unavailable",
+            "hypothesis": "Order-book walls and force-liquidation zones cannot be backfilled from OHLCV.",
+            "feature_sources": {
+                "historical_orderbook": SourceKind.UNAVAILABLE.value,
+                "force_liquidation_events": SourceKind.UNAVAILABLE.value,
+            },
+        }
+    )
+    return rows
+
+
+def _hypotheses_for(name: str | None) -> list[dict[str, Any]]:
+    if name in (None, "round1"):
+        return _default_hypotheses()
+    if name == "round3":
+        return _round3_hypotheses()
+    raise ValueError(f"unknown hypothesis set: {name}")
+
+
 def _default_hypotheses() -> list[dict[str, Any]]:
     base = ExecutionScenario()
     stressed = replace(base, name="delayed-stop", stop_delay_bars=1, stop_delay_bps=20.0)
@@ -509,7 +594,7 @@ def _record_invalid_data_run(
         "invalid_reason": str(error),
     }
     store = ArtifactStore(artifact_root, args.run_id)
-    store.initialize_run(manifest, _default_hypotheses(), _gate_manifest(max_drawdown))
+    store.initialize_run(manifest, _hypotheses_for(getattr(args, "hypothesis_set", None)), _gate_manifest(max_drawdown))
     store.immutable_json("data-integrity.json", integrity)
     store.update_state(
         {
@@ -659,7 +744,7 @@ def command_prepare(args: argparse.Namespace) -> int:
             "multiple_start_policy": "fresh $200 flat accounts; indicators may use pre-start warm-up only",
         }
     )
-    hypotheses = _default_hypotheses()
+    hypotheses = _hypotheses_for(getattr(args, "hypothesis_set", None))
     gate_manifest = _gate_manifest(max_drawdown)
     store = ArtifactStore(artifact_root, args.run_id)
     store.initialize_run(manifest, hypotheses, gate_manifest)
@@ -2265,6 +2350,7 @@ def build_parser() -> argparse.ArgumentParser:
     prepare.add_argument("--start-date", default=DEFAULT_START)
     prepare.add_argument("--offline", action="store_true")
     prepare.add_argument("--include-metrics", action="store_true")
+    prepare.add_argument("--hypothesis-set", choices=("round1", "round3"), default="round1")
     prepare.set_defaults(func=command_prepare)
 
     for name, function in (

@@ -1,0 +1,62 @@
+{
+  "citations": [
+    "Range-fade variant of the user-specified sweep/reclaim idea"
+  ],
+  "experiment_id": "EXP-104",
+  "feature_sources": {
+    "liquidity_sweep": "ohlcv_proxy",
+    "ohlcv": "recorded"
+  },
+  "hypothesis": "The same sweep/reclaim entry inside low-ADX ranges, both directions, may buy range bottoms and sell range tops.",
+  "parameters": {
+    "adx_max": 20.0,
+    "allow_short": true,
+    "lookback": 30,
+    "max_hold": 30,
+    "reward_risk": 1.5,
+    "trend_ema": 0
+  },
+  "scenarios": [
+    {
+      "allocation_fraction": 1.0,
+      "fee_rate": 0.0005,
+      "force_close_on_missing_bar": true,
+      "initial_equity": 200.0,
+      "leverage": 1.0,
+      "liquidation_fee_rate": 0.005,
+      "maintenance_margin_rate": 0.005,
+      "name": "base",
+      "slippage_bps": 2.0,
+      "stop_delay_bars": 0,
+      "stop_delay_bps": 0.0
+    },
+    {
+      "allocation_fraction": 1.0,
+      "fee_rate": 0.0005,
+      "force_close_on_missing_bar": true,
+      "initial_equity": 200.0,
+      "leverage": 1.0,
+      "liquidation_fee_rate": 0.005,
+      "maintenance_margin_rate": 0.005,
+      "name": "delayed-stop",
+      "slippage_bps": 2.0,
+      "stop_delay_bars": 1,
+      "stop_delay_bps": 20.0
+    }
+  ],
+  "strategy_id": "sweep_reclaim",
+  "timeframe": "4h",
+  "universe": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "BNBUSDT",
+    "XRPUSDT",
+    "DOGEUSDT",
+    "LINKUSDT",
+    "AVAXUSDT",
+    "ADAUSDT",
+    "LTCUSDT"
+  ],
+  "version": 1
+}

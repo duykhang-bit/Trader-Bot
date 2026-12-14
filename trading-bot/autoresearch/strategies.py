@@ -275,6 +275,222 @@ def _combined_targets(
     return output
 
 
+def _vol_scale(close: np.ndarray, vol_window: int, vol_target: float, bars_per_year: float) -> np.ndarray:
+    if vol_target <= 0:
+        return np.ones(len(close))
+    returns = pd.Series(close).pct_change()
+    volatility = returns.rolling(vol_window, min_periods=vol_window).std(ddof=0).to_numpy()
+    volatility = volatility * np.sqrt(bars_per_year)
+    return np.nan_to_num(np.clip(vol_target / np.maximum(volatility, 1e-12), 0, 1))
+
+
+def _btc_regime(
+    frames: Mapping[str, pd.DataFrame], common: pd.DatetimeIndex, period: int
+) -> np.ndarray:
+    """+1 when BTC closes above its EMA, -1 below, 0 when the gate is disabled."""
+
+    if period <= 0:
+        return np.zeros(len(common))
+    btc_close = frames["BTCUSDT"].loc[common, "close"].to_numpy(dtype=float)
+    regime = np.where(btc_close > ema(btc_close, period), 1.0, -1.0)
+    regime[:period] = 0.0
+    return regime
+
+
+def _breakout_positions(
+    high: np.ndarray,
+    low: np.ndarray,
+    close: np.ndarray,
+    regime: np.ndarray | None,
+    entry: int,
+    exit_lookback: int,
+    trail_atr: float,
+    atr_period: int,
+    allow_short: bool,
+) -> np.ndarray:
+    """Donchian breakout entry with a chandelier ATR trail, decided on closed bars."""
+
+    average_range = atr(high, low, close, atr_period)
+    position = np.zeros(len(close))
+    state = 0
+    extreme = 0.0
+    warmup = max(entry, exit_lookback, atr_period * 2)
+    for index in range(warmup, len(close)):
+        prior_high = high[index - entry:index].max()
+        prior_low = low[index - entry:index].min()
+        exit_high = high[index - exit_lookback:index].max()
+        exit_low = low[index - exit_lookback:index].min()
+        gate = 0.0 if regime is None else regime[index]
+        if state > 0:
+            extreme = max(extreme, close[index])
+            if close[index] < extreme - trail_atr * average_range[index] or close[index] < exit_low:
+                state = 0
+        elif state < 0:
+            extreme = min(extreme, close[index])
+            if close[index] > extreme + trail_atr * average_range[index] or close[index] > exit_high:
+                state = 0
+        if state == 0:
+            long_ok = regime is None or gate > 0
+            short_ok = allow_short and (regime is None or gate < 0)
+            if close[index] > prior_high and long_ok:
+                state, extreme = 1, close[index]
+            elif close[index] < prior_low and short_ok:
+                state, extreme = -1, close[index]
+        position[index] = state
+    return position
+
+
+def _trend_breakout_ls_targets(
+    frames: Mapping[str, pd.DataFrame], universe: tuple[str, ...], parameters: Mapping[str, Any]
+) -> dict[str, pd.DataFrame]:
+    common = _require_bars(frames, universe)
+    btc_period = int(parameters["btc_regime"])
+    regime = _btc_regime(frames, common, btc_period) if btc_period > 0 else None
+    output: dict[str, pd.DataFrame] = {}
+    for symbol in universe:
+        bars = frames[symbol].loc[common]
+        high = bars["high"].to_numpy(dtype=float)
+        low = bars["low"].to_numpy(dtype=float)
+        close = bars["close"].to_numpy(dtype=float)
+        direction = _breakout_positions(
+            high, low, close, regime,
+            int(parameters["entry"]), int(parameters["exit_lookback"]),
+            float(parameters["trail_atr"]), int(parameters["atr_period"]),
+            bool(parameters["allow_short"]),
+        )
+        size = _vol_scale(
+            close, int(parameters["vol_window"]), float(parameters["vol_target"]),
+            float(parameters.get("bars_per_year", 6 * 365)),
+        )
+        target = direction * size
+        # Keep size fixed for the life of a trade so the simulator does not churn fees.
+        for index in range(1, len(target)):
+            if direction[index] != 0 and direction[index] == direction[index - 1]:
+                target[index] = target[index - 1]
+        output[symbol] = _target_frame(common, target, parameters)
+    return output
+
+
+def _sweep_reclaim_positions(
+    open_: np.ndarray,
+    high: np.ndarray,
+    low: np.ndarray,
+    close: np.ndarray,
+    parameters: Mapping[str, Any],
+    allowed_long: np.ndarray,
+    allowed_short: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Liquidity sweep of a prior extreme followed by a closed-bar reclaim.
+
+    The stop sits beyond the sweep wick and the target is a fixed reward multiple.
+    Exits are evaluated on later bars only, so no decision uses unseen data.
+    """
+
+    lookback = int(parameters["lookback"])
+    reward = float(parameters["reward_risk"])
+    max_hold = int(parameters["max_hold"])
+    buffer = float(parameters.get("stop_buffer_pct", 0.001))
+    max_risk = float(parameters.get("max_risk_pct", 0.08))
+    position = np.zeros(len(close))
+    stops = np.zeros(len(close))
+    takes = np.zeros(len(close))
+    state = 0
+    stop_level = take_level = 0.0
+    held = 0
+    stop_pct = take_pct = 0.0
+    for index in range(lookback, len(close)):
+        if state != 0:
+            held += 1
+            if state > 0:
+                hit = low[index] <= stop_level or high[index] >= take_level
+            else:
+                hit = high[index] >= stop_level or low[index] <= take_level
+            if hit or held >= max_hold:
+                state = 0
+        if state == 0:
+            prior_low = low[index - lookback:index].min()
+            prior_high = high[index - lookback:index].max()
+            if low[index] < prior_low and close[index] > prior_low and allowed_long[index]:
+                candidate_stop = low[index] * (1 - buffer)
+                risk = (close[index] - candidate_stop) / close[index]
+                if 0 < risk <= max_risk:
+                    state, held = 1, 0
+                    stop_level = candidate_stop
+                    take_level = close[index] * (1 + reward * risk)
+                    stop_pct, take_pct = risk, reward * risk
+            elif high[index] > prior_high and close[index] < prior_high and allowed_short[index]:
+                candidate_stop = high[index] * (1 + buffer)
+                risk = (candidate_stop - close[index]) / close[index]
+                if 0 < risk <= max_risk:
+                    state, held = -1, 0
+                    stop_level = candidate_stop
+                    take_level = close[index] * (1 - reward * risk)
+                    stop_pct, take_pct = risk, reward * risk
+        position[index] = state
+        stops[index] = stop_pct if state else 0.0
+        takes[index] = take_pct if state else 0.0
+    return position, stops, takes
+
+
+def _sweep_reclaim_targets(
+    frames: Mapping[str, pd.DataFrame], universe: tuple[str, ...], parameters: Mapping[str, Any]
+) -> dict[str, pd.DataFrame]:
+    common = _require_bars(frames, universe)
+    trend_period = int(parameters["trend_ema"])
+    adx_max = float(parameters["adx_max"])
+    allow_short = bool(parameters["allow_short"])
+    output: dict[str, pd.DataFrame] = {}
+    for symbol in universe:
+        bars = frames[symbol].loc[common]
+        open_ = bars["open"].to_numpy(dtype=float)
+        high = bars["high"].to_numpy(dtype=float)
+        low = bars["low"].to_numpy(dtype=float)
+        close = bars["close"].to_numpy(dtype=float)
+        allowed_long = np.ones(len(close), dtype=bool)
+        allowed_short = np.full(len(close), allow_short, dtype=bool)
+        if trend_period > 0:
+            trend = ema(close, trend_period)
+            allowed_long &= close > trend
+            allowed_short &= close < trend
+            allowed_long[:trend_period] = False
+            allowed_short[:trend_period] = False
+        if adx_max > 0:
+            ranging = adx(high, low, close) < adx_max
+            allowed_long &= ranging
+            allowed_short &= ranging
+        direction, stops, takes = _sweep_reclaim_positions(
+            open_, high, low, close, parameters, allowed_long, allowed_short
+        )
+        result = pd.DataFrame(index=common)
+        result["target"] = direction
+        result["stop_pct"] = stops
+        result["target_pct"] = takes
+        output[symbol] = result
+    return output
+
+
+def _blend_targets(
+    frames: Mapping[str, pd.DataFrame], universe: tuple[str, ...], parameters: Mapping[str, Any]
+) -> dict[str, pd.DataFrame]:
+    """Equal-risk blend of the breakout trend and sweep-reclaim sleeves."""
+
+    trend_keys = ("entry", "exit_lookback", "trail_atr", "atr_period", "btc_regime",
+                  "vol_window", "vol_target", "allow_short")
+    sweep_keys = ("lookback", "reward_risk", "max_hold", "trend_ema", "adx_max", "allow_short")
+    trend = _trend_breakout_ls_targets(frames, universe, {key: parameters[key] for key in trend_keys})
+    sweep = _sweep_reclaim_targets(frames, universe, {key: parameters[key] for key in sweep_keys})
+    weight = float(parameters["trend_weight"])
+    output: dict[str, pd.DataFrame] = {}
+    for symbol in universe:
+        combined = weight * trend[symbol]["target"] + (1 - weight) * sweep[symbol]["target"]
+        result = pd.DataFrame(index=trend[symbol].index)
+        result["target"] = combined.to_numpy(dtype=float)
+        result["stop_pct"] = float(parameters.get("stop_pct", 0.0))
+        result["target_pct"] = 0.0
+        output[symbol] = result
+    return output
+
+
 @dataclass(frozen=True)
 class StrategyTemplate:
     strategy_id: str
@@ -352,6 +568,37 @@ STRATEGY_REGISTRY: dict[str, StrategyTemplate] = {
         },
         _combined_targets,
         "Current-best trend signal plus an allow-listed recorded/proxy filter set.",
+    ),
+    "trend_breakout_ls": StrategyTemplate(
+        "trend_breakout_ls",
+        {"entry": 20, "exit_lookback": 10, "trail_atr": 3.0, "atr_period": 14, "btc_regime": 200,
+         "vol_window": 42, "vol_target": 0.6, "allow_short": True},
+        frozenset({"entry", "exit_lookback", "trail_atr", "atr_period", "btc_regime",
+                   "vol_window", "vol_target", "allow_short", "bars_per_year"}) | _COMMON_RISK_PARAMETERS,
+        {"ohlcv": SourceKind.RECORDED}, _trend_breakout_ls_targets,
+        "Long/short Donchian breakout with chandelier ATR exit and volatility sizing.",
+    ),
+    "sweep_reclaim": StrategyTemplate(
+        "sweep_reclaim",
+        {"lookback": 20, "reward_risk": 2.0, "max_hold": 30, "trend_ema": 200, "adx_max": 0.0,
+         "allow_short": True},
+        frozenset({"lookback", "reward_risk", "max_hold", "trend_ema", "adx_max", "allow_short",
+                   "stop_buffer_pct", "max_risk_pct"}) | _COMMON_RISK_PARAMETERS,
+        {"ohlcv": SourceKind.RECORDED, "liquidity_sweep": SourceKind.PROXY},
+        _sweep_reclaim_targets,
+        "Candle liquidity sweep of a prior extreme plus closed-bar reclaim; wick stop and R-multiple target.",
+    ),
+    "trend_sweep_blend": StrategyTemplate(
+        "trend_sweep_blend",
+        {"entry": 20, "exit_lookback": 10, "trail_atr": 3.0, "atr_period": 14, "btc_regime": 200,
+         "vol_window": 42, "vol_target": 0.6, "allow_short": True, "lookback": 20,
+         "reward_risk": 2.0, "max_hold": 30, "trend_ema": 200, "adx_max": 0.0, "trend_weight": 0.5},
+        frozenset({"entry", "exit_lookback", "trail_atr", "atr_period", "btc_regime", "vol_window",
+                   "vol_target", "allow_short", "lookback", "reward_risk", "max_hold", "trend_ema",
+                   "adx_max", "trend_weight"}) | _COMMON_RISK_PARAMETERS,
+        {"ohlcv": SourceKind.RECORDED, "liquidity_sweep": SourceKind.PROXY},
+        _blend_targets,
+        "Equal blend of the long/short breakout and sweep-reclaim sleeves.",
     ),
 }
 
