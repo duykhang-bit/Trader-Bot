@@ -491,6 +491,47 @@ def _blend_targets(
     return output
 
 
+_TURTLE_KEYS = ("entry", "exit_lookback", "trail_atr", "atr_period", "btc_regime",
+                "vol_window", "vol_target", "allow_short")
+
+
+def _baseline_turtle_combo_targets(
+    frames: Mapping[str, pd.DataFrame], universe: tuple[str, ...], parameters: Mapping[str, Any]
+) -> dict[str, pd.DataFrame]:
+    """Combine the long-only EMA/ADX baseline with the long/short Turtle sleeve.
+
+    mode="switch": BTC above its EMA uses the baseline, below uses the Turtle sleeve.
+    mode="blend": fixed weights on both sleeves at all times.
+    mode="short_overlay": baseline longs plus only the Turtle sleeve's short side.
+    All inputs are closed-bar values, so the combination adds no lookahead.
+    """
+
+    common = _require_bars(frames, universe)
+    baseline = _baseline_targets(
+        frames, universe, {key: parameters[key] for key in CURRENT_BEST_PARAMETERS}
+    )
+    turtle = _trend_breakout_ls_targets(
+        frames, universe, {key: parameters[key] for key in _TURTLE_KEYS}
+    )
+    mode = str(parameters["mode"])
+    weight = float(parameters["baseline_weight"])
+    switch = _btc_regime(frames, common, int(parameters["switch_ema"]))
+    output: dict[str, pd.DataFrame] = {}
+    for symbol in universe:
+        base = baseline[symbol]["target"].to_numpy(dtype=float)
+        sleeve = turtle[symbol]["target"].to_numpy(dtype=float)
+        if mode == "switch":
+            target = np.where(switch > 0, base, np.where(switch < 0, sleeve, 0.0))
+        elif mode == "blend":
+            target = weight * base + (1 - weight) * sleeve
+        elif mode == "short_overlay":
+            target = weight * base + (1 - weight) * np.minimum(sleeve, 0.0)
+        else:
+            raise StrategyCompileError(f"unsupported combo mode: {mode}")
+        output[symbol] = _target_frame(common, target, parameters)
+    return output
+
+
 @dataclass(frozen=True)
 class StrategyTemplate:
     strategy_id: str
@@ -599,6 +640,17 @@ STRATEGY_REGISTRY: dict[str, StrategyTemplate] = {
         {"ohlcv": SourceKind.RECORDED, "liquidity_sweep": SourceKind.PROXY},
         _blend_targets,
         "Equal blend of the long/short breakout and sweep-reclaim sleeves.",
+    ),
+    "baseline_turtle_combo": StrategyTemplate(
+        "baseline_turtle_combo",
+        {**CURRENT_BEST_PARAMETERS, "entry": 55, "exit_lookback": 20, "trail_atr": 4.0,
+         "atr_period": 14, "btc_regime": 0, "vol_window": 42, "vol_target": 0.6,
+         "allow_short": True, "mode": "switch", "baseline_weight": 0.5, "switch_ema": 200},
+        frozenset(CURRENT_BEST_PARAMETERS) | frozenset(_TURTLE_KEYS) | frozenset({
+            "mode", "baseline_weight", "switch_ema", "bars_per_year"
+        }) | _COMMON_RISK_PARAMETERS,
+        {"ohlcv": SourceKind.RECORDED}, _baseline_turtle_combo_targets,
+        "Current-best long-only trend combined with the long/short 55/20 Turtle sleeve.",
     ),
 }
 

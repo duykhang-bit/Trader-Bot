@@ -149,11 +149,64 @@ def _round3_hypotheses() -> list[dict[str, Any]]:
     return rows
 
 
+def _round4_hypotheses() -> list[dict[str, Any]]:
+    """Combine the bull-market baseline with the bear-resilient EXP-102 Turtle sleeve.
+
+    Registered after run-003: the baseline earned most in the rising train period,
+    while the 55/20 long/short Turtle earned most in the falling validation period.
+    Validation is no longer an untouched selection set; the reports disclose this.
+    """
+
+    base = ExecutionScenario()
+    stressed = replace(base, name="delayed-stop", stop_delay_bars=1, stop_delay_bps=20.0)
+    combo = {**current_best_spec().parameters, "entry": 55, "exit_lookback": 20,
+             "trail_atr": 4.0, "atr_period": 14, "btc_regime": 0, "vol_window": 42,
+             "vol_target": 0.6, "allow_short": True, "switch_ema": 200,
+             "baseline_weight": 0.5, "stop_pct": 0.10}
+    sources = {"ohlcv": SourceKind.RECORDED}
+    cite = ("run-003 EXP-102 and trading-bot/strategy_lab.py:strat_ema_adx_btc",)
+    specs = [
+        ExperimentSpec(
+            "EXP-201",
+            "Regime switch: use the current-best long trend while BTC is above EMA200 and the 55/20 long/short Turtle below it.",
+            "baseline_turtle_combo", {**combo, "mode": "switch"},
+            CURRENT_BEST_UNIVERSE, "4h", sources, (base, stressed), cite,
+        ),
+        ExperimentSpec(
+            "EXP-202",
+            "A fixed 50/50 blend of the current-best and the 55/20 Turtle may keep bull profits while the Turtle cushions bear markets.",
+            "baseline_turtle_combo", {**combo, "mode": "blend"},
+            CURRENT_BEST_UNIVERSE, "4h", sources, (base, stressed), cite,
+        ),
+        ExperimentSpec(
+            "EXP-203",
+            "Keep the current-best longs at two-thirds weight and add only the Turtle's short side at one-third weight, so falling markets can earn instead of sitting flat.",
+            "baseline_turtle_combo", {**combo, "mode": "short_overlay", "baseline_weight": 0.67},
+            CURRENT_BEST_UNIVERSE, "4h", sources, (base, stressed), cite,
+        ),
+        ExperimentSpec(
+            "EXP-204",
+            "A 70/30 baseline-weighted blend may retain more of the bull-market baseline return while adding Turtle diversification.",
+            "baseline_turtle_combo", {**combo, "mode": "blend", "baseline_weight": 0.7},
+            CURRENT_BEST_UNIVERSE, "4h", sources, (base, stressed), cite,
+        ),
+    ]
+    rows = []
+    for order, spec in enumerate(specs, start=1):
+        row = spec.to_dict()
+        row["queue_order"] = order
+        row["spec_hash"] = spec.spec_hash
+        rows.append(row)
+    return rows
+
+
 def _hypotheses_for(name: str | None) -> list[dict[str, Any]]:
     if name in (None, "round1"):
         return _default_hypotheses()
     if name == "round3":
         return _round3_hypotheses()
+    if name == "round4":
+        return _round4_hypotheses()
     raise ValueError(f"unknown hypothesis set: {name}")
 
 
@@ -2350,7 +2403,7 @@ def build_parser() -> argparse.ArgumentParser:
     prepare.add_argument("--start-date", default=DEFAULT_START)
     prepare.add_argument("--offline", action="store_true")
     prepare.add_argument("--include-metrics", action="store_true")
-    prepare.add_argument("--hypothesis-set", choices=("round1", "round3"), default="round1")
+    prepare.add_argument("--hypothesis-set", choices=("round1", "round3", "round4"), default="round1")
     prepare.set_defaults(func=command_prepare)
 
     for name, function in (
