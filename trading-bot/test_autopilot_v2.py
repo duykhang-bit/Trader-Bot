@@ -133,9 +133,10 @@ class V2Test(unittest.TestCase):
         self.assertIsNone(self.pos("BTCUSDT"))
         self.assertIn("trailing", self.svc.snapshot()["closed"][-1]["reason"])
 
-    def test_flip_long_to_short(self):
+    def test_flip_long_to_short_after_profit(self):
         self.sig["BTCUSDT"] = 1
         self.svc.run_once()
+        self.ex.prices["BTCUSDT"] = 105.0
         self.sig["BTCUSDT"] = -1
         self.next_bar()
         self.svc.run_once()
@@ -157,9 +158,57 @@ class V2Test(unittest.TestCase):
         self.svc.run_once()
         self.assertEqual(self.svc.snapshot()["blocked"], {})
         self.sig["XRPUSDT"] = -1
+        for _ in range(ap2.LOSS_COOLDOWN_BARS - 2):   # vẫn trong 6 nến nghỉ sau lệnh lỗ
+            self.next_bar()
+            self.svc.run_once()
+            self.assertIsNone(self.pos("XRPUSDT"))
         self.next_bar()
         self.svc.run_once()
         self.assertEqual(self.pos("XRPUSDT")["side"], -1)
+
+    def test_hold_while_trend_intact_even_if_adx_drops(self):
+        self.sig["SOLUSDT"] = -1
+        self.svc.run_once()
+        self.sig["SOLUSDT"] = 0                      # ADX tụt: không còn tín hiệu VÀO
+        self.info["SOLUSDT"]["keep"] = -1            # nhưng EMA + BTC vẫn giảm → GIỮ
+        self.next_bar()
+        self.svc.run_once()
+        self.assertEqual(self.pos("SOLUSDT")["side"], -1)
+        self.info["SOLUSDT"]["keep"] = 0             # xu hướng đảo → đóng
+        self.next_bar()
+        self.svc.run_once()
+        self.assertIsNone(self.pos("SOLUSDT"))
+        self.assertEqual(self.svc.snapshot()["closed"][-1]["reason"], "xu hướng đảo")
+
+    def test_loss_cooldown_six_bars_then_reenter(self):
+        self.sig["ADAUSDT"] = 1
+        self.svc.run_once()
+        self.ex.prices["ADAUSDT"] = 97.0             # đóng lỗ do xu hướng đảo
+        self.info["ADAUSDT"]["keep"] = 0
+        self.sig["ADAUSDT"] = 0
+        self.next_bar()
+        self.svc.run_once()
+        self.assertIsNone(self.pos("ADAUSDT"))
+        self.info["ADAUSDT"].pop("keep")
+        self.sig["ADAUSDT"] = 1
+        self.ex.prices["ADAUSDT"] = 100.0
+        for _ in range(ap2.LOSS_COOLDOWN_BARS - 1):
+            self.next_bar()
+            self.svc.run_once()
+            self.assertIsNone(self.pos("ADAUSDT"))
+        self.next_bar()
+        self.svc.run_once()
+        self.assertEqual(self.pos("ADAUSDT")["side"], 1)
+
+    def test_profit_close_has_no_cooldown(self):
+        self.sig["BNBUSDT"] = 1
+        self.svc.run_once()
+        self.ex.prices["BNBUSDT"] = 110.0
+        self.sig["BNBUSDT"] = 0
+        self.next_bar()
+        self.svc.run_once()
+        self.assertIsNone(self.pos("BNBUSDT"))
+        self.assertEqual(self.svc.snapshot()["cool_until"], {})
 
     def test_real_uses_callbacks(self):
         self.svc.set_config(mode="REAL", confirm=True, real_capital=200)

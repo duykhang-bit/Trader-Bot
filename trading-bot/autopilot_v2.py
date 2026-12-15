@@ -5,7 +5,10 @@ Khớp với autopilot_v2_dd_research.py (sizing "risk", cap 0.5):
   (EMA50 < EMA200, ADX > 20, BTC dưới EMA200). Tín hiệu tính trên nến 4h ĐÃ ĐÓNG.
 - SL ban đầu cách giá vào 4×ATR (tối đa 18%). Mỗi nến 4h, SL dời theo giá: 3×ATR
   dưới đỉnh nến (LONG) hoặc trên đáy nến (SHORT), chỉ dời theo hướng có lợi.
-- Mất tín hiệu thì đóng. Dính SL thì chờ tín hiệu chiều đó tắt rồi bật lại mới vào lại.
+- Vào lệnh cần ADX > 20. Đã vào thì GIỮ tới khi EMA đảo chiều hoặc BTC đổi phe (ADX tụt
+  dưới 20 không còn làm đóng lệnh: backtest cho thấy kiểu thoát đó gây phần lớn lệnh lỗ).
+- Dính SL thì chờ tín hiệu chiều đó tắt rồi bật lại mới vào lại. Lệnh lỗ xong, coin nghỉ
+  6 nến 4h (1 ngày) mới được vào lại (autopilot_v2_loss_research.py).
 - Khối lượng: lệnh dính SL mất đúng risk_pct vốn (mặc định 1%); giá trị lệnh tối đa
   50% vốn mỗi coin. Đòn bẩy sàn cố định 5x, chỉ để giảm ký quỹ; rủi ro do risk_pct quyết định.
 - Mặc định PAPER. REAL chỉ chạy khi người dùng bật + xác nhận.
@@ -32,18 +35,21 @@ KLINE_LIMIT = 1000
 MIN_BARS = 400
 FAST, SLOW, ADX_MIN, BTC_MA = 50, 200, 20.0, 200
 STOP_ATR, TRAIL_ATR = 4.0, 3.0
+LOSS_COOLDOWN_BARS = 6
 LEVERAGE = 5
 MAX_STOP_DIST = 0.9 / LEVERAGE      # SL luôn trước giá thanh lý
 NOTIONAL_CAP = 0.5                  # giá trị lệnh tối đa / vốn, mỗi coin
 RISK_CHOICES = (0.005, 0.01, 0.015)
 # autopilot_v2_dd_research.py, TEST 07/2025–11/2026 (BTC −47%), $200
+# autopilot_v2_loss_research.py (hold + cooldown 6), TEST 07/2025–11/2026 (BTC −47%), $200
 BACKTEST = {"period": "07/2025–11/2026", "capital": 200, "knob": "risk", "rows": [
-    {"risk": 0.5, "ret": 32.8, "dd": 14.2}, {"risk": 1.0, "ret": 68.2, "dd": 26.8},
-    {"risk": 1.5, "ret": 99.5, "dd": 37.9}]}
+    {"risk": 0.5, "ret": 43.3, "dd": 12.6}, {"risk": 1.0, "ret": 95.5, "dd": 23.9},
+    {"risk": 1.5, "ret": 149.2, "dd": 34.0}]}
 
 
 def signals(frames):
-    """frames: {symbol: DataFrame nến đã đóng, cùng index}. Trả về (sig, bar_info)."""
+    """frames: {symbol: DataFrame nến đã đóng, cùng index}.
+    Trả về (sig, info): sig = tín hiệu VÀO (1/-1/0); info[s]["keep"] = chiều được GIỮ."""
     btc = frames["BTCUSDT"]["close"].to_numpy(float)
     btc_up = btc[-1] > lab.ema(btc, BTC_MA)[-1]
     btc_dn = btc[-1] < lab.ema(btc, BTC_MA)[-1]
@@ -53,8 +59,9 @@ def signals(frames):
         fast, slow = lab.ema(c, FAST)[-1], lab.ema(c, SLOW)[-1]
         strong = lab.adx(h, l, c)[-1] > ADX_MIN
         atr = float(lab.atr(h, l, c)[-1])
-        sig[s] = 1 if (fast > slow and strong and btc_up) else (-1 if (fast < slow and strong and btc_dn) else 0)
-        info[s] = {"high": float(h[-1]), "low": float(l[-1]), "close": float(c[-1]), "atr": atr}
+        keep = 1 if (fast > slow and btc_up) else (-1 if (fast < slow and btc_dn) else 0)
+        sig[s] = keep if strong else 0
+        info[s] = {"high": float(h[-1]), "low": float(l[-1]), "close": float(c[-1]), "atr": atr, "keep": keep}
     return sig, info
 
 
@@ -73,7 +80,7 @@ class AutoPilotV2Service:
         self._thread = None
         self.universe = UNIVERSE
         self._data = {"enabled": False, "mode": "PAPER", "paper_capital": 200.0, "paper_cash": 200.0,
-                      "real_capital": 0.0, "risk_pct": 0.01, "leverage": LEVERAGE, "blocked": {},
+                      "real_capital": 0.0, "risk_pct": 0.01, "leverage": LEVERAGE, "blocked": {}, "cool_until": {},
                       "positions": {}, "closed": [], "events": [], "equity": [],
                       "last_bar": 0, "last_signal": {}, "updated_at": 0.0, "error": ""}
         self._load()
@@ -240,8 +247,8 @@ class AutoPilotV2Service:
         # 1) vị thế đang giữ: mất tín hiệu → đóng; còn → dời SL theo nến vừa đóng
         for s, p in held.items():
             side, px, bi = p["side"], prices[s], info[s]
-            if sig.get(s, 0) != side:
-                self._close(s, p, px, mode, reason="tín hiệu tắt")
+            if bi.get("keep", sig.get(s, 0)) != side:
+                self._close(s, p, px, mode, reason="xu hướng đảo", loss_bar=bar)
                 continue
             if p.get("bar", 0) >= bar:
                 continue
@@ -250,7 +257,7 @@ class AutoPilotV2Service:
             if abs(new - p["stop"]) / p["stop"] < 0.001:
                 continue
             if (side > 0 and px <= new) or (side < 0 and px >= new):
-                self._close(s, p, px, mode, reason="trailing (giá đã qua SL mới)")
+                self._close(s, p, px, mode, reason="trailing (giá đã qua SL mới)", loss_bar=bar)
                 with self._lock:
                     self._data["blocked"][s] = side
                 continue
@@ -259,6 +266,8 @@ class AutoPilotV2Service:
         with self._lock:
             self._data["blocked"] = {s: b for s, b in self._data["blocked"].items() if sig.get(s, 0) == b}
             blocked = dict(self._data["blocked"])
+            cool = {k: v for k, v in self._data["cool_until"].items() if v > bar}
+            self._data["cool_until"] = cool
             risk = float(self._data["risk_pct"])
             base = self._equity_paper(prices) if mode == "PAPER" else self._data["real_capital"]
         # 3) vào lệnh mới
@@ -266,7 +275,7 @@ class AutoPilotV2Service:
             want = sig.get(s, 0)
             with self._lock:
                 already = s in self._data["positions"]
-            if not want or already or blocked.get(s) == want or prices[s] <= 0 or base <= 0:
+            if not want or already or blocked.get(s) == want or s in cool or prices[s] <= 0 or base <= 0:
                 continue
             dist = min(STOP_ATR * info[s]["atr"] / prices[s], MAX_STOP_DIST)
             if dist <= 0:
@@ -316,6 +325,12 @@ class AutoPilotV2Service:
             else:
                 self._event("skip", f"REAL {symbol} không vào: {res.get('error', 'lỗi')}")
 
+    def _cooldown(self, symbol, loss_bar=None):
+        """Lệnh lỗ → coin nghỉ LOSS_COOLDOWN_BARS nến tính từ nến xảy ra lỗ (gọi trong lock)."""
+        if loss_bar is None:  # SL chạm giữa nến: nến đang chạy
+            loss_bar = (int(self._now() * 1000) // BAR_MS) * BAR_MS
+        self._data["cool_until"][symbol] = int(loss_bar) + LOSS_COOLDOWN_BARS * BAR_MS
+
     def _move_stop(self, symbol, pos, new, mode):
         if mode == "PAPER":
             with self._lock:
@@ -332,7 +347,7 @@ class AutoPilotV2Service:
             elif not res.get("ok"):
                 self._event("error", f"REAL {symbol} dời SL lỗi: {res.get('error')}")
 
-    def _close(self, symbol, pos, price, mode, reason="signal"):
+    def _close(self, symbol, pos, price, mode, reason="signal", loss_bar=None):
         side = pos["side"]
         if mode == "PAPER":
             fill = price * (1 - side * SLIP)
@@ -343,6 +358,8 @@ class AutoPilotV2Service:
                 if self._data["positions"].pop(symbol, None) is None:
                     return
                 self._data["paper_cash"] += gross - fee
+                if pnl < 0:
+                    self._cooldown(symbol, loss_bar)
                 self._data["closed"] = (self._data["closed"] + [{
                     "symbol": symbol, "side": side, "mode": "PAPER", "entry": pos["entry"], "exit": fill,
                     "pnl": round(pnl, 4), "opened_at": pos["opened_at"], "closed_at": self._now(),
@@ -355,6 +372,8 @@ class AutoPilotV2Service:
                 exitp = _f(res.get("exit"), price)
                 pnl = side * (exitp - pos["entry"]) * pos["qty"] - (exitp + pos["entry"]) * pos["qty"] * FEE
                 self._data["positions"].pop(symbol, None)
+                if pnl < 0:
+                    self._cooldown(symbol, loss_bar)
                 self._data["closed"] = (self._data["closed"] + [{
                     "symbol": symbol, "side": side, "mode": "REAL", "entry": pos["entry"], "exit": exitp,
                     "pnl": round(pnl, 4), "opened_at": pos["opened_at"], "closed_at": self._now(),
@@ -378,6 +397,8 @@ class AutoPilotV2Service:
                 with self._lock:
                     self._data["positions"].pop(s, None)
                     self._data["blocked"][s] = p["side"]
+                    if p["side"] * (p.get("stop", p["entry"]) - p["entry"]) < 0:  # SL chưa qua hòa vốn → lỗ
+                        self._cooldown(s)
                     self._data["closed"] = (self._data["closed"] + [{
                         "symbol": s, "side": p["side"], "mode": "REAL", "entry": p["entry"], "exit": 0.0,
                         "pnl": 0.0, "opened_at": p["opened_at"], "closed_at": self._now(),

@@ -536,8 +536,8 @@ const AP={
       note:'Đòn bẩy cao hơn 4x lời giảm, sụt vốn rất sâu; trên 7x là cháy. Quá khứ không đảm bảo tương lai.',
       hint:'Đổi chế độ / đòn bẩy chỉ khi AutoPilot không có vị thế. Tắt thì vị thế đang mở vẫn giữ SL.'},
   v2:{url:'/api/autopilot-v2/config',knob:'risk_pct',lbl:'Rủi ro mỗi lệnh',opts:[0.005,0.01,0.015],fmt:v=>(v*100).toFixed(1).replace('.0','')+'%',bt:'risk',
-      desc:'EMA50/200 + ADX&gt;20 + BTC trên/dưới EMA200 · nến 4h · LONG+SHORT · SL 4×ATR, trailing 3×ATR · lệnh dính SL mất đúng % vốn đã chọn',
-      note:'Rủi ro 1%/lệnh: lời gần bằng v1 3x nhưng sụt chỉ khoảng một nửa. Quá khứ không đảm bảo tương lai.',
+      desc:'EMA50/200 + ADX&gt;20 + BTC trên/dưới EMA200 · nến 4h · LONG+SHORT · SL 4×ATR, trailing 3×ATR · lệnh dính SL mất đúng % vốn đã chọn · giữ lệnh tới khi xu hướng đảo · lỗ xong coin nghỉ 1 ngày',
+      note:'Rủi ro 1%/lệnh: lời hơn v1 3x, sụt chưa tới một nửa. Quá khứ không đảm bảo tương lai.',
       hint:'Đòn bẩy sàn cố định 5x chỉ để giảm ký quỹ; rủi ro do % mỗi lệnh quyết định. Đổi chế độ chỉ khi không có vị thế. Tắt thì vị thế vẫn giữ SL.'}};
 function apCfg(){return AP[apVer]}
 function renderAutopilot(a,ver){
@@ -578,7 +578,7 @@ function renderAutopilot(a,ver){
 }
 let apPer='day';
 const AP_EXP={v1:{3:{d:0.28,m:8.5,up:'6/17'},1:{d:0.11,m:3.5,up:'6/17'},2:{d:0.21,m:6.5,up:'6/17'},4:{d:0.29,m:9,up:'6/17'},5:{d:0.26,m:7.9,up:'6/17'}},
-  v2:{0.005:{d:0.13,m:3.9,up:'8/17'},0.01:{d:0.26,m:8.0,up:'8/17'},0.015:{d:0.38,m:11.7,up:'8/17'}}};
+  v2:{0.005:{d:0.17,m:5.1,up:'9/17'},0.01:{d:0.37,m:11.2,up:'9/17'},0.015:{d:0.58,m:17.5,up:'8/17'}}};
 function renderApPeriods(a){
   if(!a||!a.available)return;
   const rows=(apPer==='day'?a.by_day:a.by_month)||[];
