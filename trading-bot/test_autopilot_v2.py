@@ -291,6 +291,37 @@ class V2Test(unittest.TestCase):
         self.assertEqual(self.pos("SOLUSDT")["units"], 1)
         self.assertEqual(self.calls["move"], [("SOLUSDT", 97.5)])
 
+    def test_open_risk_cap_limits_new_entries(self):
+        self.svc.set_config(risk_pct=0.015)                       # ~1.5% mỗi lệnh → trần 12% vừa 8 lệnh
+        self.sig.update({s: 1 for s in SYMS})
+        self.svc.run_once()
+        snap = self.svc.snapshot()
+        self.assertEqual(len(snap["positions"]), 8)
+        self.assertTrue(any("rủi ro mở" in e["msg"] for e in snap["events"]))
+        with self.svc._lock:
+            heat = self.svc._open_risk(self.ex.prices, 200.0)
+        self.assertLessEqual(heat, ap2.MAX_OPEN_RISK + 1e-9)
+
+    def test_open_risk_cap_blocks_pyramid_add(self):
+        self.svc.set_config(risk_pct=0.015)
+        self.sig.update({s: 1 for s in SYMS[:8]})               # 8 lệnh ≈ 12% rủi ro mở (sát trần)
+        self.svc.run_once()
+        self.info["BTCUSDT"].update(close=103.0, high=103.5)    # đủ điều kiện nhồi
+        self.ex.prices["BTCUSDT"] = 103.0
+        self.next_bar()
+        self.svc.run_once()
+        # nhồi thêm 1.5% sẽ vượt 12% → không nhồi, chỉ trailing
+        self.assertEqual(self.pos("BTCUSDT")["units"], 1)
+
+    def test_stop_in_profit_counts_zero_open_risk(self):
+        self.sig["BTCUSDT"] = 1
+        self.svc.run_once()
+        with self.svc._lock:
+            self.svc._data["positions"]["BTCUSDT"]["stop"] = 101.0   # SL đã qua giá vào
+            heat = self.svc._open_risk({"BTCUSDT": 105.0}, 200.0)
+        p = self.pos("BTCUSDT")
+        self.assertAlmostEqual(heat, p["qty"] * 4.0 / 200.0)            # chỉ phần lời có thể trả lại
+
     def test_real_uses_callbacks(self):
         self.svc.set_config(mode="REAL", confirm=True, real_capital=200)
         self.sig["ETHUSDT"] = -1

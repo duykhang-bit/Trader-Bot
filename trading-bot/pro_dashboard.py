@@ -537,7 +537,7 @@ const AP={
       note:'Đòn bẩy cao hơn 4x lời giảm, sụt vốn rất sâu; trên 7x là cháy. Quá khứ không đảm bảo tương lai.',
       hint:'Đổi chế độ / đòn bẩy chỉ khi AutoPilot không có vị thế. Tắt thì vị thế đang mở vẫn giữ SL.'},
   v2:{url:'/api/autopilot-v2/config',knob:'risk_pct',lbl:'Rủi ro mỗi lệnh',opts:[0.005,0.006,0.008,0.01,0.015],fmt:v=>(v*100).toFixed(1).replace('.0','')+'%',bt:'risk',
-      desc:'EMA50/200 + ADX&gt;20 + BTC trên/dưới EMA200 · nến 4h · LONG+SHORT · SL 4×ATR, trailing 3×ATR · lệnh dính SL mất đúng % vốn đã chọn · giữ lệnh tới khi xu hướng đảo · lỗ xong coin nghỉ 1 ngày · nhồi 1 lần khi lời thêm 1×ATR, SL cả lệnh kéo lên',
+      desc:'EMA50/200 + ADX&gt;20 + BTC trên/dưới EMA200 · nến 4h · LONG+SHORT · SL 4×ATR, trailing 3×ATR · lệnh dính SL mất đúng % vốn đã chọn · giữ lệnh tới khi xu hướng đảo · lỗ xong coin nghỉ 1 ngày · nhồi 1 lần khi lời thêm 1×ATR, SL cả lệnh kéo lên · tổng rủi ro mở tối đa 12% vốn',
       note:'Nhồi lệnh: cùng mức sụt thì lời hơn không nhồi. Rủi ro càng cao lời càng nhiều nhưng sụt càng sâu. Quá khứ không đảm bảo tương lai.',
       hint:'Đòn bẩy sàn cố định 5x chỉ để giảm ký quỹ; rủi ro do % mỗi lệnh quyết định. Đổi chế độ chỉ khi không có vị thế. Tắt thì vị thế vẫn giữ SL.'}};
 function apCfg(){return AP[apVer]}

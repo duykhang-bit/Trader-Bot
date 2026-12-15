@@ -14,6 +14,9 @@ Khớp với autopilot_v2_dd_research.py (sizing "risk", cap 0.5):
 - Nhồi lệnh (pyramid, bật mặc định): lệnh đang lời thêm ADD_ATR×ATR (tính từ lần vào gần nhất,
   giá đóng nến) thì vào thêm 1 phần cùng cỡ rủi ro, tối đa MAX_UNITS phần; SL cả lệnh kéo về
   giá vào thêm − 4×ATR (không bao giờ nới). autopilot_v4_research.py: chọn trên TRAIN.
+- Trần rủi ro mở (MAX_OPEN_RISK = 12% vốn): tổng tiền mất nếu MỌI SL cùng bị chạm. Lệnh mới
+  hoặc lệnh nhồi làm vượt trần thì bỏ qua. Backtest có lúc rủi ro mở lên 27%; trần này đứng đầu
+  TRAIN trong autopilot_v5_dd_research.py và giữ lợi nhuận TEST gần như nguyên.
 - Mặc định PAPER. REAL chỉ chạy khi người dùng bật + xác nhận.
 """
 from __future__ import annotations
@@ -40,6 +43,7 @@ FAST, SLOW, ADX_MIN, BTC_MA = 50, 200, 20.0, 200
 STOP_ATR, TRAIL_ATR = 4.0, 3.0
 LOSS_COOLDOWN_BARS = 6
 ADD_ATR, MAX_UNITS = 1.0, 2
+MAX_OPEN_RISK = 0.12
 LEVERAGE = 5
 MAX_STOP_DIST = 0.9 / LEVERAGE      # SL luôn trước giá thanh lý
 NOTIONAL_CAP = 0.5                  # giá trị lệnh tối đa / vốn, mỗi coin
@@ -139,6 +143,7 @@ class AutoPilotV2Service:
         bt["rows"] = BACKTEST["pyramid" if d.get("pyramid") else "flat"]
         d["backtest"] = bt
         d["version"] = "v2"
+        d["max_open_risk"] = MAX_OPEN_RISK
         return d
 
     def set_config(self, *, enabled=None, mode=None, real_capital=None, paper_capital=None, risk_pct=None,
@@ -217,6 +222,18 @@ class AutoPilotV2Service:
     def _price(self, symbol):
         return _f(self.exchange.get_ticker_price(symbol))
 
+    def _open_risk(self, prices, base, extra=None):
+        """Tổng lỗ (tỷ lệ vốn) nếu mọi SL bị chạm từ giá hiện tại. extra = {symbol: vị thế thử}."""
+        if base <= 0:
+            return 1.0
+        book = dict(self._data["positions"])
+        book.update(extra or {})
+        total = 0.0
+        for s, p in book.items():
+            px = prices.get(s) or p["entry"]
+            total += p["qty"] * max(0.0, p["side"] * (px - p["stop"]))
+        return total / base
+
     def _equity_paper(self, prices):
         eq = self._data["paper_cash"]
         for s, p in self._data["positions"].items():
@@ -282,7 +299,13 @@ class AutoPilotV2Service:
                 with_add = max(new, add_stop) if side > 0 else min(new, add_stop)
                 if not ((side > 0 and px <= with_add) or (side < 0 and px >= with_add)):
                     notional = min(risk_now / dist, NOTIONAL_CAP) * base_now
-                    if self._add(s, p, notional, px, with_add, mode, bi["close"]):
+                    trial = {**p, "qty": p["qty"] + notional / px, "stop": with_add}
+                    with self._lock:
+                        heat = self._open_risk(prices, base_now, {s: trial})
+                    if heat > MAX_OPEN_RISK:
+                        with self._lock:
+                            self._event("skip", f"Nhồi {s} bỏ qua: rủi ro mở {heat*100:.1f}% > trần {MAX_OPEN_RISK*100:.0f}%")
+                    elif self._add(s, p, notional, px, with_add, mode, bi["close"]):
                         continue
                 # không nhồi được → chỉ dời SL theo trailing như bình thường
             if abs(new - p["stop"]) / p["stop"] < 0.001:
@@ -312,6 +335,14 @@ class AutoPilotV2Service:
             if dist <= 0:
                 continue
             notional = min(risk / dist, NOTIONAL_CAP) * base
+            trial = {"side": want, "qty": notional / prices[s], "entry": prices[s],
+                     "stop": prices[s] * (1 - want * dist)}
+            with self._lock:
+                heat = self._open_risk(prices, base, {s: trial})
+            if heat > MAX_OPEN_RISK:
+                with self._lock:
+                    self._event("skip", f"{s} bỏ qua: rủi ro mở {heat*100:.1f}% > trần {MAX_OPEN_RISK*100:.0f}%")
+                continue
             self._open(s, want, notional, prices[s], dist, mode, bar)
         with self._lock:
             self._data["last_bar"] = bar
