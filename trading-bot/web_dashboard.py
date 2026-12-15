@@ -1580,6 +1580,17 @@ def _get_autopilot_safe(key="_autopilot_service"):
             return {"available": False}
         snap = service.snapshot()
         snap["available"] = True
+        # Lời/lỗ đã chốt theo ngày & tháng (giờ VN, UTC+7), tính trên toàn bộ lịch sử
+        days, months = {}, {}
+        for c in snap.get("closed", []):
+            t = datetime.utcfromtimestamp(float(c.get("closed_at") or 0) + 7 * 3600)
+            for bucket, key in ((days, t.strftime("%Y-%m-%d")), (months, t.strftime("%Y-%m"))):
+                row = bucket.setdefault(key, {"key": key, "pnl": 0.0, "trades": 0, "wins": 0})
+                row["pnl"] += float(c.get("pnl") or 0)
+                row["trades"] += 1
+                row["wins"] += 1 if float(c.get("pnl") or 0) > 0 else 0
+        snap["by_day"] = [dict(r, pnl=round(r["pnl"], 2)) for r in sorted(days.values(), key=lambda r: r["key"], reverse=True)[:14]]
+        snap["by_month"] = [dict(r, pnl=round(r["pnl"], 2)) for r in sorted(months.values(), key=lambda r: r["key"], reverse=True)[:12]]
         # Lịch sử dài chỉ cần phần cuối cho UI (poll 5s)
         snap["closed"] = snap.get("closed", [])[-50:]
         snap["events"] = snap.get("events", [])[-40:]
