@@ -8947,6 +8947,49 @@ if __name__ == "__main__":
         except Exception as exc:
             return {"ok": False, "error": str(exc)[:200]}
 
+    def _ap2_add(symbol, side, notional, lev, pos, new_stop):
+        """Nhồi lệnh: vào thêm CÙNG CHIỀU trên coin AutoPilot đang giữ, rồi đặt lại SL cho cả lệnh."""
+        try:
+            if not _ap_runtime_on():
+                return {"ok": False, "error": "Bot đang Pause"}
+            amt = _ap_owned_amt(symbol, pos)
+            sign = 1 if side == "LONG" else -1
+            if not amt or amt * sign <= 0:
+                return {"ok": False, "error": "không thấy đúng vị thế AutoPilot trên sàn"}
+            margin = notional / lev
+            available = float(exchange.get_account_balance() or 0)
+            if margin > available * 0.90:
+                return {"ok": False, "error": f"Không đủ tiền: ký quỹ ${margin:.2f} > 90% khả dụng ${available:.2f}"}
+            price = float(exchange.get_ticker_price(symbol) or 0)
+            from qty_utils import calc_qty_precise
+            qty, _ = calc_qty_precise(exchange, symbol, margin, lev, price)
+            if qty <= 0 or qty * price < 5 or qty * price > notional * 1.10:
+                return {"ok": False, "error": f"Khối lượng nhồi ${qty*price:.2f} không khớp ${notional:.2f}"}
+            order_side, exit_side = ("BUY", "SELL") if side == "LONG" else ("SELL", "BUY")
+            cid = f"apa_{int(time.time()*1000):x}"[:36]
+            with lock:
+                state.setdefault("autopilot_pending_symbols", {})[symbol] = time.time()
+            placed = _place_entry_order_safely(exchange, symbol, order_side, qty, order_type="MARKET",
+                                               client_order_id=cid, submit_guard=_ap_runtime_on,
+                                               allow_existing_symbol=True)
+            if not placed:
+                return {"ok": False, "error": "EntryGate chặn lệnh nhồi"}
+            with _position_close_lock(symbol):
+                total = abs(float((exchange.get_position(symbol) or {}).get("positionAmt") or 0))
+                _cancel_reduce_only_orders(exchange, symbol, "AutoPilotAdd")
+                try:
+                    exchange.place_stop_loss_order(symbol, exit_side, total, new_stop)
+                except Exception as exc:
+                    flattened = _recover_unprotected_position(exchange, notifier, symbol, "AutoPilotAdd")
+                    return {"ok": False, "error": f"SL sau nhồi lỗi, đã đóng={flattened}: {exc}"}
+            try:
+                notifier.telegram.send(f"🤖 <b>AUTOPILOT REAL</b> nhồi {side} {symbol}\n+${qty*price:.2f} @ ${price:.6g} · SL cả lệnh ${new_stop:.6g}")
+            except Exception:
+                pass
+            return {"ok": True, "qty": qty, "entry": price, "sl": new_stop}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)[:200]}
+
     try:
         from autopilot import AutoPilotService
         autopilot = AutoPilotService(exchange, open_callback=_ap_open, close_callback=_ap_close,
@@ -8961,7 +9004,8 @@ if __name__ == "__main__":
     try:
         from autopilot_v2 import AutoPilotV2Service
         autopilot_v2 = AutoPilotV2Service(exchange, open_callback=_ap2_open, close_callback=_ap_close,
-                                          move_stop_callback=_ap_move_stop, position_fn=exchange.get_position)
+                                          move_stop_callback=_ap_move_stop, add_callback=_ap2_add,
+                                          position_fn=exchange.get_position)
         state["_autopilot_v2_service"] = autopilot_v2
         with lock:
             state.setdefault("profit_protection_excluded_symbols", set()).update(autopilot_v2.owned_symbols())

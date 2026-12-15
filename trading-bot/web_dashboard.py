@@ -1631,6 +1631,7 @@ def api_autopilot_v2_config():
             real_capital=d.get("real_capital"),
             paper_capital=d.get("paper_capital"),
             risk_pct=d.get("risk_pct"),
+            pyramid=(bool(d["pyramid"]) if "pyramid" in d else None),
             confirm=bool(d.get("confirm")),
         )
     except (TypeError, ValueError) as exc:

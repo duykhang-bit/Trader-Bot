@@ -11,6 +11,9 @@ Khớp với autopilot_v2_dd_research.py (sizing "risk", cap 0.5):
   6 nến 4h (1 ngày) mới được vào lại (autopilot_v2_loss_research.py).
 - Khối lượng: lệnh dính SL mất đúng risk_pct vốn (mặc định 1%); giá trị lệnh tối đa
   50% vốn mỗi coin. Đòn bẩy sàn cố định 5x, chỉ để giảm ký quỹ; rủi ro do risk_pct quyết định.
+- Nhồi lệnh (pyramid, bật mặc định): lệnh đang lời thêm ADD_ATR×ATR (tính từ lần vào gần nhất,
+  giá đóng nến) thì vào thêm 1 phần cùng cỡ rủi ro, tối đa MAX_UNITS phần; SL cả lệnh kéo về
+  giá vào thêm − 4×ATR (không bao giờ nới). autopilot_v4_research.py: chọn trên TRAIN.
 - Mặc định PAPER. REAL chỉ chạy khi người dùng bật + xác nhận.
 """
 from __future__ import annotations
@@ -36,15 +39,20 @@ MIN_BARS = 400
 FAST, SLOW, ADX_MIN, BTC_MA = 50, 200, 20.0, 200
 STOP_ATR, TRAIL_ATR = 4.0, 3.0
 LOSS_COOLDOWN_BARS = 6
+ADD_ATR, MAX_UNITS = 1.0, 2
 LEVERAGE = 5
 MAX_STOP_DIST = 0.9 / LEVERAGE      # SL luôn trước giá thanh lý
 NOTIONAL_CAP = 0.5                  # giá trị lệnh tối đa / vốn, mỗi coin
-RISK_CHOICES = (0.005, 0.01, 0.015)
+RISK_CHOICES = (0.005, 0.006, 0.008, 0.01, 0.015)
 # autopilot_v2_dd_research.py, TEST 07/2025–11/2026 (BTC −47%), $200
-# autopilot_v2_loss_research.py (hold + cooldown 6), TEST 07/2025–11/2026 (BTC −47%), $200
-BACKTEST = {"period": "07/2025–11/2026", "capital": 200, "knob": "risk", "rows": [
-    {"risk": 0.5, "ret": 43.3, "dd": 12.6}, {"risk": 1.0, "ret": 95.5, "dd": 23.9},
-    {"risk": 1.5, "ret": 149.2, "dd": 34.0}]}
+# TEST 07/2025–11/2026 (BTC −47%), $200. "pyramid": autopilot_v4_research.py (nhồi 1 lần, +1×ATR);
+# "flat": autopilot_v2_loss_research.py (không nhồi). Quá khứ không đảm bảo tương lai.
+BACKTEST = {"period": "07/2025–11/2026", "capital": 200, "knob": "risk",
+            "pyramid": [{"risk": 0.5, "ret": 84.9, "dd": 20.5}, {"risk": 0.6, "ret": 105.4, "dd": 24.2},
+                        {"risk": 0.8, "ret": 149.2, "dd": 31.1}, {"risk": 1.0, "ret": 195.3, "dd": 37.6},
+                        {"risk": 1.5, "ret": 298.9, "dd": 51.6}],
+            "flat": [{"risk": 0.5, "ret": 43.3, "dd": 12.6}, {"risk": 1.0, "ret": 95.5, "dd": 23.9},
+                     {"risk": 1.5, "ret": 149.2, "dd": 34.0}]}
 
 
 def signals(frames):
@@ -67,11 +75,12 @@ def signals(frames):
 
 class AutoPilotV2Service:
     def __init__(self, exchange, *, open_callback=None, close_callback=None, move_stop_callback=None,
-                 position_fn=None, now_fn=time.time, persistence_file=PERSISTENCE_FILE):
+                 add_callback=None, position_fn=None, now_fn=time.time, persistence_file=PERSISTENCE_FILE):
         self.exchange = exchange
         self.open_callback = open_callback
         self.close_callback = close_callback
         self.move_stop_callback = move_stop_callback
+        self.add_callback = add_callback
         self.position_fn = position_fn
         self._now = now_fn
         self._file = persistence_file
@@ -80,7 +89,7 @@ class AutoPilotV2Service:
         self._thread = None
         self.universe = UNIVERSE
         self._data = {"enabled": False, "mode": "PAPER", "paper_capital": 200.0, "paper_cash": 200.0,
-                      "real_capital": 0.0, "risk_pct": 0.01, "leverage": LEVERAGE, "blocked": {}, "cool_until": {},
+                      "real_capital": 0.0, "risk_pct": 0.01, "leverage": LEVERAGE, "blocked": {}, "cool_until": {}, "pyramid": True,
                       "positions": {}, "closed": [], "events": [], "equity": [],
                       "last_bar": 0, "last_signal": {}, "updated_at": 0.0, "error": ""}
         self._load()
@@ -126,18 +135,24 @@ class AutoPilotV2Service:
         d["stats"] = {"trades": n, "wins": wins, "win_rate": round(wins / n * 100, 1) if n else 0.0,
                       "realized": round(sum(c["pnl"] for c in closed), 4)}
         d["universe"] = list(self.universe)
-        d["backtest"] = BACKTEST
+        bt = dict(BACKTEST)
+        bt["rows"] = BACKTEST["pyramid" if d.get("pyramid") else "flat"]
+        d["backtest"] = bt
         d["version"] = "v2"
         return d
 
-    def set_config(self, *, enabled=None, mode=None, real_capital=None, paper_capital=None, risk_pct=None, confirm=False):
+    def set_config(self, *, enabled=None, mode=None, real_capital=None, paper_capital=None, risk_pct=None,
+                   pyramid=None, confirm=False):
         with self._lock:
+            if pyramid is not None:
+                self._data["pyramid"] = bool(pyramid)
+                self._event("pyramid", "BẬT nhồi lệnh" if pyramid else "TẮT nhồi lệnh")
             if risk_pct is not None:
                 r = round(_f(risk_pct), 4)
                 if r > 0.05:            # cho phép gửi 1 (=1%) hoặc 0.01
                     r = round(r / 100, 4)
                 if r not in RISK_CHOICES:
-                    return {"ok": False, "error": "Rủi ro mỗi lệnh chỉ 0.5%, 1% hoặc 1.5%"}
+                    return {"ok": False, "error": "Rủi ro mỗi lệnh chỉ 0.5%, 0.6%, 0.8%, 1% hoặc 1.5%"}
                 self._data["risk_pct"] = r
             if mode is not None and mode != self._data["mode"]:
                 if mode not in ("PAPER", "REAL"):
@@ -166,7 +181,7 @@ class AutoPilotV2Service:
                 self._data["enabled"] = bool(enabled)
                 self._event("toggle", "BẬT" if enabled else "TẮT (vị thế đang mở vẫn giữ SL)")
             self._persist()
-            return {"ok": True, **{k: self._data[k] for k in ("enabled", "mode", "real_capital", "paper_capital", "risk_pct")}}
+            return {"ok": True, **{k: self._data[k] for k in ("enabled", "mode", "real_capital", "paper_capital", "risk_pct", "pyramid")}}
 
     def start(self):
         if self._thread and self._thread.is_alive():
@@ -254,6 +269,22 @@ class AutoPilotV2Service:
                 continue
             new = max(p["stop"], bi["high"] - TRAIL_ATR * bi["atr"]) if side > 0 else \
                 min(p["stop"], bi["low"] + TRAIL_ATR * bi["atr"])
+            with self._lock:
+                pyr = bool(self._data.get("pyramid", True))
+                risk_now = float(self._data["risk_pct"])
+                base_now = self._equity_paper(prices) if mode == "PAPER" else self._data["real_capital"]
+            last_add = p.get("last_add", p["entry"])
+            if (pyr and p.get("units", 1) < MAX_UNITS and bi["atr"] > 0 and base_now > 0
+                    and side * (bi["close"] - last_add) >= ADD_ATR * bi["atr"]
+                    and not ((side > 0 and px <= new) or (side < 0 and px >= new))):
+                dist = min(STOP_ATR * bi["atr"] / bi["close"], MAX_STOP_DIST)
+                add_stop = bi["close"] * (1 - side * dist)
+                with_add = max(new, add_stop) if side > 0 else min(new, add_stop)
+                if not ((side > 0 and px <= with_add) or (side < 0 and px >= with_add)):
+                    notional = min(risk_now / dist, NOTIONAL_CAP) * base_now
+                    if self._add(s, p, notional, px, with_add, mode, bi["close"]):
+                        continue
+                # không nhồi được → chỉ dời SL theo trailing như bình thường
             if abs(new - p["stop"]) / p["stop"] < 0.001:
                 continue
             if (side > 0 and px <= new) or (side < 0 and px >= new):
@@ -308,7 +339,8 @@ class AutoPilotV2Service:
                 self._data["paper_cash"] -= fee
                 self._data["positions"][symbol] = {"side": side, "qty": qty, "entry": fill, "stop": stop,
                                                    "notional": notional, "margin": margin, "lev": LEVERAGE,
-                                                   "fee_open": fee, "bar": bar, "opened_at": self._now()}
+                                                   "fee_open": fee, "bar": bar, "opened_at": self._now(),
+                                                   "units": 1, "last_add": fill}
                 self._event("open", f"PAPER {label} {symbol} @ {fill:.6g} · giá trị ${notional:.2f} · SL {stop:.6g}")
             return
         if self.open_callback is None:
@@ -320,10 +352,60 @@ class AutoPilotV2Service:
                 self._data["positions"][symbol] = {"side": side, "qty": _f(res["qty"]), "entry": _f(res["entry"]),
                                                    "stop": _f(res.get("sl"), stop), "notional": notional,
                                                    "margin": notional / LEVERAGE, "lev": LEVERAGE,
-                                                   "bar": bar, "opened_at": self._now()}
+                                                   "bar": bar, "opened_at": self._now(),
+                                                   "units": 1, "last_add": _f(res["entry"])}
                 self._event("open", f"REAL {label} {symbol} qty={res['qty']} @ {res['entry']}")
             else:
                 self._event("skip", f"REAL {symbol} không vào: {res.get('error', 'lỗi')}")
+
+    def _add(self, symbol, pos, notional, price, new_stop, mode, ref_close):
+        """Nhồi thêm 1 phần. True = đã thêm và đã đặt SL mới cho cả lệnh."""
+        side = pos["side"]
+        label = "LONG" if side > 0 else "SHORT"
+        if mode == "PAPER":
+            fill = price * (1 + side * SLIP)
+            qty = notional / fill
+            margin = notional / LEVERAGE
+            fee = notional * FEE
+            with self._lock:
+                cur = self._data["positions"].get(symbol)
+                if cur is None:
+                    return False
+                used = sum(p["margin"] for p in self._data["positions"].values())
+                if used + margin > self._equity_paper({symbol: price}) + 1e-9:
+                    self._event("skip", f"PAPER nhồi {symbol}: không đủ ký quỹ")
+                    return False
+                total = cur["qty"] + qty
+                cur["entry"] = (cur["entry"] * cur["qty"] + fill * qty) / total
+                cur["qty"] = total
+                cur["notional"] = cur.get("notional", 0.0) + notional
+                cur["margin"] = cur.get("margin", 0.0) + margin
+                cur["fee_open"] = cur.get("fee_open", 0.0) + fee
+                cur["units"] = cur.get("units", 1) + 1
+                cur["last_add"] = ref_close
+                cur["stop"] = new_stop
+                self._data["paper_cash"] -= fee
+                self._event("add", f"PAPER nhồi {label} {symbol} @ {fill:.6g} · thêm ${notional:.2f} · SL cả lệnh {new_stop:.6g}")
+            return True
+        if self.add_callback is None:
+            return False
+        res = self.add_callback(symbol, label, notional, LEVERAGE, pos, new_stop) or {}
+        with self._lock:
+            cur = self._data["positions"].get(symbol)
+            if res.get("ok") and cur is not None:
+                add_qty, add_px = _f(res["qty"]), _f(res["entry"])
+                total = cur["qty"] + add_qty
+                cur["entry"] = (cur["entry"] * cur["qty"] + add_px * add_qty) / total if total > 0 else cur["entry"]
+                cur["qty"] = total
+                cur["notional"] = cur.get("notional", 0.0) + notional
+                cur["margin"] = cur.get("margin", 0.0) + notional / LEVERAGE
+                cur["units"] = cur.get("units", 1) + 1
+                cur["last_add"] = ref_close
+                cur["stop"] = _f(res.get("sl"), new_stop)
+                self._event("add", f"REAL nhồi {label} {symbol} qty={add_qty} @ {add_px} · SL cả lệnh {cur['stop']:.6g}")
+                return True
+            self._event("skip", f"REAL nhồi {symbol} không được: {res.get('error', 'lỗi')}")
+            return False
 
     def _cooldown(self, symbol, loss_bar=None):
         """Lệnh lỗ → coin nghỉ LOSS_COOLDOWN_BARS nến tính từ nến xảy ra lỗ (gọi trong lock)."""

@@ -210,6 +210,87 @@ class V2Test(unittest.TestCase):
         self.assertIsNone(self.pos("BNBUSDT"))
         self.assertEqual(self.svc.snapshot()["cool_until"], {})
 
+    def test_pyramid_adds_once_and_raises_stop(self):
+        self.sig["BTCUSDT"] = 1
+        self.svc.run_once()
+        first = self.pos("BTCUSDT")
+        self.info["BTCUSDT"].update(close=103.0, high=103.5)   # +3 ≥ 1×ATR(2) từ lần vào
+        self.ex.prices["BTCUSDT"] = 103.0
+        self.next_bar()
+        self.svc.run_once()
+        p = self.pos("BTCUSDT")
+        self.assertEqual(p["units"], 2)
+        self.assertGreater(p["qty"], first["qty"] * 1.9)
+        self.assertAlmostEqual(p["stop"], max(103.5 - 6.0, 103.0 * 0.92))  # chặt hơn giữa trailing và 4×ATR, không nới
+        self.assertGreater(p["entry"], first["entry"])           # giá vào trung bình tăng
+        self.info["BTCUSDT"].update(close=110.0, high=110.5)   # đã đủ 2 phần → không nhồi nữa
+        self.ex.prices["BTCUSDT"] = 110.0
+        self.next_bar()
+        self.svc.run_once()
+        self.assertEqual(self.pos("BTCUSDT")["units"], 2)
+
+    def test_pyramid_stop_uses_add_level_when_tighter(self):
+        self.sig["BNBUSDT"] = 1
+        self.svc.run_once()
+        self.info["BNBUSDT"].update(close=110.0, high=110.0, atr=1.0)  # trail 107, add-stop 110−4=106 → giữ 107
+        self.ex.prices["BNBUSDT"] = 110.0
+        self.next_bar()
+        self.svc.run_once()
+        self.assertAlmostEqual(self.pos("BNBUSDT")["stop"], 107.0)
+        self.info["BNBUSDT"].update(close=112.0, high=112.0, atr=0.4)  # đủ 2 phần: chỉ trailing 110.8
+        self.ex.prices["BNBUSDT"] = 112.0
+        self.next_bar()
+        self.svc.run_once()
+        self.assertAlmostEqual(self.pos("BNBUSDT")["stop"], 112.0 - 1.2)
+
+    def test_pyramid_short_and_off_switch(self):
+        self.svc.set_config(pyramid=False)
+        self.sig["ETHUSDT"] = -1
+        self.svc.run_once()
+        self.info["ETHUSDT"].update(close=96.0, low=95.5)
+        self.ex.prices["ETHUSDT"] = 96.0
+        self.next_bar()
+        self.svc.run_once()
+        self.assertEqual(self.pos("ETHUSDT")["units"], 1)          # tắt → không nhồi
+        self.svc.set_config(pyramid=True)
+        self.info["ETHUSDT"].update(close=95.0, low=94.5)
+        self.ex.prices["ETHUSDT"] = 95.0
+        self.next_bar()
+        self.svc.run_once()
+        p = self.pos("ETHUSDT")
+        self.assertEqual(p["units"], 2)
+        self.assertAlmostEqual(p["stop"], min(94.5 + 6.0, 95.0 * 1.08))
+
+    def test_pyramid_real_uses_add_callback(self):
+        adds = []
+        self.svc.add_callback = lambda *a: (adds.append(a) or {"ok": True, "qty": 1.0, "entry": 103.0, "sl": a[5]})
+        self.svc.set_config(mode="REAL", confirm=True, real_capital=200)
+        self.sig["SOLUSDT"] = 1
+        self.svc.run_once()
+        self.info["SOLUSDT"].update(close=103.0, high=103.5)
+        self.ex.prices["SOLUSDT"] = 103.0
+        self.next_bar()
+        self.svc.run_once()
+        sym, side, notional, lev, _pos, stop = adds[0]
+        self.assertEqual((sym, side, lev), ("SOLUSDT", "LONG", 5))
+        self.assertAlmostEqual(stop, max(103.5 - 6.0, 103.0 * 0.92))
+        p = self.pos("SOLUSDT")
+        self.assertEqual((p["units"], p["qty"]), (2, 2.0))
+        self.assertAlmostEqual(p["entry"], 101.5)
+        self.assertEqual(self.calls["move"], [])                  # SL do add_callback đặt, không đặt 2 lần
+
+    def test_failed_add_keeps_trailing_only(self):
+        self.svc.add_callback = lambda *a: {"ok": False, "error": "thiếu tiền"}
+        self.svc.set_config(mode="REAL", confirm=True, real_capital=200)
+        self.sig["SOLUSDT"] = 1
+        self.svc.run_once()
+        self.info["SOLUSDT"].update(close=103.0, high=103.5)   # trail = 103.5 − 6 = 97.5
+        self.ex.prices["SOLUSDT"] = 103.0
+        self.next_bar()
+        self.svc.run_once()
+        self.assertEqual(self.pos("SOLUSDT")["units"], 1)
+        self.assertEqual(self.calls["move"], [("SOLUSDT", 97.5)])
+
     def test_real_uses_callbacks(self):
         self.svc.set_config(mode="REAL", confirm=True, real_capital=200)
         self.sig["ETHUSDT"] = -1
