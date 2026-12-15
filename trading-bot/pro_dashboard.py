@@ -298,11 +298,12 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
       <div class="card">
         <div class="head"><div><h3>Cài đặt</h3><div class="sub" id="ap-desc"></div></div>
           <span id="ap-badge" class="badge warn">--</span></div>
-        <div class="mini"><span>Chế độ</span><div class="seg" id="ap-mode"><button data-m="PAPER">PAPER</button><button data-m="REAL">REAL</button></div></div><br>
+        <div class="mini" id="ap-mode-row"><span>Chế độ</span><div class="seg" id="ap-mode"><button data-m="PAPER">PAPER</button><button data-m="REAL">REAL</button></div></div><br>
         <div class="mini"><span id="ap-knob-lbl">Đòn bẩy</span><div class="seg" id="ap-lev"></div></div><br>
+        <div id="ap-lev2-row" style="display:none"><div class="mini"><span>Đòn bẩy sàn (chỉ đổi ký quỹ; SL xa nhất <b id="ap-maxsl">--</b>)</span><div class="seg" id="ap-lev2"></div></div><br></div>
         <div id="ap-pyr-row" style="display:none"><div class="mini"><span>Nhồi lệnh khi lời (+1×ATR, tối đa 2 phần)</span><div class="seg" id="ap-pyr"><button data-y="1">BẬT</button><button data-y="0">TẮT</button></div></div><br></div>
-        <div class="mini"><span>Vốn PAPER ($)</span><span><input class="ap-in" id="ap-paper" type="number" min="10" step="10"> <button class="btn sm" id="ap-paper-save">Lưu</button></span></div><br>
-        <div class="mini"><span>Vốn REAL ($, tối thiểu 50)</span><span><input class="ap-in" id="ap-real" type="number" min="0" step="10"> <button class="btn sm" id="ap-real-save">Lưu</button></span></div><br>
+        <div class="mini" id="ap-paper-row"><span>Vốn PAPER ($)</span><span><input class="ap-in" id="ap-paper" type="number" min="10" step="10"> <button class="btn sm" id="ap-paper-save">Lưu</button></span></div><br>
+        <div class="mini"><span id="ap-real-lbl">Vốn REAL ($)</span><span><input class="ap-in" id="ap-real" type="number" min="0" step="10"> <button class="btn sm" id="ap-real-save">Lưu</button></span></div><br>
         <button class="btn primary" id="ap-toggle" style="width:100%">--</button>
         <div class="sub" style="margin-top:8px" id="ap-hint"></div>
       </div>
@@ -553,13 +554,18 @@ function renderAutopilot(a,ver){
   $('ap-note').innerHTML=`<b>${a.enabled?'Đang BẬT':'Đang TẮT'}</b> · ${apVer} · chế độ <b>${a.mode}</b> · ${C.lbl.toLowerCase()} ${C.fmt(kv)} · cập nhật ${apT(a.updated_at)}`+(a.error?` · <span class="neg">lỗi: ${esc(a.error)}</span>`:'');
   const k=(l,v,c,sub)=>`<div class="card kpi"><div class="lbl">${l}</div><div class="val ${c}">${v}</div><span class="pill flat">${sub}</span></div>`;
   const nBlocked=Array.isArray(a.blocked)?a.blocked.length:Object.keys(a.blocked||{}).length;
-  $('ap-kpi').innerHTML=k(paper?'Equity PAPER':'Vốn REAL',paper?fmt(eq):fmt(a.real_capital),'',paper?('Vốn đầu '+fmt(a.paper_capital)+' · đã chốt '+fmt(a.paper_cash)):'Theo vốn đã nhập')
+  $('ap-kpi').innerHTML=k(paper?'Equity PAPER':'Vốn REAL',paper?fmt(eq):(a.capital_auto&&apVer==='v2'?'Toàn bộ ví':fmt(a.real_capital)),'',paper?('Vốn đầu '+fmt(a.paper_capital)+' · đã chốt '+fmt(a.paper_cash)):(a.capital_auto?'Tự lấy theo số dư ví Futures':'Theo vốn đã nhập'))
    +k('PnL đã chốt',sgn(st.realized),cls(st.realized),(st.trades||0)+' lệnh')
    +k('Win rate',fmt(st.win_rate,1)+'%','',(st.wins||0)+' thắng')
    +k('Vị thế mở',np,'',nBlocked+' coin chờ reset sau SL');
   const b=$('ap-badge');b.textContent=a.enabled?(paper?'PAPER ON':'REAL ON'):'OFF';b.className='badge '+(a.enabled?(paper?'warn':'good'):'bad');
   document.querySelectorAll('#ap-mode button').forEach(x=>x.classList.toggle('on',x.dataset.m===a.mode));
-  $('ap-pyr-row').style.display=apVer==='v2'?'':'none';
+  const v2=apVer==='v2';
+  $('ap-pyr-row').style.display=v2?'':'none';$('ap-lev2-row').style.display=v2?'':'none';
+  $('ap-mode-row').style.display=v2?'none':'';$('ap-paper-row').style.display=v2?'none':'';
+  $('ap-real-lbl').textContent=v2?'Vốn REAL ($, 0 = tự lấy toàn bộ số dư ví Futures)':'Vốn REAL ($, tối thiểu 50)';
+  if(v2){$('ap-maxsl').textContent=(a.max_stop_pct??'--')+'%';
+    $('ap-lev2').innerHTML=(a.leverage_choices||[]).map(l=>`<button data-l2="${l}" class="${+l===+a.leverage?'on':''}">${l}x</button>`).join('');}
   document.querySelectorAll('#ap-pyr button').forEach(x=>x.classList.toggle('on',(x.dataset.y==='1')===!!a.pyramid));
   $('ap-lev').innerHTML=C.opts.map(o=>`<button data-k="${o}" class="${+o===+kv?'on':''}">${C.fmt(o)}</button>`).join('');
   if(!apEdit){$('ap-paper').value=a.paper_capital;$('ap-real').value=a.real_capital}
@@ -568,6 +574,7 @@ function renderAutopilot(a,ver){
   const bt=a.backtest||{rows:[]},cur=r=>C.bt==='lev'?+r.lev===+kv:Math.abs(r.risk/100-kv)<1e-9;
   $('ap-bt-sub').textContent=`TEST ${bt.period} · vốn $${bt.capital}`+(bt.stop_pct?` · SL ${bt.stop_pct}%`:'');
   $('ap-bt').innerHTML=bt.rows.map(r=>`<tr style="${cur(r)?'font-weight:700':''}"><td>${C.bt==='lev'?r.lev+'x':r.risk+'%'}${cur(r)?' ◀':''}</td><td class="${cls(r.ret)}">${sgn(r.ret)}%</td><td class="neg">-${fmt(r.dd,1)}%</td></tr>`).join('');
+  if(apVer==='v2'&&a.backtest_lev){$('ap-bt').innerHTML+=`<tr><td colspan="3" style="padding-top:12px"><b>Theo đòn bẩy (rủi ro 1%)</b></td></tr>`+a.backtest_lev.map(r=>`<tr style="${+r.lev===+a.leverage?'font-weight:700':''}"><td>${r.lev}x${+r.lev===+a.leverage?' ◀':''}<br><small style="color:var(--muted)">TRAIN ${sgn(r.train_ret)}% / -${fmt(r.train_dd,1)}%</small></td><td class="${cls(r.ret)}">${sgn(r.ret)}%</td><td class="neg">-${fmt(r.dd,1)}%</td></tr>`).join('')}
   const sig=a.last_signal||{},on=Object.keys(sig).filter(s=>sig[s]);
   const sideOf=v=>v>0?'LONG':v<0?'SHORT':'';
   $('ap-signal').textContent=Object.keys(sig).length?(on.length?on.map(s=>s.replace('USDT','')+(apVer==='v2'?' '+sideOf(sig[s]):'')).join(', '):'không coin nào'):'chưa có';
@@ -609,10 +616,14 @@ $('ap-lev').onclick=e=>{const b=e.target.closest('button[data-k]');if(!b||!apLas
   if(C.knob==='leverage'&&v>=4&&!confirm(`Đòn bẩy ${v}x: backtest sụt vốn tối đa ~${apRow(v).dd}%. Vẫn chọn?`))return;
   apSet(b,{[C.knob]:v})};
 document.querySelectorAll('#ap-pyr button').forEach(b=>b.onclick=()=>{if(!apLast||apVer!=='v2')return;const v=b.dataset.y==='1';if(v===!!apLast.pyramid)return;apSet(b,{pyramid:v})});
+$('ap-lev2').onclick=e=>{const b=e.target.closest('button[data-l2]');if(!b||!apLast||apVer!=='v2')return;const l=+b.dataset.l2;if(l===+apLast.leverage)return;
+  const r=(apLast.backtest_lev||[]).find(x=>+x.lev===l);
+  if(l>10&&!confirm(`Đòn bẩy ${l}x: SL xa nhất chỉ ${(Math.min(18,90/l)).toFixed(1)}%, dễ bị quét SL hơn.`+(r?` Backtest TEST +${r.ret}% / sụt ${r.dd}%, TRAIN ${r.train_ret}%.`:'')+' Vẫn chọn?'))return;
+  apSet(b,{leverage:l})};
 $('ap-paper-save').onclick=e=>apSet(e.currentTarget,{paper_capital:+$('ap-paper').value});
 $('ap-real-save').onclick=e=>apSet(e.currentTarget,{real_capital:+$('ap-real').value});
 $('ap-toggle').onclick=e=>{if(!apLast)return;const on=!apLast.enabled,C=apCfg();
-  if(on&&apLast.mode==='REAL'&&!confirm(`BẬT AutoPilot ${apVer} REAL: vào lệnh thật (${C.lbl.toLowerCase()} ${C.fmt(apLast[C.knob])}) với vốn $${apLast.real_capital}?`))return;
+  if(on&&apLast.mode==='REAL'&&!confirm(`BẬT AutoPilot ${apVer} REAL: vào lệnh thật (${C.lbl.toLowerCase()} ${C.fmt(apLast[C.knob])}) với vốn ${apLast.capital_auto&&apVer==='v2'?'= toàn bộ số dư ví Futures':'$'+apLast.real_capital}?`))return;
   if(!on&&!confirm('Tắt AutoPilot '+apVer+'? Vị thế đang mở giữ nguyên SL, không mở lệnh mới.'))return;
   apSet(e.currentTarget,{enabled:on,confirm:on&&apLast.mode==='REAL'})};
 

@@ -60,7 +60,7 @@ class V2Test(unittest.TestCase):
     def _make(self):
         c = self.calls
         return ap2.AutoPilotV2Service(
-            self.ex, now_fn=lambda: self.clock[0], persistence_file=self.file,
+            self.ex, now_fn=lambda: self.clock[0], persistence_file=self.file, default_mode="PAPER",
             open_callback=lambda *a: (c["open"].append(a) or {"ok": True, "qty": 1.0, "entry": 100.0, "sl": a[4]}),
             close_callback=lambda s, p: (c["close"].append(s) or {"ok": True, "exit": 100.0}),
             move_stop_callback=lambda s, p, new: (c["move"].append((s, round(new, 6))) or {"ok": True}))
@@ -358,13 +358,85 @@ class V2Test(unittest.TestCase):
         self.assertFalse(self.svc.set_config(risk_pct=0.03)["ok"])
         self.assertFalse(self.svc.set_config(mode="REAL")["ok"])
         self.assertTrue(self.svc.set_config(mode="REAL", confirm=True)["ok"])
-        self.assertFalse(self.svc.set_config(enabled=True)["ok"])
-        self.assertTrue(self.svc.set_config(real_capital=60, enabled=True)["ok"])
+        self.assertTrue(self.svc.set_config(enabled=True)["ok"])       # không còn tối thiểu $50
+        self.assertTrue(self.svc.set_config(real_capital=20, enabled=True)["ok"])
 
     def test_persists(self):
         self.sig["BTCUSDT"] = -1
         self.svc.run_once()
         self.assertEqual(self._make().snapshot()["positions"]["BTCUSDT"]["side"], -1)
+
+
+class RealOnlyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.file = os.path.join(self.tmp.name, "ap2.json")
+        self.clock = [NOW]
+        self.ex = FakeExchange(self.clock)
+        self.sig = {s: 0 for s in SYMS}
+        self.info = {s: {"high": 101.0, "low": 99.0, "close": 100.0, "atr": 2.0} for s in SYMS}
+        patcher = mock.patch.object(ap2, "signals", lambda frames: (dict(self.sig), {k: dict(v) for k, v in self.info.items()}))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.opens = []
+        self.equity = [300.0]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def make(self):
+        return ap2.AutoPilotV2Service(
+            self.ex, now_fn=lambda: self.clock[0], persistence_file=self.file, equity_fn=lambda: self.equity[0],
+            open_callback=lambda *a: (self.opens.append(a) or {"ok": True, "qty": 1.0, "entry": 100.0, "sl": a[4]}))
+
+    def test_default_is_real_and_paper_rejected(self):
+        svc = self.make()
+        self.assertEqual(svc.snapshot()["mode"], "REAL")
+        self.assertFalse(svc.set_config(mode="PAPER")["ok"])
+
+    def test_saved_paper_state_migrates_to_real(self):
+        import json
+        with open(self.file, "w") as fh:
+            json.dump({"mode": "PAPER", "enabled": True, "positions": {"BTCUSDT": {"side": -1, "qty": 1, "entry": 100,
+                       "stop": 108, "opened_at": 0}}}, fh)
+        snap = self.make().snapshot()
+        self.assertEqual((snap["mode"], snap["enabled"], snap["positions"]), ("REAL", True, {}))
+
+    def test_capital_auto_uses_wallet_equity(self):
+        svc = self.make()
+        svc.set_config(enabled=True)
+        self.sig["ETHUSDT"] = -1
+        svc.run_once()
+        _, _, notional, lev, _ = self.opens[0]
+        self.assertAlmostEqual(notional, 0.125 * 300.0)       # 1% rủi ro / SL 8% × số dư ví $300
+        self.assertEqual(lev, 5)
+        self.assertTrue(svc.snapshot()["capital_auto"])
+
+    def test_manual_capital_overrides_wallet(self):
+        svc = self.make()
+        svc.set_config(real_capital=40)
+        self.sig["ETHUSDT"] = 1
+        svc.run_once()
+        self.assertAlmostEqual(self.opens[0][2], 0.125 * 40.0)
+
+    def test_leverage_choice_and_stop_cap(self):
+        svc = self.make()
+        self.assertFalse(svc.set_config(leverage=7)["ok"])
+        self.assertTrue(svc.set_config(leverage=20)["ok"])
+        self.info["BTCUSDT"]["atr"] = 4.0                   # 4×ATR = 16% nhưng 20x → SL tối đa 4.5%
+        self.sig["BTCUSDT"] = 1
+        svc.run_once()
+        sym, side, notional, lev, stop = self.opens[0]
+        self.assertEqual(lev, 20)
+        self.assertAlmostEqual(stop, 100.0 * (1 - 0.045))
+        self.assertAlmostEqual(notional, 0.01 / 0.045 * 300.0)  # SL gần hơn → lệnh to hơn, rủi ro vẫn 1%
+
+    def test_zero_wallet_does_not_trade(self):
+        self.equity[0] = 0.0
+        svc = self.make()
+        self.sig["BTCUSDT"] = 1
+        svc.run_once()
+        self.assertEqual(self.opens, [])
 
 
 class SignalTest(unittest.TestCase):
