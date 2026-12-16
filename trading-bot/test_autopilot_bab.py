@@ -1086,6 +1086,15 @@ class ReviewFixTest(Base):
         self.assertEqual(svc._data["positions"], {})
         self.assertFalse(svc._data["enabled"])
         self.assertIn("Sụt", svc._data["halted_reason"])
+    def test_f3_sizing_follows_sleeve_equity_not_wallet(self):
+        svc = self.make()
+        self.enable(svc)                               # $1000 × 30% = $300
+        svc._data["realized_since_enable"] = -60.0
+        self.base = 600.0                              # ví giảm: theo ví sẽ là $180
+        self.assertAlmostEqual(svc._exec_capital(), 240.0)
+        self.assertAlmostEqual(svc.snapshot()["capital"], 240.0)
+        svc.set_config(enabled=False)
+        self.assertAlmostEqual(svc._exec_capital(), 180.0)
     def test_f4_partial_reduce_non_binary_qty(self):
         self.lots[self.S] = (0.1, 1e6, 1, 5.0)
         svc = self.make()

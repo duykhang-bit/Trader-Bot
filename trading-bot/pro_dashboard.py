@@ -698,7 +698,7 @@ function renderBab(b){
   $('bab-toggle').disabled=!!(b.close_all&&!b.enabled);
   $('bab-next').textContent='Lần rebalance tới: '+vnT(b.next_rebalance_ts);
   const c=(b.last_exec||{}).capacity||{};
-  $('bab-cap').textContent=`Số lệnh tối đa ${c.max||'--'}, còn trống ${c.free??'--'} (lần thực thi gần nhất) · BAB cần tối đa 6 chỗ trong 'Số lệnh tối đa'`;
+  $('bab-cap').textContent=`Chỗ riêng của BAB: tối đa ${c.max||'--'}, còn trống ${c.free??'--'} (lần thực thi gần nhất) · coin BAB không tính vào 'Số lệnh tối đa' chung`;
   const orph=b.orphan_stops||[];
   $('bab-orphans').style.display=orph.length?'block':'none';
   $('bab-orphans').innerHTML=orph.length?'<div class="note"><b class="neg">SL cũ của BAB chưa hủy được</b>: '+orph.map(o=>esc((o.symbol||'').replace('USDT',''))+' từ '+apT(o.since)+(o.kept?' (giữ đến khi vị thế đóng)':'')).join(' · ')+'</div>':'';

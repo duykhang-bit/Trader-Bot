@@ -295,6 +295,16 @@ class AutoPilotBABService:
         with self._lock:
             pct = float(self._data["bab_pct"])
         return pct * self._full_base()
+    def sleeve_equity(self) -> float:
+        """Vốn riêng của BAB = vốn lúc bật + lời/lỗ đã chốt + lời/lỗ đang mở (như research)."""
+        with self._lock:
+            d = self._data
+            upnl = sum(float(p.get("upnl") or 0) for p in d["positions"].values())
+            return float(d["start_capital"]) + float(d["realized_since_enable"]) + upnl
+    def _exec_capital(self) -> float:
+        with self._lock:
+            sized_by_sleeve = self._data["enabled"] and float(self._data["start_capital"]) > 0
+        return max(0.0, self.sleeve_equity()) if sized_by_sleeve else self.sleeve_capital()
     def set_config(self, enabled=None, bab_pct=None, leverage=None, confirm=False) -> dict:
         pct = lev = None
         if bab_pct is not None:
@@ -1161,7 +1171,7 @@ class AutoPilotBABService:
                     self._event("skip", "Bỏ qua thực thi: bot đang Pause")
         self._compute_signal(now)
     def _execute(self, S):
-        cap = self.sleeve_capital()
+        cap = self._exec_capital()        # theo vốn riêng của BAB, để mức sụt 30% bám vốn đang dùng
         if cap <= 0:
             self._set_error("Bỏ thực thi: vốn = 0")
             return
@@ -1255,7 +1265,7 @@ class AutoPilotBABService:
             logger.warning("[AutoPilotBAB] capacity failed: %s", exc)
             free, cap_err = 0, "không kiểm tra được số lệnh"
         if len(opens) > free:
-            why = cap_err or f"thiếu chỗ: Số lệnh tối đa {max_pos}, còn trống {free}, BAB cần {len(opens)}"
+            why = cap_err or f"thiếu chỗ: BAB tối đa {max_pos} coin, còn trống {free}, cần {len(opens)}"
             for o in opens:
                 skip(o[0], why)
             opens = []
@@ -1321,6 +1331,8 @@ class AutoPilotBABService:
         eq = (float(d["start_capital"]) + float(d["realized_since_enable"]) + unreal) if (on or d["positions"]) else cap
         peak = float(d["peak"])
         dd = max(0.0, (1 - eq / peak) * 100) if on and peak > 0 else 0.0
+        if on and float(d["start_capital"]) > 0:
+            cap = max(0.0, eq)                    # vốn vào lệnh = vốn riêng BAB (như _execute)
         newest = d["signals"][max(d["signals"], key=int)] if d["signals"] else {}
         b = newest.get("betas", {})
         legs = {"long": [{"symbol": s, "beta": b.get(s)} for s in newest.get("long", [])],

@@ -463,6 +463,17 @@ def _get_live_position_amt(exchange, symbol: str) -> float:
     ))
 
 
+def _cap_exempt_symbols() -> set:
+    """Coin BAB đang giữ/chờ: BAB có ngân sách chỗ riêng, không tính vào MAX_OPEN_POSITIONS chung."""
+    return set(state.get("bab_symbols") or ())
+
+
+def _n_capped_open() -> int:
+    """Số vị thế tính vào MAX_OPEN_POSITIONS (bỏ coin BAB)."""
+    ex = _cap_exempt_symbols()
+    return len([p for p in state.get("open_positions", []) if p.get("symbol") not in ex])
+
+
 def _get_live_open_positions(exchange) -> list:
     """Return authoritative non-zero Binance positions."""
     positions = exchange._get("/fapi/v2/positionRisk", signed=True)
@@ -505,11 +516,15 @@ def _place_entry_order_safely(exchange, symbol: str, side: str, quantity: float,
             return False
         # Adding a second managed leg to an already-open symbol does not consume
         # another position slot. A genuinely new symbol still obeys capacity.
-        if (len(occupied_symbols) >= config.MAX_OPEN_POSITIONS
-                and symbol not in occupied_symbols):
+        # BAB symbols use BAB's own slot budget: they neither count toward nor
+        # are blocked by the shared MAX_OPEN_POSITIONS.
+        exempt = _cap_exempt_symbols()
+        capped = occupied_symbols - exempt
+        if (len(capped) >= config.MAX_OPEN_POSITIONS
+                and symbol not in occupied_symbols and symbol not in exempt):
             logger.info(
                 f"[EntryGate] Skip {symbol}: capacity "
-                f"{len(occupied_symbols)}/{config.MAX_OPEN_POSITIONS}"
+                f"{len(capped)}/{config.MAX_OPEN_POSITIONS}"
             )
             return False
 
@@ -1723,7 +1738,7 @@ def _ws_pump_spike_check(sym: str, price: float, exchange_ref, notifier_ref):
         if (
             sym in open_syms
             or sym in _executing_symbols
-            or len(open_syms) + len(_executing_symbols) >= config.MAX_OPEN_POSITIONS
+            or len(open_syms - _cap_exempt_symbols()) + len(_executing_symbols) >= config.MAX_OPEN_POSITIONS
         ):
             return
         _executing_symbols.add(sym)
@@ -2121,7 +2136,7 @@ def _handle_confirmed_top(sig, exchange_ref, notifier_ref):
         with lock:
             open_syms = {p["symbol"] for p in state.get("open_positions", [])
                          if abs(float(p.get("positionAmt", 0))) > 0}
-            n_open = len(state.get("open_positions", []))
+            n_open = _n_capped_open()
 
         if sym in open_syms or n_open >= config.MAX_OPEN_POSITIONS:
             logger.info(f"[CTD] Skip SHORT {sym}: already has position or max reached")
@@ -2408,7 +2423,7 @@ def _armed_execute(sym, info, trigger_price):
                 return
 
             # Check max positions
-            n_open = len(state.get("open_positions", []))
+            n_open = _n_capped_open()
             if n_open >= config.MAX_OPEN_POSITIONS:
                 return
             open_syms = {p["symbol"] for p in state.get("open_positions", [])
@@ -4775,7 +4790,7 @@ def scan_engine(exchange, notifier):
                 continue
 
             with lock:
-                n_open = len(state.get("open_positions", []))
+                n_open = _n_capped_open()
             if n_open >= config.MAX_OPEN_POSITIONS:
                 logger.info(f"Max positions ({n_open}/{config.MAX_OPEN_POSITIONS}), skip scan")
                 _scan_monitor.wait_for_signal(timeout=config.LOOP_INTERVAL_SECONDS)
@@ -4905,7 +4920,7 @@ def scan_engine(exchange, notifier):
                         with lock:
                             open_syms = {p["symbol"] for p in state.get("open_positions", [])
                                          if abs(float(p.get("positionAmt", 0))) > 0}
-                            n_open = len(state.get("open_positions", []))
+                            n_open = _n_capped_open()
                         if a_sym in open_syms or n_open >= config.MAX_OPEN_POSITIONS:
                             with lock:
                                 state.get("armed_entries", {}).pop(a_sym, None)
@@ -5095,7 +5110,7 @@ def scan_engine(exchange, notifier):
                             close_side = "SELL" if direction == "LONG" else "BUY"
 
                             with lock:
-                                n_open = len(state.get("open_positions", []))
+                                n_open = _n_capped_open()
                                 # Không tạo armed nếu coin đã có open position
                                 open_syms_mss = {p["symbol"] for p in state.get("open_positions", [])
                                                  if abs(float(p.get("positionAmt", 0))) > 0}
@@ -5817,7 +5832,7 @@ def pump_scan_engine(exchange, notifier):
                                             p["symbol"] for p in state.get("open_positions", [])
                                             if abs(float(p.get("positionAmt", 0))) > 0
                                         }
-                                        n_open_nhe = len(state.get("open_positions", []))
+                                        n_open_nhe = _n_capped_open()
 
                                     if (symbol not in open_syms_nhe
                                             and n_open_nhe < config.MAX_OPEN_POSITIONS):
@@ -6187,7 +6202,7 @@ def pump_scan_engine(exchange, notifier):
             # ── AUTO SHORT nếu bật (hard hoặc soft mode) ──────────────────────────────
             if (auto_short or soft_short) and confirmed_this_round:
                 with lock:
-                    n_open = len(state.get("open_positions", []))
+                    n_open = _n_capped_open()
                 if n_open >= config.MAX_OPEN_POSITIONS:
                     confirmed_this_round = []
 
@@ -6404,7 +6419,7 @@ def liq_engine(exchange, notifier, liq_tracker: LiquidationTracker):
 
             # Kiểm tra số lệnh đang mở
             with lock:
-                n_open   = len(state.get("open_positions", []))
+                n_open   = _n_capped_open()
                 n_splits = len(state.get("split_positions", {}))
             max_pos = getattr(config, "MAX_OPEN_POSITIONS", 3)
 
@@ -9053,6 +9068,7 @@ if __name__ == "__main__":
     # (called immediately by its worker) already sees the persisted BAB share.
     bab = None
     try:
+        import autopilot_bab as autopilot_bab_mod
         from autopilot_bab import AutoPilotBABService
 
         def _bab_entry(symbol, order_side, qty, cid, allow_existing):
@@ -9061,18 +9077,19 @@ if __name__ == "__main__":
                                              allow_existing_symbol=allow_existing)
 
         def _bab_capacity():
-            live = {p.get("symbol") for p in _get_live_open_positions(exchange)}
-            orders = exchange._get("/fapi/v1/openOrders", signed=True)
-            if not isinstance(orders, list):
-                raise RuntimeError("openOrders trống (rate limit)")   # -> free = 0, opens skipped
-            pend = {o.get("symbol") for o in orders if not o.get("reduceOnly", False)}
-            return max(0, config.MAX_OPEN_POSITIONS - len(live | pend)), config.MAX_OPEN_POSITIONS
+            # BAB has its own budget of 2*K slots outside the shared MAX_OPEN_POSITIONS.
+            slots = 2 * autopilot_bab_mod.K
+            return max(0, slots - len(_cap_exempt_symbols())), slots
 
         def _bab_symbols_changed(added=(), removed=()):
             with lock:
                 ex = state.setdefault("profit_protection_excluded_symbols", set())
                 ex.update(added)
                 ex.difference_update(removed)
+                own = set(state.get("bab_symbols") or ())
+                own.update(added)
+                own.difference_update(removed)
+                state["bab_symbols"] = own       # replaced (not mutated) so lock-free readers see a stable set
             for s in removed:
                 _remove_entry_cache(s)
 
@@ -9092,6 +9109,7 @@ if __name__ == "__main__":
         state["_autopilot_bab_service"] = bab
         with lock:
             state.setdefault("profit_protection_excluded_symbols", set()).update(bab.owned_symbols())
+            state["bab_symbols"] = set(bab.owned_symbols())
     except Exception as exc:
         bab = None
         logger.warning(f"[AutoPilotBAB] init failed: {exc}")
