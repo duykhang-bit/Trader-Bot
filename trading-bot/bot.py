@@ -219,6 +219,7 @@ def _prepare_pump_short(exchange, symbol: str, source: str, peak_price: float,
             market_proximity_pct=getattr(config, "PUMP_MARKET_ENTRY_PROXIMITY_PCT", 0.20),
             max_above_entry_pct=getattr(config, "PUMP_MAX_ABOVE_ENTRY_PCT", 0.75),
             max_retest_distance_pct=getattr(config, "PUMP_MAX_RETEST_DISTANCE_PCT", 5.0),
+            market_when_below=getattr(config, "PUMP_SHORT_IMMEDIATE", True),
         )
         if decision.action == "REJECT":
             logger.info(f"[PumpCoord] {source} {symbol}: reject ({decision.reason})")
@@ -251,6 +252,7 @@ def _prepare_pump_short(exchange, symbol: str, source: str, peak_price: float,
         market_proximity_pct=getattr(config, "PUMP_MARKET_ENTRY_PROXIMITY_PCT", 0.20),
         max_above_entry_pct=getattr(config, "PUMP_MAX_ABOVE_ENTRY_PCT", 0.75),
         max_retest_distance_pct=getattr(config, "PUMP_MAX_RETEST_DISTANCE_PCT", 5.0),
+        market_when_below=getattr(config, "PUMP_SHORT_IMMEDIATE", True),
     )
     if decision.action == "REJECT":
         logger.info(f"[PumpCoord] {source} {symbol}: reject ({decision.reason})")

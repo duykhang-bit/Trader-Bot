@@ -887,8 +887,6 @@ class PumpRealtimeTierTests(unittest.TestCase):
         self.assertEqual(tracker["invalidated_high"], 112.0)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class PumpNoBosEntryTests(unittest.TestCase):
@@ -971,3 +969,18 @@ class PumpVelocityGateTests(unittest.TestCase):
         ticks += [(611, 111.5), (612, 110.9), (613, 110.6)]            # drop fast
         self.feed(ticks)
         self.assertEqual(self.triggers, ["AAAUSDT"])
+
+
+class ImmediateShortTest(unittest.TestCase):
+    def test_market_when_price_already_below_entry(self):
+        from pump_entry_coordinator import decide_short_entry
+        d = decide_short_entry(current_price=0.01481, planned_entry=0.0152364, market_when_below=True)
+        self.assertEqual((d.action, d.price), ("MARKET", 0.01481))
+        d = decide_short_entry(current_price=0.01481, planned_entry=0.0152364)
+        self.assertEqual(d.action, "LIMIT")                      # old behaviour still available
+        d = decide_short_entry(current_price=0.0130, planned_entry=0.0152364, market_when_below=True)
+        self.assertEqual(d.action, "REJECT")                     # fell >5%: too late, skip
+
+
+if __name__ == "__main__":
+    unittest.main()

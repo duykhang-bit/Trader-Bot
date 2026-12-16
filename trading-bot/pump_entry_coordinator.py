@@ -139,8 +139,13 @@ def detect_bearish_bos_1m(candles: Any, *, now_ms: int,
 def decide_short_entry(*, current_price: float, planned_entry: float,
                        market_proximity_pct: float = 0.20,
                        max_above_entry_pct: float = 0.75,
-                       max_retest_distance_pct: float = 5.0) -> ShortEntryDecision:
-    """Choose a non-marketable SELL LIMIT, a tightly revalidated MARKET, or reject."""
+                       max_retest_distance_pct: float = 5.0,
+                       market_when_below: bool = False) -> ShortEntryDecision:
+    """Choose a non-marketable SELL LIMIT, a tightly revalidated MARKET, or reject.
+
+    market_when_below=True: price already fell under the planned entry (within
+    max_retest_distance_pct) -> SHORT MARKET now instead of waiting for a retest.
+    """
     if current_price <= 0 or planned_entry <= 0:
         return ShortEntryDecision("REJECT", 0.0, "invalid_price")
     delta_pct = (current_price - planned_entry) / planned_entry * 100.0
@@ -148,6 +153,8 @@ def decide_short_entry(*, current_price: float, planned_entry: float,
         distance = abs(delta_pct)
         if distance > abs(max_retest_distance_pct):
             return ShortEntryDecision("REJECT", 0.0, "retest_too_far_below")
+        if market_when_below:
+            return ShortEntryDecision("MARKET", current_price, "already_dropping_enter_now")
         return ShortEntryDecision("LIMIT", planned_entry, "wait_for_retest_above_market")
     if delta_pct > abs(market_proximity_pct):
         reason = "price_too_far_above_entry" if delta_pct > abs(max_above_entry_pct) else "outside_market_entry_zone"

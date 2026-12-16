@@ -165,7 +165,7 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
 .foot{position:fixed;bottom:0;left:0;right:0;background:var(--surface);border-top:1px solid var(--line);
   display:flex;justify-content:space-between;padding:6px 28px;font-size:12px;color:var(--muted)}
 .foot b{color:var(--text)}
-.toast{position:fixed;right:20px;bottom:44px;background:var(--text);color:var(--bg);padding:10px 16px;border-radius:10px;display:none}
+.toast{position:fixed;z-index:9999;right:20px;bottom:44px;background:var(--text);color:var(--bg);padding:10px 16px;border-radius:10px;display:none}
 .row>*,.row2>*,.grid4>*{min-width:0}
 .tscroll{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:0 -4px;padding:0 4px}
 .tscroll table{min-width:560px}
@@ -377,7 +377,8 @@ addEventListener('message',e=>{if(e.origin===location.origin&&e.data&&e.data.typ
 paintTheme();
 
 async function j(url,opt){const r=await fetch(url,opt);if(r.status===401){location.href='/login';throw 0}return r.json()}
-function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';setTimeout(()=>e.style.display='none',2500)}
+let toastT=0;function toast(t,ok=true){const e=$('toast');e.textContent=t;e.style.display='block';e.style.background=ok?'':'#b42318';clearTimeout(toastT);toastT=setTimeout(()=>e.style.display='none',3000)}
+addEventListener('message',e=>{if(e.origin===location.origin&&e.data&&e.data.type==='controls-toast')toast(e.data.msg,e.data.ok)});
 
 document.querySelectorAll('.tab[data-v]').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));b.classList.add('on');

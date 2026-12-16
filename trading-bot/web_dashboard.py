@@ -2150,7 +2150,7 @@ def api_settings():
     if leverage is not None and 1 <= int(leverage) <= 125:
         _config.LEVERAGE = int(leverage)
         msgs.append(f"Leverage={leverage}x")
-    if max_positions is not None and 1 <= int(max_positions) <= 20:
+    if max_positions is not None and 1 <= int(max_positions) <= 50:
         _config.MAX_OPEN_POSITIONS = int(max_positions)
         msgs.append(f"Max Positions={max_positions}")
 
@@ -2867,7 +2867,7 @@ def api_p0_settings_save():
         if "risk_max_order_usdt" in data:
             _cfg.RISK_MAX_ORDER_USDT       = max(0.0, min(500.0, float(data["risk_max_order_usdt"])))
         if "max_open_positions" in data:
-            _cfg.MAX_OPEN_POSITIONS        = max(1, min(20, int(data["max_open_positions"])))
+            _cfg.MAX_OPEN_POSITIONS        = max(1, min(50, int(data["max_open_positions"])))
         if "min_rr" in data:
             _cfg.MIN_RR                    = max(1.0, min(5.0, float(data["min_rr"])))
         if "sl_structure_enabled" in data:

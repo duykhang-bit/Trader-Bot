@@ -340,6 +340,12 @@ function ppTierBadgeHtml(ppInfo) {
 }
 
 function toast(msg, ok=true) {
+    // Inside the Pro dashboard the controls iframe is stretched to its full
+    // height, so a fixed toast lands far below the screen (invisible on mobile).
+    // Show it in the parent page instead.
+    if (window.parent !== window) {
+        try { window.parent.postMessage({type: 'controls-toast', msg: String(msg), ok: !!ok}, location.origin); return; } catch (e) {}
+    }
     const el = document.createElement('div');
     el.className = 'toast ' + (ok ? 'toast-ok' : 'toast-err');
     el.textContent = msg;
@@ -2135,7 +2141,7 @@ function renderDashboard(d) {
             <label style="font-size:12px;color:#8b949e">Leverage:</label>
             <input id="set-leverage" type="number" value="${d.settings.leverage}" style="width:55px">
             <label style="font-size:12px;color:#8b949e">Max Positions:</label>
-            <input id="set-max-positions" type="number" value="${d.settings.max_open_positions || 6}" style="width:55px" min="1" max="20">
+            <input id="set-max-positions" type="number" value="${d.settings.max_open_positions || 6}" style="width:55px" min="1" max="50">
             <button class="btn btn-blue btn-sm" onclick="updateSettings()">Save</button>
             <span style="font-size:11px;color:#8b949e">Bot dùng giá trị này khi tự động vào lệnh</span>
         </div>
@@ -2536,7 +2542,7 @@ function renderDashboard(d) {
             </div>
             <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px">
               <span style="font-size:12px;color:#8b949e;width:110px">Max positions:</span>
-              <input type="number" id="p0-max-positions" min="1" max="20" step="1"
+              <input type="number" id="p0-max-positions" min="1" max="50" step="1"
                      style="width:60px;background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:4px;padding:3px 6px;font-size:12px">
               <span style="font-size:11px;color:#484f58">coin đồng thời</span>
             </div>
