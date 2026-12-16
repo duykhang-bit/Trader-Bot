@@ -9012,7 +9012,8 @@ if __name__ == "__main__":
         autopilot_v2 = AutoPilotV2Service(exchange, open_callback=_ap2_open, close_callback=_ap_close,
                                           move_stop_callback=_ap_move_stop, add_callback=_ap2_add,
                                           position_fn=exchange.get_position,
-                                          equity_fn=exchange.get_total_equity)
+                                          equity_fn=exchange.get_total_equity,
+                                          can_trade_fn=_ap_runtime_on)
         state["_autopilot_v2_service"] = autopilot_v2
         with lock:
             state.setdefault("profit_protection_excluded_symbols", set()).update(autopilot_v2.owned_symbols())

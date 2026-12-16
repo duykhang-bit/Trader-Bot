@@ -92,13 +92,14 @@ def signals(frames):
 
 class AutoPilotV2Service:
     def __init__(self, exchange, *, open_callback=None, close_callback=None, move_stop_callback=None,
-                 add_callback=None, position_fn=None, equity_fn=None, default_mode="REAL", now_fn=time.time, persistence_file=PERSISTENCE_FILE):
+                 add_callback=None, position_fn=None, equity_fn=None, default_mode="REAL", can_trade_fn=None, now_fn=time.time, persistence_file=PERSISTENCE_FILE):
         self.exchange = exchange
         self.open_callback = open_callback
         self.close_callback = close_callback
         self.move_stop_callback = move_stop_callback
         self.add_callback = add_callback
         self.equity_fn = equity_fn
+        self.can_trade_fn = can_trade_fn
         self.default_mode = default_mode
         self.position_fn = position_fn
         self._now = now_fn
@@ -319,6 +320,10 @@ class AutoPilotV2Service:
         with self._lock:
             if self._data["last_bar"] >= last_closed_open:
                 return {"state": "waiting"}
+            real = self._data["mode"] == "REAL"
+        # Bot Pause: không chốt nến này, để khi Resume vẫn vào được lệnh của nến hiện tại
+        if real and self.can_trade_fn is not None and not self.can_trade_fn():
+            return {"state": "paused"}
         frames = {s: closed_frame(self.exchange.get_klines(s, "4h", limit=KLINE_LIMIT), now_ms) for s in self.universe}
         if any(len(f) < MIN_BARS for f in frames.values()):
             raise RuntimeError("Thiếu dữ liệu nến 4h để tính tín hiệu")

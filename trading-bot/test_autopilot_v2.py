@@ -452,6 +452,17 @@ class RealOnlyTest(unittest.TestCase):
         svc.run_once()
         self.assertEqual(calls, [{}])
 
+    def test_paused_bot_keeps_bar_for_after_resume(self):
+        on = [False]
+        svc = self.make()
+        svc.can_trade_fn = lambda: on[0]
+        self.sig["SOLUSDT"] = -1
+        self.assertEqual(svc.run_once()["state"], "paused")
+        self.assertEqual(self.opens, [])
+        on[0] = True
+        self.assertEqual(svc.run_once()["state"], "decided")       # cùng nến, vào được sau Resume
+        self.assertEqual(len(self.opens), 1)
+
     def test_zero_wallet_does_not_trade(self):
         self.equity[0] = 0.0
         svc = self.make()
