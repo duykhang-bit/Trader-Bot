@@ -7036,6 +7036,15 @@ def limit_order_monitor(exchange, notifier):
                         if sym in pending_entry_syms or _is_grid_symbol(sym):
                             logger.debug(f"[AutoSLTP] Skip {sym}: còn pending entry order")
                             continue
+                        # Cross-Sectional tự quản lý: SL khẩn cấp, không TP, đóng theo lịch rebalance
+                        try:
+                            _xs = state.get("_cross_sectional_service")
+                            _xs_trade = (_xs.snapshot() or {}).get("current_trade") if _xs else None
+                            if _xs_trade and str(_xs_trade.get("symbol", "")).upper() == sym:
+                                logger.debug(f"[AutoSLTP] Skip {sym}: Cross-Sectional tự quản lý")
+                                continue
+                        except Exception:
+                            pass
                         # Bỏ qua nếu đã đặt trong 5 phút gần đây
                         if sym in _sltp_cooldown and now_ts - _sltp_cooldown[sym] < 300:
                             continue
@@ -7060,7 +7069,8 @@ def limit_order_monitor(exchange, notifier):
 
                         result = auto_set_sltp(exchange, sym, pos["side"],
                                                pos["entry"], pos["qty"], liq_tracker,
-                                               sl_floor=_sl_floor)
+                                               sl_floor=_sl_floor,
+                                               place_sl=not pos["has_sl"], place_tp=not pos["has_tp"])
                         _sltp_cooldown[sym] = now_ts  # Đánh dấu đã đặt
                         # Notify Telegram
                         try:

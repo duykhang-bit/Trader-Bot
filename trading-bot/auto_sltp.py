@@ -426,7 +426,7 @@ def get_positions_without_sltp(exchange) -> List[Dict]:
 
 
 def auto_set_sltp(exchange, symbol: str, side: str, entry: float, qty: float,
-                  liq_tracker=None, sl_floor=None) -> Dict:
+                  liq_tracker=None, sl_floor=None, place_sl=True, place_tp=True) -> Dict:
     """
     Phân tích chart và tự đặt SL/TP trên Binance cho position.
     sl_floor: SL không được xa hơn mức này (để giới hạn risk 1%)
@@ -477,21 +477,27 @@ def auto_set_sltp(exchange, symbol: str, side: str, entry: float, qty: float,
     sl_ok = False
     tp_ok = False
 
-    # Đặt SL
-    try:
-        exchange.place_stop_loss_order(symbol, close_side, qty, sl)
+    # Đặt SL (chỉ khi lệnh chưa có SL — tránh 2 SL chồng nhau)
+    if place_sl:
+        try:
+            exchange.place_stop_loss_order(symbol, close_side, qty, sl)
+            sl_ok = True
+            logger.info(f"[AutoSLTP] SL placed: {symbol} {close_side} qty={qty} @ {sl}")
+        except Exception as e:
+            logger.error(f"[AutoSLTP] SL failed {symbol}: {e}")
+    else:
         sl_ok = True
-        logger.info(f"[AutoSLTP] SL placed: {symbol} {close_side} qty={qty} @ {sl}")
-    except Exception as e:
-        logger.error(f"[AutoSLTP] SL failed {symbol}: {e}")
 
-    # Đặt TP
-    try:
-        exchange.place_take_profit_order(symbol, close_side, qty, tp)
+    # Đặt TP (chỉ khi lệnh chưa có TP)
+    if place_tp:
+        try:
+            exchange.place_take_profit_order(symbol, close_side, qty, tp)
+            tp_ok = True
+            logger.info(f"[AutoSLTP] TP placed: {symbol} {close_side} qty={qty} @ {tp}")
+        except Exception as e:
+            logger.error(f"[AutoSLTP] TP failed {symbol}: {e}")
+    else:
         tp_ok = True
-        logger.info(f"[AutoSLTP] TP placed: {symbol} {close_side} qty={qty} @ {tp}")
-    except Exception as e:
-        logger.error(f"[AutoSLTP] TP failed {symbol}: {e}")
 
     if sl_ok and tp_ok:
         msg = (f"✅ SL/TP đã đặt cho {symbol} {side}\n"
