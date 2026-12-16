@@ -339,7 +339,16 @@ function ppTierBadgeHtml(ppInfo) {
     return '<span style="color:#484f58;font-size:10px">T1</span>';
 }
 
+// apiPost's generic toast waits briefly; a caller toast right after the
+// request replaces it, so one action shows one notification.
+const _pendingApiToasts = new Set();
+function _apiToast(msg, ok) {
+    const t = setTimeout(() => { _pendingApiToasts.delete(t); toast(msg, ok); }, 300);
+    _pendingApiToasts.add(t);
+}
 function toast(msg, ok=true) {
+    _pendingApiToasts.forEach(clearTimeout);
+    _pendingApiToasts.clear();
     // Inside the Pro dashboard the controls iframe is stretched to its full
     // height, so a fixed toast lands far below the screen (invisible on mobile).
     // Show it in the parent page instead.
@@ -380,11 +389,11 @@ async function apiPost(url, body={}) {
             signal: AbortSignal.timeout(15000)  // 15s timeout
         });
         const d = await r.json();
-        if (d.ok) toast(d.msg || 'OK'); else toast(d.msg || 'Error', false);
+        if (d.ok) _apiToast(d.msg || 'OK', true); else _apiToast(d.msg || 'Error', false);
         return d;
     } catch(e) {
         const msg = e.name === 'TimeoutError' ? 'Request timeout — thử lại' : 'Request failed';
-        toast(msg, false);
+        _apiToast(msg, false);
         return {ok:false};
     }
 }
