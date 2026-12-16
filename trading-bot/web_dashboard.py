@@ -1822,54 +1822,64 @@ def api_quick_trade():
 
         order_side = "BUY" if side == "LONG" else "SELL"
         _exchange.place_market_order(symbol, order_side, qty)
+        # Trả lời web ngay khi lệnh đã khớp; SL/TP + nhật ký + Telegram chạy nền
+        # (lấy nến 15m + đặt 2 lệnh mất 1–3s). AutoSLTP vẫn bắt lệnh nếu SL nền lỗi.
+        def _qt_after(symbol=symbol, side=side, qty=qty, price=price, leverage=leverage):
+            try:
 
-        # Auto SL/TP — cùng công thức lệnh scan (bot.py BƯỚC 7):
-        # SL = max(2×ATR15m, 2%) từ entry, TP = 8×ATR15m.
-        import time as _t; _t.sleep(0.5)
-        sl = tp = 0
-        try:
-            from indicators import calculate_atr
-            from scanner import _klines_to_df
-            df15 = _klines_to_df(_exchange.get_klines(symbol, "15m", limit=20))
-            atr_15m = float(calculate_atr(df15["high"], df15["low"], df15["close"]).iloc[-1])
-            p = float(price)
-            dist = max(atr_15m * 2.0, p * 0.02)
-            if side == "LONG":
-                sl, tp = p - dist, p + atr_15m * 8
-            else:
-                sl, tp = p + dist, p - atr_15m * 8
-            sl, tp = round(sl, 8), round(tp, 8)
-            if tp <= 0:
-                raise ValueError("TP <= 0")
-            logger.info(f"[QuickTrade] {symbol} {side} SL/TP như scan: entry={p:.6g} "
-                        f"sl={sl:.6g}({dist/p*100:.2f}%) tp={tp:.6g} RR={abs(tp-p)/dist:.2f}")
-            close_side = "SELL" if side == "LONG" else "BUY"
-            try: _exchange.place_stop_loss_order(symbol, close_side, qty, sl)
-            except: pass
-            try: _exchange.place_take_profit_order(symbol, close_side, qty, tp)
-            except: pass
-        except: pass
+                # Auto SL/TP — cùng công thức lệnh scan (bot.py BƯỚC 7):
+                # SL = max(2×ATR15m, 2%) từ entry, TP = 8×ATR15m.
+                import time as _t; _t.sleep(0.5)
+                sl = tp = 0
+                try:
+                    from indicators import calculate_atr
+                    from scanner import _klines_to_df
+                    df15 = _klines_to_df(_exchange.get_klines(symbol, "15m", limit=20))
+                    atr_15m = float(calculate_atr(df15["high"], df15["low"], df15["close"]).iloc[-1])
+                    p = float(price)
+                    dist = max(atr_15m * 2.0, p * 0.02)
+                    if side == "LONG":
+                        sl, tp = p - dist, p + atr_15m * 8
+                    else:
+                        sl, tp = p + dist, p - atr_15m * 8
+                    sl, tp = round(sl, 8), round(tp, 8)
+                    if tp <= 0:
+                        raise ValueError("TP <= 0")
+                    logger.info(f"[QuickTrade] {symbol} {side} SL/TP như scan: entry={p:.6g} "
+                                f"sl={sl:.6g}({dist/p*100:.2f}%) tp={tp:.6g} RR={abs(tp-p)/dist:.2f}")
+                    close_side = "SELL" if side == "LONG" else "BUY"
+                    try: _exchange.place_stop_loss_order(symbol, close_side, qty, sl)
+                    except: pass
+                    try: _exchange.place_take_profit_order(symbol, close_side, qty, tp)
+                    except: pass
+                except: pass
 
-        with _lock:
-            _state["trade_log"].append({
-                "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "symbol": symbol, "side": side,
-                "entry": price, "sl": sl, "tp": tp,
-                "qty": qty, "status": "OPEN", "note": "quick_trade",
-            })
-        from trade_history import save_history
-        save_history(list(_state.get("trade_log", [])))
+                with _lock:
+                    _state["trade_log"].append({
+                        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "symbol": symbol, "side": side,
+                        "entry": price, "sl": sl, "tp": tp,
+                        "qty": qty, "status": "OPEN", "note": "quick_trade",
+                    })
+                from trade_history import save_history
+                save_history(list(_state.get("trade_log", [])))
 
+                msg = f"{'🔴' if side=='SHORT' else '🟢'} {side} {symbol} @ ${price:.6g} qty={qty} lev={leverage}x"
+                if shrunk:
+                    msg += f" (thu nhỏ cho vừa khả dụng ${available:.2f})"
+                logger.info(f"[QuickTrade] {msg}")
+                try:
+                    _noti = _state.get("_notifier") if _state else None
+                    if _noti:
+                        _noti.telegram.send(f"⚡ <b>QUICK {side}</b>\n🪙 {symbol} @ ${price:,.6g}\n📦 qty={qty} {leverage}x")
+                except: pass
+            except Exception as _bg:
+                logger.error(f"[QuickTrade] {symbol} {side} SL/TP nền lỗi: {_bg}")
         msg = f"{'🔴' if side=='SHORT' else '🟢'} {side} {symbol} @ ${price:.6g} qty={qty} lev={leverage}x"
         if shrunk:
             msg += f" (thu nhỏ cho vừa khả dụng ${available:.2f})"
-        logger.info(f"[QuickTrade] {msg}")
-        try:
-            _noti = _state.get("_notifier") if _state else None
-            if _noti:
-                _noti.telegram.send(f"⚡ <b>QUICK {side}</b>\n🪙 {symbol} @ ${price:,.6g}\n📦 qty={qty} {leverage}x")
-        except: pass
-        return jsonify({"ok": True, "msg": msg})
+        threading.Thread(target=_qt_after, name=f"quicktrade-{symbol}", daemon=True).start()
+        return jsonify({"ok": True, "msg": msg + " · đang đặt SL/TP"})
     except Exception as e:
         logger.error(f"[QuickTrade] {symbol} {side}: {e}")
         return jsonify({"ok": False, "msg": str(e)[:200]})

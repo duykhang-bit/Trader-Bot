@@ -393,14 +393,14 @@ async function toggleBot() { await apiPost('/api/toggle'); refresh(); }
 async function quickShort() {
     const sym = document.getElementById('qs-symbol').value.trim().toUpperCase();
     if (!sym) { toast('Nhập coin!', false); return; }
-    const r = await apiPost('/api/quick_trade', {symbol: sym, side: 'SHORT'});
-    if (r && r.ok) { toast(r.msg); refresh(); } else { toast(r?.msg || 'Lỗi', false); }
+    const r = await apiPost('/api/quick_trade', {symbol: sym, side: 'SHORT'});  // apiPost đã hiện thông báo
+    if (r && r.ok) refresh();
 }
 async function quickLong() {
     const sym = document.getElementById('qs-symbol').value.trim().toUpperCase();
     if (!sym) { toast('Nhập coin!', false); return; }
-    const r = await apiPost('/api/quick_trade', {symbol: sym, side: 'LONG'});
-    if (r && r.ok) { toast(r.msg); refresh(); } else { toast(r?.msg || 'Lỗi', false); }
+    const r = await apiPost('/api/quick_trade', {symbol: sym, side: 'LONG'});  // apiPost đã hiện thông báo
+    if (r && r.ok) refresh();
 }
 async function toggleOrphan(enabled) {
     await apiPost('/api/set_auto_cancel', {enabled: enabled});

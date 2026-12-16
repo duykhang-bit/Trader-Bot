@@ -1376,6 +1376,8 @@ _SPIKE_WINDOW_SEC   = 5     # cửa sổ 5 giây — dev pump xảy ra trong và
 _SPIKE_MIN_PCT      = 3.0   # tăng >= 3% trong 5s → nghi ngờ pump
 _SPIKE_CONFIRM_PCT  = 5.0   # tăng >= 5% trong 5s → xác nhận, SHORT ngay không cần indicators
 _SPIKE_COOLDOWN_SEC = 120   # 2 phút không spam cùng coin
+_SPIKE_WATCH_ALERT_COOLDOWN_SEC = 900   # tin "chỉ theo dõi": tối đa 1 lần / 15 phút / coin
+_spike_watch_alert_last: dict = {}      # {symbol: (ts, tiers)}
 
 # ── Dump detector — phát hiện dump nhanh để SHORT sớm ──
 # Dùng chung WS price history, KHÔNG cần REST call thêm
@@ -1994,10 +1996,17 @@ def _ws_spike_full_analysis(sym: str, trigger_price: float, spike_pct: float,
                 state["pump_signals"] = signals[-100:]
 
         # ── ALERT: cần >= 2/3 tầng ─────────────────────────
-        should_alert = (
-            confirm["tiers_passed"] >= 2 or
-            spike_pct >= _SPIKE_CONFIRM_PCT
-        )
+        actionable = bool(sig and getattr(sig, "is_pump_top", False))
+        should_alert = actionable or confirm["tiers_passed"] >= 2
+        if should_alert and not actionable:
+            # Tin "chỉ theo dõi" (chưa đủ tín hiệu SHORT): chống spam mỗi lần coin re-arm
+            last_ts, last_tiers = _spike_watch_alert_last.get(sym, (0.0, 0))
+            if (time.time() - last_ts < _SPIKE_WATCH_ALERT_COOLDOWN_SEC
+                    and confirm["tiers_passed"] <= last_tiers):
+                logger.info(f"[WS-3Tier] {sym}: alert theo dõi bị gộp (cooldown 15 phút)")
+                should_alert = False
+            else:
+                _spike_watch_alert_last[sym] = (time.time(), confirm["tiers_passed"])
 
         if should_alert:
             _ws_spike_send_alert(
