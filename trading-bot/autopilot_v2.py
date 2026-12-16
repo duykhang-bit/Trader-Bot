@@ -92,7 +92,8 @@ def signals(frames):
 
 class AutoPilotV2Service:
     def __init__(self, exchange, *, open_callback=None, close_callback=None, move_stop_callback=None,
-                 add_callback=None, position_fn=None, equity_fn=None, default_mode="REAL", can_trade_fn=None, now_fn=time.time, persistence_file=PERSISTENCE_FILE):
+                 add_callback=None, position_fn=None, equity_fn=None, default_mode="REAL", can_trade_fn=None, now_fn=time.time, persistence_file=PERSISTENCE_FILE,
+                 capital_share_fn=None):
         self.exchange = exchange
         self.open_callback = open_callback
         self.close_callback = close_callback
@@ -100,6 +101,8 @@ class AutoPilotV2Service:
         self.add_callback = add_callback
         self.equity_fn = equity_fn
         self.can_trade_fn = can_trade_fn
+        self.capital_share_fn = capital_share_fn   # phần vốn v2 được dùng (1 − % vốn BAB)
+        self._share_last = 1.0
         self._equity_cache = (0.0, 0.0)
         self.default_mode = default_mode
         self.position_fn = position_fn
@@ -172,7 +175,8 @@ class AutoPilotV2Service:
             base = self._real_base()
             d["sizing"] = {"base": round(base, 2), "auto": not (d.get("real_capital") or 0) > 0,
                            "risk_pct": d.get("risk_pct"), "loss_per_trade": round(base * float(d.get("risk_pct") or 0), 2),
-                           "leverage": d.get("leverage")}
+                           "leverage": d.get("leverage"), "full_base": round(self.full_base(), 2),
+                           "share": round(self._capital_share(), 4)}
         d["backtest_lev"] = BACKTEST_LEV
         d["leverage_choices"] = list(LEVERAGE_CHOICES)
         d["max_stop_pct"] = round(min(MAX_STOP_DIST, 0.9 / int(d.get("leverage") or LEVERAGE)) * 100, 1)
@@ -272,7 +276,7 @@ class AutoPilotV2Service:
         """SL xa nhất: như backtest (18%) nhưng luôn trước giá thanh lý của đòn bẩy đã chọn."""
         return min(MAX_STOP_DIST, 0.9 / self._lev())
 
-    def _real_base(self):
+    def full_base(self):
         """Vốn REAL: số người dùng nhập, hoặc (0) số dư ký quỹ ví Futures."""
         cap = float(self._data["real_capital"] or 0)
         if cap > 0:
@@ -289,6 +293,18 @@ class AutoPilotV2Service:
         except Exception as exc:
             logger.warning("[AutoPilotV2] equity fetch failed: %s", exc)
             return val
+    def _capital_share(self):
+        """Phần vốn của v2 (0–1). Lỗi → dùng giá trị tốt gần nhất."""
+        if self.capital_share_fn is None:
+            return 1.0
+        try:
+            self._share_last = min(1.0, max(0.0, float(self.capital_share_fn())))
+        except Exception as exc:
+            logger.warning("[AutoPilotV2] capital share failed: %s", exc)
+        return self._share_last
+    def _real_base(self):
+        """Vốn REAL v2 sau khi chia cho BAB: full_base × phần vốn."""
+        return self.full_base() * self._capital_share()
 
     def _base(self, mode, prices):
         return self._equity_paper(prices) if mode == "PAPER" else self._real_base()

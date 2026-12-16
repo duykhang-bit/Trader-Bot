@@ -341,6 +341,29 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
         <div id="ap-events" style="max-height:520px;overflow:auto;font-size:12px"></div>
       </div>
     </div>
+    <div class="card" id="bab-card" style="margin-top:16px">
+      <div class="head"><div><h3>BAB (trung tính BTC)</h3><div class="sub">Long 3 coin beta thấp, short 3 coin beta cao so với BTC (beta 30 ngày) · rebalance mỗi ngày 00:05 UTC, trễ 1 ngày · SL khẩn cấp mỗi vị thế · sụt 30% từ đỉnh thì đóng hết và TẮT</div></div>
+        <span id="bab-badge" class="badge warn">--</span></div>
+      <div class="note" id="bab-note">Đang tải BAB…</div>
+      <div class="mini" id="bab-kpi" style="flex-wrap:wrap;gap:14px"></div><br>
+      <div class="mini"><span>% vốn AutoPilot v2 dành cho BAB</span><div class="seg" id="bab-pct"></div></div><br>
+      <div class="mini"><span>Đòn bẩy (SL khẩn cấp cách <b id="bab-stop">--</b>%)</span><div class="seg" id="bab-lev"></div></div><br>
+      <button class="btn primary" id="bab-toggle" style="width:100%">--</button>
+      <div class="sub" style="margin-top:8px" id="bab-next"></div>
+      <div class="sub" style="margin-top:4px" id="bab-cap"></div>
+      <div id="bab-orphans" style="display:none;margin-top:8px"></div>
+      <div class="head" style="margin-top:14px"><div><h3>Chân LONG / SHORT</h3><div class="sub" id="bab-sig"></div></div></div>
+      <div class="tscroll"><table style="min-width:0"><thead><tr><th>Coin</th><th>Chân</th><th>Beta</th><th>Mục tiêu $</th><th>Đang giữ $</th><th>Chênh $</th></tr></thead><tbody id="bab-rows"></tbody></table></div>
+      <div class="head" style="margin-top:14px"><div><h3>Vị thế BAB</h3></div></div>
+      <div class="tscroll"><table style="min-width:0"><thead><tr><th>Coin</th><th>Side</th><th>Lev</th><th>Entry</th><th>SL</th><th>Giá trị</th><th>Chưa chốt</th></tr></thead><tbody id="bab-pos"></tbody></table></div>
+      <div class="row2" style="margin-top:14px">
+        <div><div class="head"><div><h3>Lệnh đã đóng (ước tính)</h3></div></div>
+          <div class="tscroll"><table style="min-width:0"><thead><tr><th>Coin</th><th>Side</th><th>Entry</th><th>Exit</th><th>PnL</th><th>Lý do</th><th>Đóng lúc</th></tr></thead><tbody id="bab-closed"></tbody></table></div></div>
+        <div><div class="head"><div><h3>Nhật ký BAB</h3></div></div>
+          <div id="bab-events" style="max-height:360px;overflow:auto;font-size:12px"></div></div>
+      </div>
+      <div class="sub" style="margin-top:8px" id="bab-bt"></div>
+    </div>
   </div>
 
   <!-- STRATEGY LAB -->
@@ -469,7 +492,7 @@ async function loadState(){
   const w=[...(s.financial_warnings||[]),...(s.errors||[])];
   $('warn').style.display=w.length?'block':'none';$('warn').textContent=w.join(' · ');
 
-  renderAutopilot(s.autopilot,'v1');renderAutopilot(s.autopilot_v2,'v2');
+  renderAutopilot(s.autopilot,'v1');renderAutopilot(s.autopilot_v2,'v2');renderBab(s.autopilot_bab);
   const t=s.trades_history||[];
   $('trades').innerHTML=t.length?t.map(x=>`<tr><td><span class="sym">${(x.symbol||'').replace('USDT','')}</span></td>
     <td class="side-${(x.side||'')[0]}">${x.side||''}</td><td>${fmt(x.entry,4)}</td><td>${fmt(x.close,4)}</td>
@@ -649,6 +672,56 @@ $('ap-toggle').onclick=e=>{if(!apLast)return;const on=!apLast.enabled,C=apCfg();
 async function manualRefresh(b){b.disabled=true;const t=b.textContent;b.textContent='Đang tải…';
   try{await Promise.all([loadState(),loadEquity(),loadDaily()]);toast('Đã làm mới lúc '+new Date().toLocaleTimeString('vi-VN'))}
   catch(e){toast('Làm mới lỗi — kiểm tra mạng',false)}finally{b.disabled=false;b.textContent=t}}
+// ── BAB (trung tính BTC) ──
+const BAB_NOTE='Backtest 07/2025-11/2026: 50% v2 + 50% BAB +115%/sụt 17%; BAB riêng +33%/sụt 20%, năm 2026 −3.6%. Quá khứ không đảm bảo tương lai.';
+const vnT=t=>t?new Date((t+7*3600)*1000).toISOString().slice(0,16).replace('T',' ')+' (giờ VN)':'--';
+let babLast=null;
+function babSet(btn,body){act(btn,()=>post('/api/autopilot-bab/config',body))}
+function renderBab(b){
+  babLast=b;
+  if(!b||!b.available){$('bab-note').textContent='BAB chưa khởi động'+(b&&b.error?': '+b.error:'');$('bab-badge').textContent='--';return}
+  const pct=Math.round((b.bab_pct||0)*100),pos=b.positions||{},np=Object.keys(pos).length;
+  $('bab-badge').textContent=b.enabled?'BẬT':'TẮT';$('bab-badge').className='badge '+(b.enabled?'good':'warn');
+  let note=`<b>${b.enabled?'Đang BẬT':'Đang TẮT'}</b> · ${pct}% vốn · ${b.leverage}x · ${np} vị thế`;
+  if(b.close_all)note+=' · <span class="neg">Đang đóng vị thế…</span>';
+  if(b.halted_reason)note+=` · <span class="neg">${esc(b.halted_reason)}</span>`;
+  if(b.error)note+=` · <span class="neg">lỗi: ${esc(b.error)}</span>`;
+  $('bab-note').innerHTML=note;
+  $('bab-kpi').innerHTML=[`Vốn BAB <b>$${fmt(b.capital)}</b> (${pct}% × $${fmt(b.full_base)} vốn AutoPilot v2)`,
+    `Equity <b>$${fmt(b.sleeve_equity)}</b> / đỉnh $${fmt(b.peak)} / sụt ${fmt(b.drawdown_pct,1)}%`,
+    `Lời/lỗ đã chốt (ước tính) <b class="${cls(b.realized)}">${sgn(b.realized)}</b>`,
+    `Chưa chốt <b class="${cls(b.unrealized)}">${sgn(b.unrealized)}</b>`].map(x=>'<span>'+x+'</span>').join('');
+  $('bab-pct').innerHTML=[10,20,30,40,50].map(v=>`<button data-bp="${v}" class="${v===pct?'on':''}">${v}%</button>`).join('');
+  $('bab-lev').innerHTML=(b.leverage_choices||[1,2,3,4,5]).map(v=>`<button data-bl="${v}" class="${v===b.leverage?'on':''}">${v}x</button>`).join('');
+  $('bab-stop').textContent=fmt(b.stop_pct,1);
+  $('bab-toggle').textContent=b.enabled?'TẮT BAB (đóng hết vị thế BAB)':'BẬT BAB (tiền thật)';
+  $('bab-toggle').disabled=!!(b.close_all&&!b.enabled);
+  $('bab-next').textContent='Lần rebalance tới: '+vnT(b.next_rebalance_ts);
+  const c=(b.last_exec||{}).capacity||{};
+  $('bab-cap').textContent=`Số lệnh tối đa ${c.max||'--'}, còn trống ${c.free??'--'} (lần thực thi gần nhất) · BAB cần tối đa 6 chỗ trong 'Số lệnh tối đa'`;
+  const orph=b.orphan_stops||[];
+  $('bab-orphans').style.display=orph.length?'block':'none';
+  $('bab-orphans').innerHTML=orph.length?'<div class="note"><b class="neg">SL cũ của BAB chưa hủy được</b>: '+orph.map(o=>esc((o.symbol||'').replace('USDT',''))+' từ '+apT(o.since)+(o.kept?' (giữ đến khi vị thế đóng)':'')).join(' · ')+'</div>':'';
+  const sig=b.signal||{};
+  $('bab-sig').textContent=sig.day?('Tín hiệu ngày '+vnT(sig.day/1000).slice(0,10)+(sig.weights&&Object.keys(sig.weights).length?'':' · phẳng: '+(sig.flat_reason||''))):'Chưa có tín hiệu';
+  const rows=b.rows||[];
+  $('bab-rows').innerHTML=rows.length?rows.map(r=>`<tr><td><span class="sym">${esc(r.symbol.replace('USDT',''))}</span></td><td class="side-${r.leg[0]}">${r.leg}</td><td>${r.beta==null?'--':fmt(r.beta,2)}</td><td>${fmt(r.target_notional)}</td><td>${fmt(r.held_notional)}</td><td class="${cls(r.diff)}">${sgn(r.diff)}</td></tr>`).join(''):'<tr><td colspan="6" style="color:var(--muted)">Chưa có chân</td></tr>';
+  const pk=Object.keys(pos);
+  $('bab-pos').innerHTML=pk.length?pk.map(s=>{const p=pos[s];return `<tr><td><span class="sym">${esc(s.replace('USDT',''))}</span></td><td class="side-${p.side>0?'L':'S'}">${p.side>0?'LONG':'SHORT'}</td><td>${p.lev}x</td><td>${fmt(p.entry,4)}</td><td>${p.unprotected?'<b class="neg">CHƯA CÓ SL</b>':fmt(p.stop,4)}</td><td>${fmt(p.notional)}</td><td class="${cls(p.upnl)}">${sgn(p.upnl)}</td></tr>`}).join(''):'<tr><td colspan="7" style="color:var(--muted)">Không có vị thế BAB</td></tr>';
+  const cl=(b.closed||[]).slice(-20).reverse();
+  $('bab-closed').innerHTML=cl.length?cl.map(x=>`<tr><td><span class="sym">${esc((x.symbol||'').replace('USDT',''))}</span></td><td>${x.side>0?'LONG':'SHORT'}</td><td>${fmt(x.entry,4)}</td><td>${fmt(x.exit,4)}</td><td class="${cls(x.pnl)}">${sgn(x.pnl)}</td><td>${esc(x.reason)}</td><td>${apT(x.closed_at)}</td></tr>`).join(''):'<tr><td colspan="7" style="color:var(--muted)">Chưa có</td></tr>';
+  $('bab-events').innerHTML=(b.events||[]).slice(-20).reverse().map(e=>`<div style="padding:4px 0;border-bottom:1px solid var(--line)"><span style="color:var(--muted)">${apT(e.ts)}</span> <b>${esc(e.kind)}</b> ${esc(e.msg)}</div>`).join('')||'<div style="color:var(--muted)">Chưa có</div>';
+  $('bab-bt').textContent=b.backtest_note||BAB_NOTE;
+}
+$('bab-pct').onclick=e=>{const t=e.target.closest('button[data-bp]');if(t)babSet(t,{bab_pct:+t.dataset.bp/100})};
+$('bab-lev').onclick=e=>{const t=e.target.closest('button[data-bl]');if(t)babSet(t,{leverage:+t.dataset.bl})};
+$('bab-toggle').onclick=e=>{const b=babLast;if(!b||!b.available)return;
+  if(!b.enabled){const pct=Math.round(b.bab_pct*100),cap=fmt(b.full_base*b.bab_pct),lev=b.leverage;
+    if(!confirm(`BẬT BAB (tiền thật): long 3 coin beta thấp, short 3 coin beta cao, vốn $${cap} (${pct}% vốn AutoPilot v2), đòn bẩy ${lev}x. AutoPilot v2 còn dùng ${100-pct}% vốn.`))return;
+    babSet(e.currentTarget,{enabled:true,confirm:true})}
+  else{const n=Object.keys(b.positions||{}).length;
+    if(!confirm(`TẮT BAB sẽ ĐÓNG HẾT ${n} vị thế BAB ngay. Tiếp tục?`))return;
+    babSet(e.currentTarget,{enabled:false})}};
 function refreshAll(){loadState().catch(()=>{});loadEquity().catch(()=>{});loadDaily().catch(()=>{})}
 refreshAll();setInterval(()=>loadState().catch(()=>{}),5000);setInterval(()=>{loadEquity().catch(()=>{});loadDaily().catch(()=>{})},60000);
 setInterval(()=>$('clock').textContent=new Date().toLocaleString('vi-VN'),1000);

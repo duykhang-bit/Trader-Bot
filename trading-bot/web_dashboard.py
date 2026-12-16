@@ -1001,6 +1001,7 @@ def api_state():
         "funding_fade": _get_funding_fade_safe(),
         "autopilot": _get_autopilot_safe(),
         "autopilot_v2": _get_autopilot_safe("_autopilot_v2_service"),
+        "autopilot_bab": _get_autopilot_safe("_autopilot_bab_service"),
         "copy_trading": _get_copy_trading_safe(),
         "grid_copy": _get_grid_copy_safe(),
         "risk_alert": _get_risk_alert_safe(),
@@ -1638,6 +1639,26 @@ def api_autopilot_v2_config():
         )
     except (TypeError, ValueError) as exc:
         result = {"ok": False, "error": f"Dữ liệu không hợp lệ: {exc}"}
+    return jsonify(result), (200 if result.get("ok") else 400)
+@app.route("/api/autopilot-bab/config", methods=["POST"])
+@require_auth
+def api_autopilot_bab_config():
+    def bad(text, code=400):
+        return jsonify({"ok": False, "error": text, "msg": text}), code
+    service = _autopilot_service("_autopilot_bab_service")
+    if service is None:
+        return bad("BAB chưa khởi động", 503)
+    d = request.get_json(silent=True)
+    if not isinstance(d, dict):
+        return bad("Dữ liệu không hợp lệ")
+    if "enabled" in d and not isinstance(d["enabled"], bool):
+        return bad("enabled phải là true/false")
+    if "bab_pct" in d and (isinstance(d["bab_pct"], bool) or not isinstance(d["bab_pct"], (int, float))):
+        return bad("% vốn phải là số")
+    if "leverage" in d and (isinstance(d["leverage"], bool) or not isinstance(d["leverage"], (int, float))):
+        return bad("Đòn bẩy phải là số")
+    result = service.set_config(enabled=d.get("enabled"), bab_pct=d.get("bab_pct"),
+                                leverage=d.get("leverage"), confirm=d.get("confirm") is True)
     return jsonify(result), (200 if result.get("ok") else 400)
 def _get_funding_fade_safe():
     try:

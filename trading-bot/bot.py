@@ -286,7 +286,8 @@ def _is_grid_symbol(symbol: str) -> bool:
         # callback returns, so keep the symbol fenced for a short window.
         if time.time() - state.get("autopilot_pending_symbols", {}).get(symbol, 0) < 120:
             return True
-        services = (state.get("_autopilot_service"), state.get("_autopilot_v2_service"))
+        services = (state.get("_autopilot_service"), state.get("_autopilot_v2_service"),
+                    state.get("_autopilot_bab_service"))
     for service in services:
         if service is None:
             continue
@@ -9038,13 +9039,70 @@ if __name__ == "__main__":
         atexit.register(autopilot.stop)
     except Exception as exc:
         logger.warning(f"[AutoPilot] start failed: {exc}")
+
+    def _bab_share() -> float:
+        svc = state.get("_autopilot_bab_service")   # single dict read, no bot lock (v2 calls this under v2._lock)
+        if svc is None:
+            return 0.0
+        try:
+            return float(svc.capital_share())
+        except Exception:
+            return 0.0
+
+    # BAB is constructed and registered before autopilot_v2.start(), so v2's first run_once()
+    # (called immediately by its worker) already sees the persisted BAB share.
+    bab = None
+    try:
+        from autopilot_bab import AutoPilotBABService
+
+        def _bab_entry(symbol, order_side, qty, cid, allow_existing):
+            return _place_entry_order_safely(exchange, symbol, order_side, qty, order_type="MARKET",
+                                             client_order_id=cid, submit_guard=_ap_runtime_on,
+                                             allow_existing_symbol=allow_existing)
+
+        def _bab_capacity():
+            live = {p.get("symbol") for p in _get_live_open_positions(exchange)}
+            orders = exchange._get("/fapi/v1/openOrders", signed=True)
+            if not isinstance(orders, list):
+                raise RuntimeError("openOrders trống (rate limit)")   # -> free = 0, opens skipped
+            pend = {o.get("symbol") for o in orders if not o.get("reduceOnly", False)}
+            return max(0, config.MAX_OPEN_POSITIONS - len(live | pend)), config.MAX_OPEN_POSITIONS
+
+        def _bab_symbols_changed(added=(), removed=()):
+            with lock:
+                ex = state.setdefault("profit_protection_excluded_symbols", set())
+                ex.update(added)
+                ex.difference_update(removed)
+            for s in removed:
+                _remove_entry_cache(s)
+
+        def _bab_trade_log(rec):
+            _append_trade(rec)   # takes `lock` itself and saves history outside it
+
+        def _bab_full_base():
+            return state["_autopilot_v2_service"].full_base()   # lazy; KeyError if v2 failed -> sleeve_capital() = 0
+
+        bab = AutoPilotBABService(
+            exchange, entry_fn=_bab_entry, capacity_fn=_bab_capacity,
+            position_fn=exchange.get_position, full_base_fn=_bab_full_base,
+            can_trade_fn=_ap_runtime_on, close_lock_fn=_position_close_lock,
+            symbols_changed_fn=_bab_symbols_changed,
+            notify_fn=lambda text: notifier.telegram.send(text),
+            trade_log_fn=_bab_trade_log)
+        state["_autopilot_bab_service"] = bab
+        with lock:
+            state.setdefault("profit_protection_excluded_symbols", set()).update(bab.owned_symbols())
+    except Exception as exc:
+        bab = None
+        logger.warning(f"[AutoPilotBAB] init failed: {exc}")
     try:
         from autopilot_v2 import AutoPilotV2Service
         autopilot_v2 = AutoPilotV2Service(exchange, open_callback=_ap2_open, close_callback=_ap_close,
                                           move_stop_callback=_ap_move_stop, add_callback=_ap2_add,
                                           position_fn=exchange.get_position,
                                           equity_fn=exchange.get_total_equity,
-                                          can_trade_fn=_ap_runtime_on)
+                                          can_trade_fn=_ap_runtime_on,
+                                          capital_share_fn=lambda: 1.0 - _bab_share())
         state["_autopilot_v2_service"] = autopilot_v2
         with lock:
             state.setdefault("profit_protection_excluded_symbols", set()).update(autopilot_v2.owned_symbols())
@@ -9052,6 +9110,12 @@ if __name__ == "__main__":
         atexit.register(autopilot_v2.stop)
     except Exception as exc:
         logger.warning(f"[AutoPilotV2] start failed: {exc}")
+    if bab is not None:
+        try:
+            bab.start()
+            atexit.register(bab.stop)
+        except Exception as exc:
+            logger.warning(f"[AutoPilotBAB] start failed: {exc}")
     atexit.register(copy_trading.stop)
 
     # Neutral grid copying a Binance grid bot's range/grid count. Its symbols

@@ -389,6 +389,34 @@ class RealOnlyTest(unittest.TestCase):
             self.ex, now_fn=lambda: self.clock[0], persistence_file=self.file, equity_fn=lambda: self.equity[0],
             open_callback=lambda *a, **k: (self.opens.append(a) or {"ok": True, "qty": 1.0, "entry": 100.0, "sl": a[4]}))
 
+    def test_capital_share_splits_base(self):
+        svc = ap2.AutoPilotV2Service(self.ex, now_fn=lambda: self.clock[0], persistence_file=self.file,
+                                     equity_fn=lambda: self.equity[0], capital_share_fn=lambda: 0.7)
+        svc.set_config(real_capital=1000)
+        self.assertAlmostEqual(svc._real_base(), 700.0)
+        self.assertAlmostEqual(svc.full_base(), 1000.0)
+        sizing = svc.snapshot()["sizing"]
+        self.assertEqual((sizing["full_base"], sizing["share"], sizing["base"]), (1000.0, 0.7, 700.0))
+    def test_capital_share_default_is_full(self):
+        svc = self.make()
+        svc.set_config(real_capital=1000)
+        self.assertAlmostEqual(svc._real_base(), 1000.0)
+    def test_capital_share_error_keeps_last_and_clamps(self):
+        share = [0.6]
+        def fn():
+            if share[0] is None:
+                raise RuntimeError("boom")
+            return share[0]
+        svc = ap2.AutoPilotV2Service(self.ex, now_fn=lambda: self.clock[0], persistence_file=self.file,
+                                     capital_share_fn=fn)
+        svc.set_config(real_capital=1000)
+        self.assertAlmostEqual(svc._real_base(), 600.0)
+        share[0] = None
+        self.assertAlmostEqual(svc._real_base(), 600.0)
+        share[0] = 1.5
+        self.assertAlmostEqual(svc._real_base(), 1000.0)
+        share[0] = -0.2
+        self.assertAlmostEqual(svc._real_base(), 0.0)
     def test_default_is_real_and_paper_rejected(self):
         svc = self.make()
         self.assertEqual(svc.snapshot()["mode"], "REAL")
