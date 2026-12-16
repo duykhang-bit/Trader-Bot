@@ -1022,5 +1022,105 @@ class DashboardTest(Base):
         block = html[i:html.index("function refreshAll")]
         for tok in ("{{", "{%", "{#"):
             self.assertNotIn(tok, block)
+# ───────────────────────── code review fixes (F1–F5) ─────────────────────────
+class ReviewFixTest(Base):
+    S = "SOLUSDT"
+    def test_f1_restart_before_first_stop_places_stop(self):
+        svc = self.make()
+        self.ex.positions[self.S] = [1.0, 100.0, 100.0]
+        svc._data["inflight"][self.S] = {"side": 1, "qty": 1.0, "cid": "bab_1", "ts": self.clock[0],
+                                         "prev_qty": 0.0, "lev": 3, "wait_logged": False}
+        with mock.patch.object(svc, "_place_stop", return_value=False):   # "crash" trước khi có SL
+            svc._resolve_intent(self.S)
+        with open(self.file) as fh:
+            self.assertTrue(json.load(fh)["positions"][self.S]["unprotected"])
+        svc2 = self.make()
+        svc2.run_once()
+        p = svc2._data["positions"][self.S]
+        self.assertFalse(p["unprotected"])
+        self.assertIn(p["stop_ref"]["algoId"], self.ex.algo_open)
+    def test_f1_new_fill_persisted_unprotected_until_stop(self):
+        svc = self.make()
+        seen = []
+        orig = self.ex.place_stop_loss_order
+        def spy(*a):
+            with open(self.file) as fh:
+                seen.append(json.load(fh)["positions"][self.S]["unprotected"])
+            return orig(*a)
+        self.ex.place_stop_loss_order = spy
+        self.ex.positions[self.S] = [1.0, 100.0, 100.0]
+        svc._data["inflight"][self.S] = {"side": 1, "qty": 1.0, "cid": "bab_1", "ts": self.clock[0],
+                                         "prev_qty": 0.0, "lev": 3, "wait_logged": False}
+        svc._resolve_intent(self.S)
+        self.assertEqual(seen, [True])
+        self.assertFalse(svc._data["positions"][self.S]["unprotected"])
+    def test_f1_missing_stop_replaced(self):
+        svc = self.make()
+        aid = self.seed(svc, self.S, 1, 1.0)
+        self.ex.algo_open.pop(aid)                     # hủy tay / sàn hết hạn
+        svc.run_once()
+        p = svc._data["positions"][self.S]
+        self.assertFalse(p["unprotected"])
+        self.assertNotEqual(p["stop_ref"]["algoId"], aid)
+        self.assertIn(p["stop_ref"]["algoId"], self.ex.algo_open)
+        self.assertTrue(any("không còn trên sàn" in e for e in self.events(svc)))
+    def test_f1_wrong_qty_stop_replaced_and_listing_error_ignored(self):
+        svc = self.make()
+        aid = self.seed(svc, self.S, 1, 2.0)
+        self.ex.algo_listing = [{"algoId": aid, "symbol": self.S, "side": "SELL", "quantity": "1.0"}]
+        svc._verify_stops()
+        self.assertTrue(svc._data["positions"][self.S]["unprotected"])
+        svc2 = self.make()
+        self.seed(svc2, "ETHUSDT", 1, 1.0)
+        self.ex.algo_listing = {"code": -1}           # không đọc được → không đụng
+        svc2._verify_stops()
+        self.assertFalse(svc2._data["positions"]["ETHUSDT"]["unprotected"])
+    def test_f2_max_loss_when_last_position_closes_on_exchange(self):
+        svc = self.make()
+        self.enable(svc)                               # tham chiếu $300
+        svc._data["realized_since_enable"] = -50.0
+        self.seed(svc, self.S, 1, 3.0, mark=75.0)
+        svc._data["marks"][self.S] = 75.0
+        self.ex.positions[self.S][0] = 0               # SL khẩn cấp đã khớp
+        svc.run_once()
+        self.assertEqual(svc._data["positions"], {})
+        self.assertFalse(svc._data["enabled"])
+        self.assertIn("Sụt", svc._data["halted_reason"])
+    def test_f4_partial_reduce_non_binary_qty(self):
+        self.lots[self.S] = (0.1, 1e6, 1, 5.0)
+        svc = self.make()
+        self.seed(svc, self.S, 1, 12.3)
+        self.assertEqual(svc._reduce(self.S, qty=4.1), "done")
+        self.assertEqual(svc._data["positions"][self.S]["qty"], 8.2)
+        self.assertEqual(self.ex.stops[-1]["qty"], 8.2)
+        self.assertEqual(len(self.market(True)), 1)
+    def test_f5_enable_refused_when_state_not_written(self):
+        svc = self.make()
+        with mock.patch("autopilot_bab.os.replace", side_effect=OSError("disk full")):
+            r = svc.set_config(enabled=True, confirm=True)
+        self.assertFalse(r["ok"])
+        self.assertFalse(svc._data["enabled"])
+        self.assertIn("file trạng thái", r["msg"])
+    def test_f5_entry_not_sent_when_intent_not_written(self):
+        svc = self.make()
+        self.enable(svc)
+        with mock.patch("autopilot_bab.os.replace", side_effect=OSError("disk full")):
+            r = svc._enter(self.S, 1, 1.0, False, 100.0)
+        self.assertEqual(r, "không ghi được file trạng thái")
+        self.assertEqual(self.entries, [])
+        self.assertEqual(svc._data["inflight"], {})
+    def test_f5_persist_failure_after_fill_alerts_once(self):
+        svc = self.make()
+        self.enable(svc)
+        self.seed(svc, self.S, 1, 1.0)
+        with mock.patch("autopilot_bab.os.replace", side_effect=OSError("disk full")), \
+                mock.patch.object(svc, "_daily_step"):
+            svc.run_once()
+            svc._persist()
+            svc.run_once()
+        self.assertEqual(sum("không ghi được file trạng thái" in n for n in self.notes), 1)
+        self.assertEqual(svc._enter("ETHUSDT", 1, 1.0, False, 100.0), "không ghi được file trạng thái")
+        svc._persist()
+        self.assertFalse(svc._persist_failed)
 if __name__ == "__main__":
     unittest.main()

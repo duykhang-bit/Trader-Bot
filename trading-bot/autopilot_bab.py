@@ -170,6 +170,8 @@ class AutoPilotBABService:
         self._kline_err = {}
         self._lot_cache = (None, None)
         self._last_cid_ms = 0
+        self._persist_failed = False
+        self._persist_alerted = False
         self._data = self._defaults()
         self._load()
     # ---------------- persistence ----------------
@@ -215,7 +217,7 @@ class AutoPilotBABService:
         ex = d.get("exec_in_progress") or 0
         if ex and str(ex) in d["signals"] and ex != d.get("last_exec_day"):
             self._event("exec", f"Tiếp tục thực thi dở ngày {_ddmm(ex)} sau khởi động lại")
-    def _persist(self):
+    def _persist(self) -> bool:
         with self._lock:
             try:
                 self._data["updated_at"] = self._now()
@@ -226,6 +228,23 @@ class AutoPilotBABService:
                 os.replace(tmp, self._file)
             except OSError as exc:
                 logger.warning("[AutoPilotBAB] persist failed: %s", exc)
+                self._persist_failed = True
+                return False
+            self._persist_failed = False
+            self._persist_alerted = False
+            return True
+    def _alert_persist(self):
+        """1 Telegram KHẨN CẤP mỗi đợt ghi file lỗi khi BAB đang giữ vị thế/lệnh (gọi ngoài _lock)."""
+        with self._lock:
+            d = self._data
+            send = self._persist_failed and not self._persist_alerted and bool(d["positions"] or d["inflight"])
+            if send:
+                self._persist_alerted = True
+                n = len(d["positions"]) + len(d["inflight"])
+        if send:
+            logger.critical("[AutoPilotBAB] STATE NOT PERSISTED with %d live positions/intents", n)
+            self._notify(f"🚨 <b>KHẨN CẤP: BAB không ghi được file trạng thái</b>\n{n} vị thế/lệnh BAB chỉ còn trong RAM; "
+                         "BAB không mở lệnh mới đến khi ghi lại được. Kiểm tra ổ đĩa (logs/autopilot_bab.json).")
     def _event(self, kind, msg):
         with self._lock:
             self._data["events"] = (self._data["events"] + [{"ts": self._now(), "kind": kind, "msg": msg}])[-200:]
@@ -292,6 +311,7 @@ class AutoPilotBABService:
         msg = "Đã lưu"
         with self._lock:
             d = self._data
+            before = copy.deepcopy(d)
             on = d["enabled"]
             turning_on = enabled is True and not on
             if turning_on:
@@ -324,7 +344,9 @@ class AutoPilotBABService:
                 d.update(enabled=False, close_all=True, signals={})
                 msg = f"BAB TẮT: đóng hết {len(d['positions'])} vị thế BAB"
                 self._event("toggle", msg)
-            self._persist()
+            if not self._persist() and (turning_on or (pct is not None and on)):
+                self._data = before            # không bật/tăng vốn khi trạng thái chưa ghi được
+                return _err("Không ghi được file trạng thái BAB, chưa đổi cấu hình")
             out = {"ok": True, "error": "", "msg": msg,
                    **{k: d[k] for k in ("enabled", "bab_pct", "leverage", "close_all")}}
         self._wake.set()
@@ -361,10 +383,12 @@ class AutoPilotBABService:
                 self._resolve_intent(s)
             self._retry_orphans()                               # 1b
             recon_ok = self._reconcile()                        # 2
+            self._verify_stops()                                # 2b
             self._retry_unprotected()                           # 3
+            self._alert_persist()
             with self._lock:
-                on, has_pos = self._data["enabled"], bool(self._data["positions"])
-            if on and has_pos:                                  # 4
+                on = self._data["enabled"]
+            if on:                                              # 4 (cả khi vị thế cuối vừa đóng)
                 if recon_ok:
                     self._check_max_loss()
                 else:
@@ -492,6 +516,12 @@ class AutoPilotBABService:
                 if not (math.isfinite(fill) and fill > 0):
                     fill = mark if mark > 0 else float(pos["entry"])
             left = own - q
+            try:
+                step, _, dec, _ = self.lot_fn(symbol)
+                left = round_qty(left + 1e-9 * max(1.0, bq), step, dec)
+            except Exception as exc:
+                logger.warning("[AutoPilotBAB] lot %s failed, rounding to 1e-8: %s", symbol, exc)
+                left = round(left, 8)
             if left <= 1e-9 * max(1.0, bq):
                 self._drop_position(symbol, fill, reason, notify=False, qty=bq)
                 return "done"
@@ -539,7 +569,7 @@ class AutoPilotBABService:
                 return True
             side, lev = pos["side"], int(pos.get("lev") or LEVERAGE_DEFAULT)
             stop = float(pos["entry"]) * (1 - side * min(STOP_DIST, 0.9 / lev))
-            was_unprotected = bool(pos.get("unprotected"))
+            fail_sent = bool(pos.get("stop_fail_sent"))
             try:
                 _, _, mark = self._read_position(symbol)
             except Exception as exc:
@@ -567,15 +597,21 @@ class AutoPilotBABService:
                         p = self._data["positions"].get(symbol)
                         old_ref = p.get("stop_ref") if p else None
                         if p is not None:
-                            p.update(stop_ref=new_ref, stop=stop, unprotected=False, critical_sent=False)
+                            p.update(stop_ref=new_ref, stop=stop, unprotected=False, critical_sent=False,
+                                     stop_fail_sent=False)
                         self._persist()
                     if old_ref and old_ref != new_ref:
                         self._cancel_or_orphan(symbol, old_ref)
                     return True
-            self._set_unprotected(symbol)
+            with self._lock:
+                p = self._data["positions"].get(symbol)
+                if p is not None:
+                    p["unprotected"] = True
+                    p["stop_fail_sent"] = True
+                    self._persist()
             text = f"BAB: {symbol} không đặt được SL khẩn cấp, đóng vị thế"
             self._event("error", text)
-            if not was_unprotected:
+            if not fail_sent:
                 self._notify(text)
             res = self._flatten_own(symbol, "không đặt được SL")
             return res in ("done", "not_owned")
@@ -646,6 +682,60 @@ class AutoPilotBABService:
                             break
                     self._persist()
                 self._event("stop", f"Đã hủy SL cũ của BAB {s}")
+    def _verify_stops(self):
+        """Kiểm SL khẩn cấp đã ghi còn trên sàn (id, chiều, khối lượng); thiếu/sai → unprotected để đặt lại."""
+        with self._lock:
+            items = [(s, copy.deepcopy(p.get("stop_ref")), float(p["qty"]), p["side"])
+                     for s, p in self._data["positions"].items()
+                     if not p.get("unprotected") and s not in self._data["inflight"]]
+        algo = None
+        for s, ref, qty, side in items:
+            found = None
+            if ref and ref.get("algoId"):
+                if algo is None:
+                    try:
+                        r = self.exchange._get("/fapi/v1/openAlgoOrders", signed=True)
+                        algo = r if isinstance(r, list) else r.get("orders") if isinstance(r, dict) else None
+                    except Exception as exc:
+                        logger.warning("[AutoPilotBAB] verify stops: algo listing failed: %s", exc)
+                        algo = None
+                    if not isinstance(algo, list):
+                        algo = False
+                if algo is False:
+                    continue
+                key, lst = "algoId", algo
+            elif ref and ref.get("orderId"):
+                try:
+                    lst = self.exchange.get_open_orders(s)
+                except Exception as exc:
+                    logger.warning("[AutoPilotBAB] verify stop %s: listing failed: %s", s, exc)
+                    continue
+                if not isinstance(lst, list):
+                    continue
+                key = "orderId"
+            else:
+                key, lst = None, []
+            if key:
+                found = next((o for o in lst if isinstance(o, dict) and str(o.get(key)) == str(ref[key])), None)
+            why = ""
+            if found is None:
+                why = "không còn trên sàn"
+            else:
+                o_side = found.get("side")
+                o_qty = _num(found.get("quantity") or found.get("origQty") or 0)
+                if o_side and o_side != ("SELL" if side > 0 else "BUY"):
+                    why = "sai chiều"
+                elif o_qty > 0 and abs(o_qty - qty) > 1e-6 * max(1.0, qty):
+                    why = "sai khối lượng"
+            if not why:
+                continue
+            with self._lock:
+                p = self._data["positions"].get(s)
+                if p is None:
+                    continue
+                p["unprotected"] = True
+                self._persist()
+            self._event("stop", f"{s}: SL khẩn cấp của BAB {why}, đặt lại")
     def _retry_unprotected(self):
         with self._lock:
             syms = [s for s, p in self._data["positions"].items()
@@ -774,6 +864,8 @@ class AutoPilotBABService:
             return self._skip(symbol, "bot đang Pause")
         if orphan:
             return self._skip(symbol, "SL cũ của BAB chưa hủy được")
+        if self._persist_failed:
+            return self._skip(symbol, "không ghi được file trạng thái")
         if pos is None:
             try:
                 amt = self._read_position(symbol)[0]
@@ -818,7 +910,12 @@ class AutoPilotBABService:
         with self._lock:
             self._data["inflight"][symbol] = {"side": side, "qty": qty, "cid": cid, "ts": now,
                                               "prev_qty": prev_qty, "lev": lev, "wait_logged": False}
-            self._persist()
+            saved = self._persist()
+            if not saved:
+                self._data["inflight"].pop(symbol, None)
+        if not saved:
+            self._alert_persist()
+            return self._skip(symbol, "không ghi được file trạng thái")
         self._safe_cb(self.symbols_changed_fn, added={symbol})
         try:
             res = self.entry_fn(symbol, "BUY" if side > 0 else "SELL", qty, cid, allow_existing)
@@ -866,12 +963,13 @@ class AutoPilotBABService:
                 if new:
                     d["positions"][symbol] = p = {"side": side, "qty": abs(amt), "entry": entry, "lev": lev,
                                                   "stop": 0.0, "stop_ref": None, "opened_at": now,
-                                                  "unprotected": False, "critical_sent": False, "upnl": 0.0}
+                                                  "unprotected": True, "critical_sent": False, "upnl": 0.0}
                 else:
-                    p.update(qty=abs(amt), entry=entry)
+                    p.update(qty=abs(amt), entry=entry, unprotected=True)   # SL cũ sai khối lượng đến khi đặt lại
                 if mark > 0:
                     d["marks"][symbol] = mark
                 self._persist()
+            self._alert_persist()
             self._event("open", f"{symbol}: BAB {'mở' if new else 'thêm'} {'LONG' if side > 0 else 'SHORT'} "
                                 f"{abs(amt):g} @ {entry:g}")
             if new:
