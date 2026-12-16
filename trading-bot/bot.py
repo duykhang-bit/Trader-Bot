@@ -8847,25 +8847,28 @@ if __name__ == "__main__":
         with lock:
             return bool(state.get("running")) and not bool(state.get("paused"))
 
-    def _ap_enter(symbol, side, notional, lev, stop_of, tag):
+    def _ap_enter(symbol, side, notional, lev, stop_of, tag, max_notional=None):
         """Market entry LONG/SHORT + exchange SL. stop_of(fill_price) -> SL price."""
         try:
             if not _ap_runtime_on():
                 return {"ok": False, "error": "Bot đang Pause"}
             if _get_live_position_amt(exchange, symbol) != 0:
                 return {"ok": False, "error": "Coin đang có vị thế khác, không vào"}
-            margin = notional / lev
             available = float(exchange.get_account_balance() or 0)
-            if margin > available * 0.90:
-                return {"ok": False, "error": f"Không đủ tiền: ký quỹ ${margin:.2f} > 90% khả dụng ${available:.2f}"}
             eff = int(exchange.set_leverage(symbol, lev) or 0)
             if eff != lev:
                 return {"ok": False, "error": f"Binance không cho {lev}x với {symbol} (được {eff}x)"}
             price = float(exchange.get_ticker_price(symbol) or 0)
             from qty_utils import calc_qty_precise
-            qty, _ = calc_qty_precise(exchange, symbol, margin, lev, price)
-            if qty <= 0 or qty * price < 5 or qty * price > notional * 1.10:
-                return {"ok": False, "error": f"Khối lượng ${qty*price:.2f} không khớp giá trị lệnh ${notional:.2f} (lệnh tối thiểu của sàn?)"}
+            qty, _ = calc_qty_precise(exchange, symbol, notional / lev, lev, price)
+            actual = qty * price
+            # calc_qty_precise nâng qty lên lệnh tối thiểu của sàn. Chỉ chấp nhận phần nâng
+            # khi AutoPilot cho phép (max_notional = trần rủi ro của lệnh nâng).
+            limit = max(notional * 1.10, float(max_notional or 0))
+            if qty <= 0 or actual < 5 or actual > limit:
+                return {"ok": False, "error": f"Lệnh tối thiểu của sàn ${actual:.2f} > cho phép ${limit:.2f} (vốn nhỏ)"}
+            if actual / lev > available * 0.90:
+                return {"ok": False, "error": f"Không đủ tiền: ký quỹ ${actual/lev:.2f} > 90% khả dụng ${available:.2f}"}
             cid = f"ap_{int(time.time()*1000):x}"[:36]
             with lock:
                 state.setdefault("autopilot_pending_symbols", {})[symbol] = time.time()
@@ -8900,14 +8903,15 @@ if __name__ == "__main__":
     def _ap_open(symbol, margin, lev, stop_pct):
         return _ap_enter(symbol, "LONG", margin * lev, lev, lambda px: px * (1 - stop_pct), "autopilot_ema")
 
-    def _ap2_open(symbol, side, notional, lev, stop_price):
+    def _ap2_open(symbol, side, notional, lev, stop_price, max_notional=None):
         # SL giữ đúng khoảng cách đã tính trên giá tham chiếu, áp vào giá lúc vào lệnh
         ref = float(exchange.get_ticker_price(symbol) or 0)
         dist = abs(stop_price / ref - 1) if ref > 0 else 0.0
         if dist <= 0:
             return {"ok": False, "error": "Không lấy được giá để đặt SL"}
         sign = 1 if side == "LONG" else -1
-        return _ap_enter(symbol, side, notional, lev, lambda px: px * (1 - sign * dist), "autopilot_v2")
+        return _ap_enter(symbol, side, notional, lev, lambda px: px * (1 - sign * dist), "autopilot_v2",
+                         max_notional=max_notional)
 
     def _ap_owned_amt(symbol, pos):
         """Lượng vị thế trên sàn nếu đúng chiều + khớp khối lượng AutoPilot, ngược lại None."""

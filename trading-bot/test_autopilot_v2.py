@@ -61,7 +61,7 @@ class V2Test(unittest.TestCase):
         c = self.calls
         return ap2.AutoPilotV2Service(
             self.ex, now_fn=lambda: self.clock[0], persistence_file=self.file, default_mode="PAPER",
-            open_callback=lambda *a: (c["open"].append(a) or {"ok": True, "qty": 1.0, "entry": 100.0, "sl": a[4]}),
+            open_callback=lambda *a, **k: (c["open"].append(a) or {"ok": True, "qty": 1.0, "entry": 100.0, "sl": a[4]}),
             close_callback=lambda s, p: (c["close"].append(s) or {"ok": True, "exit": 100.0}),
             move_stop_callback=lambda s, p, new: (c["move"].append((s, round(new, 6))) or {"ok": True}))
 
@@ -387,7 +387,7 @@ class RealOnlyTest(unittest.TestCase):
     def make(self):
         return ap2.AutoPilotV2Service(
             self.ex, now_fn=lambda: self.clock[0], persistence_file=self.file, equity_fn=lambda: self.equity[0],
-            open_callback=lambda *a: (self.opens.append(a) or {"ok": True, "qty": 1.0, "entry": 100.0, "sl": a[4]}))
+            open_callback=lambda *a, **k: (self.opens.append(a) or {"ok": True, "qty": 1.0, "entry": 100.0, "sl": a[4]}))
 
     def test_default_is_real_and_paper_rejected(self):
         svc = self.make()
@@ -430,6 +430,27 @@ class RealOnlyTest(unittest.TestCase):
         self.assertEqual(lev, 20)
         self.assertAlmostEqual(stop, 100.0 * (1 - 0.045))
         self.assertAlmostEqual(notional, 0.01 / 0.045 * 300.0)  # SL gần hơn → lệnh to hơn, rủi ro vẫn 1%
+
+    def test_min_lot_passes_risk_capped_max_notional(self):
+        calls = []
+        svc = self.make()
+        svc.open_callback = lambda *a, **k: (calls.append((a, k)) or {"ok": True, "qty": 0.05, "entry": 100.0, "sl": a[4]})
+        self.equity[0] = 18.0
+        self.sig["SOLUSDT"] = -1
+        svc.run_once()
+        (sym, side, notional, lev, stop), kw = calls[0]
+        self.assertAlmostEqual(notional, 18.0 * 0.01 / 0.08)            # theo rủi ro: $2.25
+        self.assertAlmostEqual(kw["max_notional"], 18.0 * 0.03 / 0.08)  # trần lệnh nâng: $6.75
+        self.assertAlmostEqual(svc.snapshot()["positions"]["SOLUSDT"]["notional"], 5.0)
+
+    def test_min_lot_off_sends_no_max(self):
+        calls = []
+        svc = self.make()
+        svc.set_config(min_lot=False)
+        svc.open_callback = lambda *a, **k: (calls.append(k) or {"ok": False, "error": "nhỏ"})
+        self.sig["SOLUSDT"] = -1
+        svc.run_once()
+        self.assertEqual(calls, [{}])
 
     def test_zero_wallet_does_not_trade(self):
         self.equity[0] = 0.0

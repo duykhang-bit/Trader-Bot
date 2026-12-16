@@ -47,6 +47,9 @@ STOP_ATR, TRAIL_ATR = 4.0, 3.0
 LOSS_COOLDOWN_BARS = 6
 ADD_ATR, MAX_UNITS = 1.0, 2
 MAX_OPEN_RISK = 0.12
+# Vốn nhỏ: lệnh tính theo rủi ro < lệnh tối thiểu của sàn → cho nâng lên lệnh tối thiểu,
+# miễn lệnh nâng dính SL không mất quá MIN_LOT_MAX_RISK vốn.
+MIN_LOT_MAX_RISK = 0.03
 LEVERAGE = 5                        # mặc định
 LEVERAGE_CHOICES = (2, 3, 5, 8, 10, 15, 20)
 MAX_STOP_DIST = 0.18                # backtest: SL xa nhất 18%
@@ -105,7 +108,7 @@ class AutoPilotV2Service:
         self._thread = None
         self.universe = UNIVERSE
         self._data = {"enabled": False, "mode": default_mode, "paper_capital": 200.0, "paper_cash": 200.0,
-                      "real_capital": 0.0, "risk_pct": 0.01, "leverage": LEVERAGE, "blocked": {}, "cool_until": {}, "pyramid": True,
+                      "real_capital": 0.0, "risk_pct": 0.01, "leverage": LEVERAGE, "blocked": {}, "cool_until": {}, "pyramid": True, "min_lot": True,
                       "positions": {}, "closed": [], "events": [], "equity": [],
                       "last_bar": 0, "last_signal": {}, "updated_at": 0.0, "error": ""}
         self._load()
@@ -162,6 +165,7 @@ class AutoPilotV2Service:
         d["backtest"] = bt
         d["version"] = "v2"
         d["max_open_risk"] = MAX_OPEN_RISK
+        d["min_lot_max_risk"] = MIN_LOT_MAX_RISK
         d["backtest_lev"] = BACKTEST_LEV
         d["leverage_choices"] = list(LEVERAGE_CHOICES)
         d["max_stop_pct"] = round(min(MAX_STOP_DIST, 0.9 / int(d.get("leverage") or LEVERAGE)) * 100, 1)
@@ -169,8 +173,11 @@ class AutoPilotV2Service:
         return d
 
     def set_config(self, *, enabled=None, mode=None, real_capital=None, paper_capital=None, risk_pct=None,
-                   pyramid=None, leverage=None, confirm=False):
+                   pyramid=None, leverage=None, min_lot=None, confirm=False):
         with self._lock:
+            if min_lot is not None:
+                self._data["min_lot"] = bool(min_lot)
+                self._event("min_lot", ("BẬT" if min_lot else "TẮT") + f" nâng lên lệnh tối thiểu sàn (lỗ tối đa {MIN_LOT_MAX_RISK*100:.0f}% vốn/lệnh)")
             if leverage is not None:
                 lev = int(_f(leverage))
                 if lev not in LEVERAGE_CHOICES:
@@ -215,7 +222,7 @@ class AutoPilotV2Service:
                 self._data["enabled"] = bool(enabled)
                 self._event("toggle", "BẬT" if enabled else "TẮT (vị thế đang mở vẫn giữ SL)")
             self._persist()
-            return {"ok": True, **{k: self._data[k] for k in ("enabled", "mode", "real_capital", "paper_capital", "risk_pct", "pyramid", "leverage")}}
+            return {"ok": True, **{k: self._data[k] for k in ("enabled", "mode", "real_capital", "paper_capital", "risk_pct", "pyramid", "leverage", "min_lot")}}
 
     def start(self):
         if self._thread and self._thread.is_alive():
@@ -395,7 +402,8 @@ class AutoPilotV2Service:
                 with self._lock:
                     self._event("skip", f"{s} bỏ qua: rủi ro mở {heat*100:.1f}% > trần {MAX_OPEN_RISK*100:.0f}%")
                 continue
-            self._open(s, want, notional, prices[s], dist, mode, bar)
+            max_notional = (MIN_LOT_MAX_RISK / dist) * base if self._data.get("min_lot", True) else None
+            self._open(s, want, notional, prices[s], dist, mode, bar, max_notional=max_notional)
         with self._lock:
             self._data["last_bar"] = bar
             self._data["last_signal"] = {s: int(v) for s, v in sig.items()}
@@ -406,7 +414,7 @@ class AutoPilotV2Service:
             self._persist()
         return {"state": "decided", "bar": bar, "signal": sig}
 
-    def _open(self, symbol, side, notional, price, dist, mode, bar):
+    def _open(self, symbol, side, notional, price, dist, mode, bar, max_notional=None):
         label = "LONG" if side > 0 else "SHORT"
         lev = self._lev()
         if mode == "PAPER":
@@ -430,12 +438,14 @@ class AutoPilotV2Service:
         if self.open_callback is None:
             return
         stop = price * (1 - side * dist)
-        res = self.open_callback(symbol, label, notional, lev, stop) or {}
+        res = (self.open_callback(symbol, label, notional, lev, stop, max_notional=max_notional)
+               if max_notional else self.open_callback(symbol, label, notional, lev, stop)) or {}
         with self._lock:
             if res.get("ok"):
                 self._data["positions"][symbol] = {"side": side, "qty": _f(res["qty"]), "entry": _f(res["entry"]),
-                                                   "stop": _f(res.get("sl"), stop), "notional": notional,
-                                                   "margin": notional / lev, "lev": lev,
+                                                   "stop": _f(res.get("sl"), stop),
+                                                   "notional": _f(res["qty"]) * _f(res["entry"]),
+                                                   "margin": _f(res["qty"]) * _f(res["entry"]) / lev, "lev": lev,
                                                    "bar": bar, "opened_at": self._now(),
                                                    "units": 1, "last_add": _f(res["entry"])}
                 self._event("open", f"REAL {label} {symbol} qty={res['qty']} @ {res['entry']}")

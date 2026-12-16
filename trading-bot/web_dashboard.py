@@ -1633,6 +1633,7 @@ def api_autopilot_v2_config():
             risk_pct=d.get("risk_pct"),
             pyramid=(bool(d["pyramid"]) if "pyramid" in d else None),
             leverage=d.get("leverage"),
+            min_lot=(bool(d["min_lot"]) if "min_lot" in d else None),
             confirm=bool(d.get("confirm")),
         )
     except (TypeError, ValueError) as exc:
