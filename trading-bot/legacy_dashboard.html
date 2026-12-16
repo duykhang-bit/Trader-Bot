@@ -2868,6 +2868,7 @@ function renderDashboard(d) {
           <!-- Trailing -->
           <div style="background:#0d1117;border:1px solid #21262d;border-radius:8px;padding:12px">
             <div style="font-size:12px;color:#3fb950;margin-bottom:8px;font-weight:600">📈 Trailing SL</div>
+            <div style="font-size:11px;color:#8b949e;margin-bottom:8px">Khi lời đạt "Trigger lời", SL đặt dưới đỉnh giá đúng "SL cách đỉnh" %. Coin ít thanh khoản nên ≥ 1% vì lệnh SL khớp giá thị trường có thể trượt thêm.</div>
             <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">
               <span style="font-size:12px;color:#8b949e;width:130px">Trigger lời:</span>
               <input type="number" id="pp-trail-trigger" min="0.5" max="10" step="0.1"
@@ -2881,7 +2882,7 @@ function renderDashboard(d) {
               <span style="font-size:11px;color:#484f58">giây</span>
             </div>
             <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">
-              <span style="font-size:12px;color:#8b949e;width:130px">T3 distance:</span>
+              <span style="font-size:12px;color:#8b949e;width:130px" title="SL = đỉnh giá − X% (LONG) / đáy + X% (SHORT)">SL cách đỉnh:</span>
               <input type="number" id="pp-trail-dist" min="0.1" max="3" step="0.1"
                      style="width:55px;background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:4px;padding:3px 6px;font-size:12px">
               <span style="font-size:11px;color:#484f58">%</span>
@@ -2902,7 +2903,7 @@ function renderDashboard(d) {
                 <span style="font-size:11px;color:#484f58">giây</span>
               </div>
               <div style="display:flex;align-items:center;gap:6px">
-                <span style="font-size:12px;color:#8b949e;width:130px">T4 distance:</span>
+                <span style="font-size:12px;color:#8b949e;width:130px" title="SL = đỉnh giá − X% khi lời đạt Tier 4">SL cách đỉnh:</span>
                 <input type="number" id="pp-tier4-dist" min="0.05" max="3" step="0.05"
                        style="width:55px;background:#161b22;border:1px solid #1a3a5a;color:#58a6ff;border-radius:4px;padding:3px 6px;font-size:12px">
                 <span style="font-size:11px;color:#484f58">%</span>
@@ -2924,7 +2925,7 @@ function renderDashboard(d) {
                 <span style="font-size:11px;color:#484f58">giây</span>
               </div>
               <div style="display:flex;align-items:center;gap:6px">
-                <span style="font-size:12px;color:#8b949e;width:130px">T5 distance:</span>
+                <span style="font-size:12px;color:#8b949e;width:130px" title="SL = đỉnh giá − X% khi lời đạt Tier 5">SL cách đỉnh:</span>
                 <input type="number" id="pp-tier5-dist" min="0.05" max="3" step="0.05"
                        style="width:55px;background:#161b22;border:1px solid #3a2a00;color:#f0883e;border-radius:4px;padding:3px 6px;font-size:12px">
                 <span style="font-size:11px;color:#484f58">%</span>
