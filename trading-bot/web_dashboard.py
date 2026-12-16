@@ -1809,9 +1809,15 @@ def api_quick_trade():
         from qty_utils import calc_qty_precise
         target_lev = int(getattr(_config, "LEVERAGE", 15))
         target_usdt = usdt * target_lev / leverage  # tăng margin nếu lev giảm
+        # Ký quỹ không được vượt tiền khả dụng (coin không cho đủ đòn bẩy → lệnh nhỏ lại)
+        available = float(_exchange.get_account_balance() or 0)
+        shrunk = target_usdt > available * 0.95
+        if shrunk:
+            target_usdt = available * 0.95
         qty, _ = calc_qty_precise(_exchange, symbol, target_usdt, leverage, price)
         if qty * price < 5.0:
-            return jsonify({"ok": False, "msg": f"Qty quá nhỏ"})
+            return jsonify({"ok": False, "msg": f"Không đủ tiền: khả dụng ${available:.2f}, {symbol} chỉ cho {leverage}x "
+                                                 f"→ lệnh ${qty*price:.2f} < $5 tối thiểu của sàn"})
 
         order_side = "BUY" if side == "LONG" else "SELL"
         _exchange.place_market_order(symbol, order_side, qty)
@@ -1854,6 +1860,8 @@ def api_quick_trade():
         save_history(list(_state.get("trade_log", [])))
 
         msg = f"{'🔴' if side=='SHORT' else '🟢'} {side} {symbol} @ ${price:.6g} qty={qty} lev={leverage}x"
+        if shrunk:
+            msg += f" (thu nhỏ cho vừa khả dụng ${available:.2f})"
         logger.info(f"[QuickTrade] {msg}")
         try:
             _noti = _state.get("_notifier") if _state else None

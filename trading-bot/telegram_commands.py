@@ -1004,9 +1004,11 @@ class TelegramCommandHandler:
                 leverage = actual_lev
             from qty_utils import calc_qty_precise
             target_usdt = usdt * int(getattr(self.config, "LEVERAGE", 15)) / leverage
+            available = float(exchange.get_account_balance() or 0)
+            target_usdt = min(target_usdt, available * 0.95)
             qty, _ = calc_qty_precise(exchange, symbol, target_usdt, leverage, price)
             if qty * price < 5.0:
-                self.send(f"❌ Qty quá nhỏ")
+                self.send(f"❌ Không đủ tiền: khả dụng ${available:.2f}, {symbol} chỉ cho {leverage}x")
                 return
             order_side = "BUY" if side == "LONG" else "SELL"
             exchange.place_market_order(symbol, order_side, qty)
