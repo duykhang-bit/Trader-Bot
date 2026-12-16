@@ -291,6 +291,32 @@ class V2Test(unittest.TestCase):
         self.assertEqual(self.pos("SOLUSDT")["units"], 1)
         self.assertEqual(self.calls["move"], [("SOLUSDT", 97.5)])
 
+    def test_overext_delays_entry(self):
+        self.sig["ETHUSDT"] = -1
+        self.info["ETHUSDT"]["no_short"] = True
+        self.svc.run_once()
+        self.assertIsNone(self.pos("ETHUSDT"))
+        self.assertTrue(any(e["kind"] == "skip" and "ETHUSDT" in e["msg"] for e in self.svc.snapshot()["events"]))
+        self.info["ETHUSDT"]["no_short"] = False
+        self.next_bar()
+        self.svc.run_once()
+        self.assertEqual(self.pos("ETHUSDT")["side"], -1)
+
+    def test_overext_is_side_specific(self):
+        self.sig["ETHUSDT"] = 1
+        self.info["ETHUSDT"]["no_short"] = True
+        self.svc.run_once()
+        self.assertEqual(self.pos("ETHUSDT")["side"], 1)
+
+    def test_overext_does_not_block_pyramid_add(self):
+        self.sig["BTCUSDT"] = 1
+        self.svc.run_once()
+        self.info["BTCUSDT"].update(close=103.0, high=103.5, no_long=True)   # +1.5×ATR, đang quá đà
+        self.ex.prices["BTCUSDT"] = 103.0
+        self.next_bar()
+        self.svc.run_once()
+        self.assertEqual(self.pos("BTCUSDT")["units"], 2)
+
     def test_open_risk_cap_limits_new_entries(self):
         self.svc.set_config(risk_pct=0.015)                       # ~1.5% mỗi lệnh → trần 12% vừa 8 lệnh
         self.sig.update({s: 1 for s in SYMS})
@@ -524,6 +550,11 @@ class SignalTest(unittest.TestCase):
         self.assertTrue(all(v == 1 for v in up.values()))
         self.assertTrue(all(v == -1 for v in dn.values()))
         self.assertTrue(all(np.isfinite(i["atr"]) and i["atr"] > 0 for i in info.values()))
+
+    def test_overext_flags_present(self):
+        sig, info = ap2.signals(self.frames(0.01))
+        self.assertTrue(all(v == 1 for v in sig.values()))
+        self.assertTrue(all(isinstance(i["no_long"], bool) and isinstance(i["no_short"], bool) for i in info.values()))
 
 
 if __name__ == "__main__":

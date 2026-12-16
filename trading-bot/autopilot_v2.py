@@ -21,6 +21,9 @@ Khớp với autopilot_v2_dd_research.py (sizing "risk", cap 0.5):
 - Đòn bẩy sàn chọn 2–20x (mặc định 5x). Đòn bẩy chỉ đổi tiền ký quỹ mỗi lệnh; lời/lỗ do % rủi ro
   quyết định. SL luôn đặt trước giá thanh lý: khoảng cách SL tối đa = min(18%, 0.9/đòn bẩy), nên
   đòn bẩy > 5x làm SL gần hơn backtest gốc (bảng BACKTEST_LEV).
+- Lọc quá đà (OVEREXT, chỉ cho lệnh MỚI, không ảnh hưởng nhồi lệnh): chỉ vào SHORT khi trong 12 nến
+  4h gần nhất có nến chạm lên EMA50 (LONG: có nến chạm xuống EMA50). Giá đã rơi/bơm xa mà chưa hồi về
+  EMA50 thì chờ, nến sau xét lại. autopilot_v8_overext_research.py: chọn trên TRAIN, qua cổng TEST ở 20x.
 """
 from __future__ import annotations
 
@@ -33,6 +36,7 @@ import time
 
 import numpy as np
 
+import overext_filter
 import strategy_lab as lab
 from autopilot import BAR_MS, CHECK_SEC, FEE, SLIP, _f, closed_frame
 
@@ -55,21 +59,25 @@ LEVERAGE_CHOICES = (2, 3, 5, 8, 10, 15, 20)
 MAX_STOP_DIST = 0.18                # backtest: SL xa nhất 18%
 NOTIONAL_CAP = 0.5                  # giá trị lệnh tối đa / vốn, mỗi coin
 RISK_CHOICES = (0.005, 0.006, 0.008, 0.01, 0.015)
+# Lọc quá đà cho lệnh mới (autopilot_v8_overext_research.py, ứng viên 20x chọn trên TRAIN).
+OVEREXT = {"kind": "pullback", "n": 50, "L": 12, "p": 0}
 # autopilot_v2_dd_research.py, TEST 07/2025–11/2026 (BTC −47%), $200
 # TEST 07/2025–11/2026 (BTC −47%), $200. "pyramid": autopilot_v4_research.py (nhồi 1 lần, +1×ATR);
 # "flat": autopilot_v2_loss_research.py (không nhồi). Quá khứ không đảm bảo tương lai.
+# Bảng này có trước lọc quá đà (OVEREXT), harness v4 khác, chưa tính lọc.
 BACKTEST = {"period": "07/2025–11/2026", "capital": 200, "knob": "risk",
             "pyramid": [{"risk": 0.5, "ret": 84.9, "dd": 20.5}, {"risk": 0.6, "ret": 105.4, "dd": 24.2},
                         {"risk": 0.8, "ret": 149.2, "dd": 31.1}, {"risk": 1.0, "ret": 195.3, "dd": 37.6},
                         {"risk": 1.5, "ret": 298.9, "dd": 51.6}],
             "flat": [{"risk": 0.5, "ret": 43.3, "dd": 12.6}, {"risk": 1.0, "ret": 95.5, "dd": 23.9},
                      {"risk": 1.5, "ret": 149.2, "dd": 34.0}]}
-# Rủi ro 1%, nhồi lệnh, trần 12%; SL tối đa min(18%, 0.9/đòn bẩy). TRAIN = trước 07/2025.
-BACKTEST_LEV = [{"lev": 5, "ret": 189.1, "dd": 37.8, "train_ret": 144.8, "train_dd": 23.8},
-                {"lev": 8, "ret": 192.4, "dd": 37.8, "train_ret": 129.7, "train_dd": 27.7},
-                {"lev": 10, "ret": 202.6, "dd": 38.1, "train_ret": 135.3, "train_dd": 31.1},
-                {"lev": 15, "ret": 199.1, "dd": 44.2, "train_ret": 85.6, "train_dd": 40.5},
-                {"lev": 20, "ret": 258.3, "dd": 50.0, "train_ret": -4.8, "train_dd": 49.8}]
+# Rủi ro 1%, nhồi lệnh, trần 12%, lọc quá đà OVEREXT; SL tối đa min(18%, 0.9/đòn bẩy). TRAIN = trước 07/2025.
+# autopilot_v8_overext_research.py (chưa lọc: 20x TEST +258.3%/DD 50.0%, TRAIN −4.8%/DD 49.8%).
+BACKTEST_LEV = [{"lev": 5, "ret": 264.7, "dd": 32.1, "train_ret": 138.1, "train_dd": 24.5},
+                {"lev": 8, "ret": 262.8, "dd": 32.1, "train_ret": 123.9, "train_dd": 25.4},
+                {"lev": 10, "ret": 274.4, "dd": 32.5, "train_ret": 135.5, "train_dd": 27.5},
+                {"lev": 15, "ret": 273.2, "dd": 38.7, "train_ret": 133.3, "train_dd": 38.2},
+                {"lev": 20, "ret": 328.4, "dd": 44.7, "train_ret": 85.3, "train_dd": 38.8}]
 
 
 def signals(frames):
@@ -84,9 +92,11 @@ def signals(frames):
         fast, slow = lab.ema(c, FAST)[-1], lab.ema(c, SLOW)[-1]
         strong = lab.adx(h, l, c)[-1] > ADX_MIN
         atr = float(lab.atr(h, l, c)[-1])
+        bl, bs = overext_filter.block_masks(h, l, c, **OVEREXT)
         keep = 1 if (fast > slow and btc_up) else (-1 if (fast < slow and btc_dn) else 0)
         sig[s] = keep if strong else 0
-        info[s] = {"high": float(h[-1]), "low": float(l[-1]), "close": float(c[-1]), "atr": atr, "keep": keep}
+        info[s] = {"high": float(h[-1]), "low": float(l[-1]), "close": float(c[-1]), "atr": atr, "keep": keep,
+                   "no_long": bool(bl[-1]), "no_short": bool(bs[-1])}
     return sig, info
 
 
@@ -434,6 +444,10 @@ class AutoPilotV2Service:
             with self._lock:
                 already = s in self._data["positions"]
             if not want or already or blocked.get(s) == want or s in cool or prices[s] <= 0 or base <= 0:
+                continue
+            if info[s].get("no_long" if want > 0 else "no_short"):
+                with self._lock:
+                    self._event("skip", f"{s} chờ {'LONG' if want > 0 else 'SHORT'}: giá đã chạy xa theo chiều lệnh (lọc quá đà)")
                 continue
             dist = min(STOP_ATR * info[s]["atr"] / prices[s], self._max_dist())
             if dist <= 0:
