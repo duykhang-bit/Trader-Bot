@@ -463,6 +463,17 @@ class RealOnlyTest(unittest.TestCase):
         self.assertEqual(svc.run_once()["state"], "decided")       # cùng nến, vào được sau Resume
         self.assertEqual(len(self.opens), 1)
 
+    def test_sizing_plan_for_web(self):
+        svc = self.make()
+        self.sig["SOLUSDT"] = -1
+        svc.run_once()
+        snap = svc.snapshot()
+        self.assertEqual(snap["sizing"]["base"], 300.0)
+        self.assertAlmostEqual(snap["sizing"]["loss_per_trade"], 3.0)
+        r = snap["last_plan"]["SOLUSDT"]
+        self.assertEqual((r["signal"], r["sl_pct"], r["notional"], r["margin"], r["loss"]), (-1, 8.0, 37.5, 7.5, 3.0))
+        self.assertIn("BTCUSDT", snap["last_plan"])                    # cả coin chưa có tín hiệu
+
     def test_zero_wallet_does_not_trade(self):
         self.equity[0] = 0.0
         svc = self.make()

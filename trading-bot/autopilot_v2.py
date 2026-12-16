@@ -100,6 +100,7 @@ class AutoPilotV2Service:
         self.add_callback = add_callback
         self.equity_fn = equity_fn
         self.can_trade_fn = can_trade_fn
+        self._equity_cache = (0.0, 0.0)
         self.default_mode = default_mode
         self.position_fn = position_fn
         self._now = now_fn
@@ -111,7 +112,7 @@ class AutoPilotV2Service:
         self._data = {"enabled": False, "mode": default_mode, "paper_capital": 200.0, "paper_cash": 200.0,
                       "real_capital": 0.0, "risk_pct": 0.01, "leverage": LEVERAGE, "blocked": {}, "cool_until": {}, "pyramid": True, "min_lot": True,
                       "positions": {}, "closed": [], "events": [], "equity": [],
-                      "last_bar": 0, "last_signal": {}, "updated_at": 0.0, "error": ""}
+                      "last_bar": 0, "last_signal": {}, "last_plan": {}, "updated_at": 0.0, "error": ""}
         self._load()
         if default_mode == "REAL" and self._data["mode"] != "REAL":
             # Bỏ chế độ PAPER: lệnh giấy cũ không có trên sàn → xóa, chuyển hẳn sang REAL
@@ -167,6 +168,11 @@ class AutoPilotV2Service:
         d["version"] = "v2"
         d["max_open_risk"] = MAX_OPEN_RISK
         d["min_lot_max_risk"] = MIN_LOT_MAX_RISK
+        if d.get("mode") == "REAL":
+            base = self._real_base()
+            d["sizing"] = {"base": round(base, 2), "auto": not (d.get("real_capital") or 0) > 0,
+                           "risk_pct": d.get("risk_pct"), "loss_per_trade": round(base * float(d.get("risk_pct") or 0), 2),
+                           "leverage": d.get("leverage")}
         d["backtest_lev"] = BACKTEST_LEV
         d["leverage_choices"] = list(LEVERAGE_CHOICES)
         d["max_stop_pct"] = round(min(MAX_STOP_DIST, 0.9 / int(d.get("leverage") or LEVERAGE)) * 100, 1)
@@ -273,11 +279,16 @@ class AutoPilotV2Service:
             return cap
         if self.equity_fn is None:
             return 0.0
+        ts, val = self._equity_cache
+        if self._now() - ts < 60:          # dashboard poll 5s: không gọi Binance mỗi lần
+            return val
         try:
-            return max(0.0, _f(self.equity_fn()))
+            val = max(0.0, _f(self.equity_fn()))
+            self._equity_cache = (self._now(), val)
+            return val
         except Exception as exc:
             logger.warning("[AutoPilotV2] equity fetch failed: %s", exc)
-            return 0.0
+            return val
 
     def _base(self, mode, prices):
         return self._equity_paper(prices) if mode == "PAPER" else self._real_base()
@@ -388,6 +399,19 @@ class AutoPilotV2Service:
             self._data["cool_until"] = cool
             risk = float(self._data["risk_pct"])
             base = self._base(mode, prices)
+        # Kế hoạch cỡ lệnh từng coin (hiện trên web): SL %, giá trị lệnh, ký quỹ, lỗ nếu dính SL
+        plan = {}
+        lev_now = self._lev()
+        for s in self.universe:
+            if prices.get(s, 0) <= 0 or info[s]["atr"] <= 0:
+                continue
+            d_ = min(STOP_ATR * info[s]["atr"] / prices[s], self._max_dist())
+            n_ = min(risk / d_, NOTIONAL_CAP) * base if base > 0 else 0.0
+            plan[s] = {"signal": int(sig.get(s, 0)), "sl_pct": round(d_ * 100, 2), "notional": round(n_, 2),
+                       "margin": round(n_ / lev_now, 2), "loss": round(n_ * d_, 2),
+                       "min_lot_cap": round((MIN_LOT_MAX_RISK / d_) * base, 2) if base > 0 else 0.0}
+        with self._lock:
+            self._data["last_plan"] = plan
         # 3) vào lệnh mới
         for s in self.universe:
             want = sig.get(s, 0)

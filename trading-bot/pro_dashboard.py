@@ -314,6 +314,10 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
         <div class="sub" style="margin-top:8px" id="ap-bt-note"></div>
       </div>
     </div>
+    <div class="card" id="ap-size-card" style="margin-bottom:16px;display:none">
+      <div class="head"><div><h3>Mỗi lệnh vào bao nhiêu</h3><div class="sub" id="ap-size-sub"></div></div></div>
+      <div class="tscroll"><table style="min-width:0"><thead><tr><th>Coin</th><th>Tín hiệu</th><th>SL cách</th><th>Giá trị lệnh</th><th>Ký quỹ</th><th>Dính SL mất</th><th>Ghi chú</th></tr></thead><tbody id="ap-size"></tbody></table></div>
+    </div>
     <div class="row2">
       <div class="card">
         <div class="head"><div><h3>Lời/lỗ theo ngày &amp; tháng</h3><div class="sub">Lệnh đã chốt, giờ VN · lệnh đang mở xem ở Equity PAPER</div></div>
@@ -328,7 +332,7 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
     <div class="row2">
       <div class="card">
         <div class="head"><div><h3>Vị thế AutoPilot</h3><div class="sub">Tín hiệu nến 4h gần nhất: <b id="ap-signal">--</b></div></div></div>
-        <div class="tscroll"><table><thead><tr><th>Coin</th><th>Side</th><th>Lev</th><th>Entry</th><th>SL</th><th>Ký quỹ</th><th>Mở lúc</th></tr></thead><tbody id="ap-pos"></tbody></table></div>
+        <div class="tscroll"><table><thead><tr><th>Coin</th><th>Side</th><th>Lev</th><th>Entry</th><th>SL</th><th>Giá trị</th><th>Ký quỹ</th><th>Mở lúc</th></tr></thead><tbody id="ap-pos"></tbody></table></div>
         <div class="head" style="margin-top:14px"><div><h3>Lệnh đã đóng</h3></div></div>
         <div class="tscroll"><table><thead><tr><th>Coin</th><th>Side</th><th>Chế độ</th><th>Entry</th><th>Exit</th><th>PnL</th><th>Lý do</th><th>Đóng lúc</th></tr></thead><tbody id="ap-closed"></tbody></table></div>
       </div>
@@ -582,10 +586,21 @@ function renderAutopilot(a,ver){
   const sideOf=v=>v>0?'LONG':v<0?'SHORT':'';
   $('ap-signal').textContent=Object.keys(sig).length?(on.length?on.map(s=>s.replace('USDT','')+(apVer==='v2'?' '+sideOf(sig[s]):'')).join(', '):'không coin nào'):'chưa có';
   const P=Object.entries(a.positions||{});
-  $('ap-pos').innerHTML=P.length?P.map(([s,p])=>{const sd=sideOf(p.side??1);return `<tr><td><span class="sym">${esc(s.replace('USDT',''))}</span></td><td class="side-${sd[0]}">${sd}</td><td>${p.lev}x</td><td>${fmt(p.entry,5)}</td><td>${fmt(p.stop??p.sl,5)}</td><td>${fmt(p.margin)}</td><td>${apT(p.opened_at)}</td></tr>`}).join(''):'<tr><td colspan="7" class="empty">Chưa có vị thế</td></tr>';
+  $('ap-pos').innerHTML=P.length?P.map(([s,p])=>{const sd=sideOf(p.side??1);return `<tr><td><span class="sym">${esc(s.replace('USDT',''))}</span></td><td class="side-${sd[0]}">${sd}</td><td>${p.lev}x</td><td>${fmt(p.entry,5)}</td><td>${fmt(p.stop??p.sl,5)}</td><td>${p.notional?fmt(p.notional):'--'}</td><td>${fmt(p.margin)}</td><td>${apT(p.opened_at)}</td></tr>`}).join(''):'<tr><td colspan="8" class="empty">Chưa có vị thế</td></tr>';
   const CL=(a.closed||[]).slice().reverse();
   $('ap-closed').innerHTML=CL.length?CL.map(c=>{const sd=sideOf(c.side??1);return `<tr><td><span class="sym">${esc(c.symbol.replace('USDT',''))}</span></td><td class="side-${sd[0]}">${sd}</td><td>${c.mode}</td><td>${fmt(c.entry,5)}</td><td>${c.exit?fmt(c.exit,5):'--'}</td><td class="${cls(c.pnl)}"><b>${sgn(c.pnl)}</b></td><td>${esc(c.reason||c.note||'tín hiệu')}</td><td>${apT(c.closed_at)}</td></tr>`}).join(''):'<tr><td colspan="8" class="empty">Chưa có lệnh đóng</td></tr>';
   renderApPeriods(a);
+  const SZ=a.sizing,PL=a.last_plan||{},held=a.positions||{};
+  $('ap-size-card').style.display=apVer==='v2'&&SZ?'':'none';
+  if(apVer==='v2'&&SZ){
+    $('ap-size-sub').textContent=`Vốn đang dùng $${fmt(SZ.base)} (${SZ.auto?'tự lấy theo số dư ví Futures':'nhập tay'}) · rủi ro ${(SZ.risk_pct*100).toFixed(1).replace('.0','')}% → dính SL mất ~$${fmt(SZ.loss_per_trade)}/lệnh · ${SZ.leverage}x · số theo nến 4h gần nhất`;
+    const rows=Object.entries(PL).sort((x,y)=>Math.abs(y[1].signal)-Math.abs(x[1].signal));
+    $('ap-size').innerHTML=rows.length?rows.map(([s,r])=>{
+      const sd=r.signal>0?'LONG':r.signal<0?'SHORT':'—';
+      let note=held[s]?'Đang giữ':r.signal?'Sẽ vào':'Chờ tín hiệu';
+      if(!held[s]&&r.notional<5)note=`Dưới $5 sàn → nâng lên mức sàn nếu ≤ $${fmt(r.min_lot_cap)} (lỗ ≤ 3%)`;
+      return `<tr><td><span class="sym">${esc(s.replace('USDT',''))}</span></td><td class="side-${sd[0]}">${sd}</td><td>${fmt(r.sl_pct,1)}%</td><td><b>$${fmt(r.notional)}</b></td><td>$${fmt(r.margin)}</td><td class="neg">-$${fmt(r.loss)}</td><td><small>${note}</small></td></tr>`}).join(''):'<tr><td colspan="7" class="empty">Có số sau nến 4h kế tiếp</td></tr>';
+  }
   const E=(a.events||[]).slice().reverse();
   $('ap-events').innerHTML=E.length?E.map(e=>`<div class="mini" style="padding:5px 0;border-bottom:1px solid var(--line)"><span>${apT(e.ts)}</span><b style="text-align:right;font-weight:500">${esc(e.msg)}</b></div>`).join(''):'<div class="empty">Chưa có sự kiện</div>';
 }
