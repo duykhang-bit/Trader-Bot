@@ -2938,7 +2938,15 @@ def price_updater(exchange):
                         icon = "✅" if pnl_usd >= 0 else "❌"
                         sl_p = info.get("sl", 0)
                         tp_p = info.get("tp", 0)
-                        if tp_p and abs(close_price - tp_p) / max(tp_p, 0.0001) < 0.005:
+                        pp_last = state.get("_pp_last_sl", {}).pop(sym, None)
+                        if pp_last and time.time() - pp_last.get("ts", 0) > 86400:
+                            pp_last = None
+                        if pp_last and pp_last.get("tier", 0) >= 2 and pp_last.get("sl"):
+                            pp_sl = float(pp_last["sl"])
+                            slip = (close_price - pp_sl) / pp_sl * 100 * (1 if side == "LONG" else -1)
+                            close_reason = (f"🔒 SL khóa lời (Profit Protection tier {pp_last['tier']}, SL ${pp_sl:.6g}"
+                                            + (f", trượt giá {slip:+.2f}%" if abs(slip) >= 0.1 else "") + ")")
+                        elif tp_p and abs(close_price - tp_p) / max(tp_p, 0.0001) < 0.005:
                             close_reason = "🎯 TP hit"
                         elif sl_p and abs(close_price - sl_p) / max(sl_p, 0.0001) < 0.005:
                             close_reason = "🛑 SL hit"
@@ -7344,6 +7352,7 @@ def profit_protection_monitor(exchange, notifier):
                                 if _update_sl(exchange, sym, side, new_sl, abs(amt), pp_state=ps):
                                     ps["tier"]       = 2
                                     ps["current_sl"] = new_sl
+                                    state.setdefault("_pp_last_sl", {})[sym] = {"tier": ps["tier"], "sl": ps["current_sl"], "ts": time.time()}
                                     logger.info(f"[PP] ✅ {sym} LONG tier2 Protection SL={new_sl:.6f} "
                                                 f"(entry+{total_buf*100:.2f}%)")
                                     notifier.telegram.send(
@@ -7358,6 +7367,7 @@ def profit_protection_monitor(exchange, notifier):
                                 if _update_sl(exchange, sym, side, new_sl, abs(amt), pp_state=ps):
                                     ps["tier"]       = 2
                                     ps["current_sl"] = new_sl
+                                    state.setdefault("_pp_last_sl", {})[sym] = {"tier": ps["tier"], "sl": ps["current_sl"], "ts": time.time()}
                                     logger.info(f"[PP] ✅ {sym} SHORT tier2 Protection SL={new_sl:.6f} (entry-{total_buf*100:.2f}%)")
                                     notifier.telegram.send(
                                         f"🛡 <b>PROTECTION SL</b>: {sym} {side}\n"
@@ -7482,6 +7492,7 @@ def profit_protection_monitor(exchange, notifier):
                                         logger.info(f"[PP] 📈 {sym} LONG tier{ps['tier']} UPDATE "
                                                     f"sl={new_trail_sl:.6f} profit={profit_pct:.2f}%")
                                     ps["current_sl"]  = new_trail_sl
+                                    state.setdefault("_pp_last_sl", {})[sym] = {"tier": ps["tier"], "sl": ps["current_sl"], "ts": time.time()}
                                     ps["trailing_sl"] = new_trail_sl
                                     ps["sl_last_update_ts"] = now
                                     ps["sl_last_updated"] = new_trail_sl
@@ -7553,6 +7564,7 @@ def profit_protection_monitor(exchange, notifier):
                                     else:
                                         logger.info(f"[PP] 📉 {sym} SHORT tier{ps['tier']} UPDATE sl={new_trail_sl:.6f} profit={profit_pct:.2f}%")
                                     ps["current_sl"]  = new_trail_sl
+                                    state.setdefault("_pp_last_sl", {})[sym] = {"tier": ps["tier"], "sl": ps["current_sl"], "ts": time.time()}
                                     ps["trailing_sl"] = new_trail_sl
                                     ps["sl_last_update_ts"] = now
                                     ps["sl_last_updated"] = new_trail_sl  # Track để tích lũy change

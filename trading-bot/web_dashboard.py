@@ -3094,10 +3094,10 @@ def api_pp_settings_save():
         if "trailing_distance_pct" in data: _cfg.PP_TRAILING_DISTANCE_PCT   = max(0.1, min(3.0,  float(data["trailing_distance_pct"])))
         if "tier4_trigger_pct"     in data: _cfg.PP_TIER4_TRIGGER_PCT       = max(0.5, min(20.0, float(data["tier4_trigger_pct"])))
         if "tier4_timer_secs"      in data: _cfg.PP_TIER4_TIMER_SECS        = max(1,   min(30,   int(data["tier4_timer_secs"])))
-        if "tier4_trail_dist_pct"  in data: _cfg.PP_TIER4_TRAIL_DIST_PCT    = max(0.05,min(2.0,  float(data["tier4_trail_dist_pct"])))
+        if "tier4_trail_dist_pct"  in data: _cfg.PP_TIER4_TRAIL_DIST_PCT    = max(0.05,min(3.0,  float(data["tier4_trail_dist_pct"])))
         if "tier5_trigger_pct"     in data: _cfg.PP_TIER5_TRIGGER_PCT       = max(0.5, min(30.0, float(data["tier5_trigger_pct"])))
         if "tier5_timer_secs"      in data: _cfg.PP_TIER5_TIMER_SECS        = max(1,   min(30,   int(data["tier5_timer_secs"])))
-        if "tier5_trail_dist_pct"  in data: _cfg.PP_TIER5_TRAIL_DIST_PCT    = max(0.05,min(1.0,  float(data["tier5_trail_dist_pct"])))
+        if "tier5_trail_dist_pct"  in data: _cfg.PP_TIER5_TRAIL_DIST_PCT    = max(0.05,min(3.0,  float(data["tier5_trail_dist_pct"])))
         if "apply_scan"            in data: _cfg.PP_APPLY_SCAN              = bool(data["apply_scan"])
         if "apply_pump"            in data: _cfg.PP_APPLY_PUMP              = bool(data["apply_pump"])
 
