@@ -227,7 +227,7 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
   <section class="hero">
     <div><h1>Tổng quan giao dịch</h1><p>Số dư, PnL, vị thế đang mở và kết quả backtest chiến lược.</p></div>
     <div class="meta"><span><span class="dot" id="live-dot"></span>Cập nhật <b id="updated">--</b></span>
-      <span>Scan #<b id="scan">0</b></span><button class="btn primary" onclick="refreshAll()">Làm mới</button></div>
+      <span>Scan #<b id="scan">0</b></span><button class="btn primary" id="refresh-btn" onclick="manualRefresh(this)">Làm mới</button></div>
   </section>
   <div id="warn" class="note" style="display:none"></div>
 
@@ -646,6 +646,9 @@ $('ap-toggle').onclick=e=>{if(!apLast)return;const on=!apLast.enabled,C=apCfg();
   if(!on&&!confirm('Tắt AutoPilot '+apVer+'? Vị thế đang mở giữ nguyên SL, không mở lệnh mới.'))return;
   apSet(e.currentTarget,{enabled:on,confirm:on&&apLast.mode==='REAL'})};
 
+async function manualRefresh(b){b.disabled=true;const t=b.textContent;b.textContent='Đang tải…';
+  try{await Promise.all([loadState(),loadEquity(),loadDaily()]);toast('Đã làm mới lúc '+new Date().toLocaleTimeString('vi-VN'))}
+  catch(e){toast('Làm mới lỗi — kiểm tra mạng',false)}finally{b.disabled=false;b.textContent=t}}
 function refreshAll(){loadState().catch(()=>{});loadEquity().catch(()=>{});loadDaily().catch(()=>{})}
 refreshAll();setInterval(()=>loadState().catch(()=>{}),5000);setInterval(()=>{loadEquity().catch(()=>{});loadDaily().catch(()=>{})},60000);
 setInterval(()=>$('clock').textContent=new Date().toLocaleString('vi-VN'),1000);
