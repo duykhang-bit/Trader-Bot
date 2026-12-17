@@ -3,6 +3,7 @@
 # http://localhost:5555
 # Features: Start/Stop, Add/Remove coins, Manual order
 # ============================================================
+import os
 import threading
 import logging
 import json
@@ -969,7 +970,6 @@ def api_state():
         "breakeven_pump_pnl_floor":   getattr(_config, "BREAKEVEN_PUMP_PNL_FLOOR", 1.0),
         "breakeven_scan_pnl_floor":   getattr(_config, "BREAKEVEN_SCAN_PNL_FLOOR", 0.7),
         "breakeven_reversal_confirm": getattr(_config, "BREAKEVEN_REVERSAL_CONFIRM", 2),
-        "profit_lock_enabled":        getattr(_config, "PROFIT_LOCK_ENABLED", True),
         "profit_lock_apply_pump":     getattr(_config, "PROFIT_LOCK_APPLY_PUMP", False),
         "profit_lock_min_pct":        getattr(_config, "PROFIT_LOCK_MIN_PCT", 15.0),
         "profit_lock_high_pct":       getattr(_config, "PROFIT_LOCK_HIGH_PCT", 30.0),
@@ -3172,27 +3172,6 @@ def api_pp_settings_save():
 
 
 
-    """Ghi PUMP_WATCH_COINS vào config.py."""
-    import os, re
-    config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.py")
-    try:
-        with open(config_path, "r", encoding="utf-8") as f:
-            content = f.read()
-        new_block = "PUMP_WATCH_COINS = [\n"
-        for c in coins:
-            new_block += f'    "{c}",\n'
-        new_block += "]"
-        content = re.sub(
-            r'PUMP_WATCH_COINS\s*=\s*\[.*?\]',
-            new_block,
-            content,
-            flags=re.DOTALL
-        )
-        with open(config_path, "w", encoding="utf-8") as f:
-            f.write(content)
-        logger.info(f"[PumpRadar] Config saved: PUMP_WATCH_COINS = {coins}")
-    except Exception as e:
-        logger.error(f"[PumpRadar] Save config failed: {e}")
 
 
 # ============================================================

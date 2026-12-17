@@ -443,6 +443,93 @@ class PumpExchangeIntegrationTests(unittest.TestCase):
             PumpEntryState.IN_TRADE,
         )
 
+    @staticmethod
+    def _http_2013():
+        import requests
+        response = requests.Response()
+        response.status_code = 400
+        response._content = b'{"code": -2013, "msg": "Order does not exist."}'
+        return requests.HTTPError("400 Client Error: Bad Request", response=response)
+
+    def test_limit_reconcile_http_2013_is_absent_not_retained(self):
+        # Real HTTPError text has no Binance code; the body must be read.
+        bot = self.bot
+        err = self._http_2013()
+        class FakeExchange:
+            def _get(fake, endpoint, params=None, signed=False, **kwargs):
+                if endpoint == "/fapi/v1/order":
+                    raise err
+                if endpoint == "/fapi/v2/positionRisk":
+                    return [{"symbol": "AAAUSDT", "positionAmt": "0"}]
+                if endpoint == "/fapi/v1/openOrders":
+                    return []
+                raise AssertionError(endpoint)
+            def place_limit_order(fake, *args, **kwargs):
+                raise RuntimeError("Margin is insufficient")
+        prepared = self._prepared()
+        result = bot._place_reserved_pump_order(
+            FakeExchange(), prepared, "AAAUSDT", 2,
+            order_type="LIMIT", price=100.01,
+            limit_metadata={"cycle_peak": 110, "sl_price": 113, "tp1_price": 90},
+        )
+        self.assertFalse(result)
+        self.assertNotIn("AAAUSDT", bot.state["pump_limit_orders"])
+
+    def test_limit_monitor_drops_expired_order_that_binance_never_had(self):
+        bot = self.bot
+        info = self._seed_monitored_limit()
+        info["ts"] -= 700  # past the 10-minute expiry
+        err = self._http_2013()
+        class FakeExchange:
+            def _delete(fake, endpoint, params=None, **kwargs):
+                raise RuntimeError("400 Client Error")  # -2011 unknown order
+            def _get(fake, endpoint, params=None, signed=False, **kwargs):
+                if endpoint == "/fapi/v1/order":
+                    bot.state["running"] = False  # stop after one cycle
+                    raise err
+                return []
+        from unittest.mock import patch
+        running = bot.state.get("running")
+        pending = bot.state.get("pending_smart_orders")
+        bot.state["running"] = True
+        bot.state["pending_smart_orders"] = {}
+        try:
+            with patch.object(bot.time, "sleep", return_value=None):
+                bot.limit_order_monitor(FakeExchange(), _Notifier())
+        finally:
+            bot.state["running"] = running
+            bot.state["pending_smart_orders"] = pending if pending is not None else {}
+        self.assertNotIn("AAAUSDT", bot.state["pump_limit_orders"])
+        self.assertNotEqual(
+            bot._pump_entry_coordinator.snapshot("AAAUSDT"),
+            PumpEntryState.ENTRY_PENDING,
+        )
+
+    def test_spike_short_sizes_with_effective_leverage(self):
+        # set_leverage fell back to 10x: qty must use 10x, not config 20x.
+        bot = self.bot
+        import qty_utils
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        sizes = []
+        class FakeExchange:
+            def set_leverage(fake, symbol, leverage):
+                return 10
+            def get_ticker_price(fake, symbol):
+                return 1.0
+        def fake_place(exchange, prepared, symbol, qty, **kwargs):
+            sizes.append(qty)
+            return False
+        sig = SimpleNamespace(entry_price=1.0, sl_price=1.1, tp_price=0.9)
+        with patch.object(bot.config, "LEVERAGE", 20), \
+             patch.object(bot.config, "MAX_ORDER_USDT", 4), \
+             patch.object(qty_utils, "get_step_info", return_value=(1, 1e9, 0, 5)), \
+             patch.object(bot, "_prepare_pump_short",
+                          return_value=(object(), SimpleNamespace(action="MARKET"))), \
+             patch.object(bot, "_place_reserved_pump_order", side_effect=fake_place):
+            bot._execute_spike_short("AAAUSDT", sig, FakeExchange(), _Notifier())
+        self.assertEqual(sizes, [40])
+
     def _seed_monitored_limit(self):
         bot = self.bot
         reservation, _decision, _bos = self._prepared()

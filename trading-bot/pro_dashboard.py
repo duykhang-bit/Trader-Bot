@@ -406,7 +406,6 @@ paintTheme();
 
 async function j(url,opt){const r=await fetch(url,opt);if(r.status===401){location.href='/login';throw 0}return r.json()}
 let toastT=0;function toast(t,ok=true){const e=$('toast');e.textContent=t;e.style.display='block';e.style.background=ok?'':'#b42318';clearTimeout(toastT);toastT=setTimeout(()=>e.style.display='none',3000)}
-addEventListener('message',e=>{if(e.origin===location.origin&&e.data&&e.data.type==='controls-toast')toast(e.data.msg,e.data.ok)});
 
 document.querySelectorAll('.tab[data-v]').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));b.classList.add('on');

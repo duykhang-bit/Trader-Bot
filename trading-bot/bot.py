@@ -80,7 +80,7 @@ import config
 from runtime_settings import apply as _apply_runtime_settings
 _apply_runtime_settings(config)
 from exchange import BinanceFutures
-from indicators import calculate_atr, get_signal
+from indicators import calculate_atr, get_signal, calculate_rsi, calculate_ema
 from scanner import scan_market, run_pump_scan, WATCHLIST, _klines_to_df, _pending_watch
 from notifier import Notifier
 from liquidation_tracker import LiquidationTracker
@@ -652,10 +652,7 @@ def _submit_managed_limit(exchange, symbol: str, side: str, quantity: float,
                 {"symbol": symbol, "origClientOrderId": client_id}, signed=True,
             )
         except Exception as reconcile_exc:
-            absent = (
-                "-2013" in str(reconcile_exc)
-                or "does not exist" in str(reconcile_exc).lower()
-            )
+            absent = _binance_order_absent(reconcile_exc)
             if absent:
                 _remove_managed_entry(client_id)
                 raise placement_exc
@@ -849,6 +846,15 @@ def _pump_client_order_id(prepared, order_type: str) -> str:
     return f"{prefix}{reservation.token[:36 - len(prefix)]}"
 
 
+def _binance_order_absent(exc) -> bool:
+    """True when Binance says the order does not exist (-2013).
+    requests.HTTPError text has no Binance body, so read the response too."""
+    body = (getattr(getattr(exc, "response", None), "text", "") or "")
+    text = f"{exc} {body}"
+    return (
+        "-2013" in text
+        or "does not exist" in text.lower()
+    )
 def _query_order_by_client_id(exchange, symbol: str, client_order_id: str):
     return exchange._get(
         "/fapi/v1/order",
@@ -917,10 +923,7 @@ def _place_reserved_pump_order(exchange, prepared, symbol: str, quantity: float,
                     f"clientId={client_order_id} status={result.get('status', '')}"
                 )
             except Exception as reconcile_exc:
-                absent = (
-                    "-2013" in str(reconcile_exc)
-                    or "does not exist" in str(reconcile_exc).lower()
-                )
+                absent = _binance_order_absent(reconcile_exc)
                 if order_type == "MARKET":
                     try:
                         accepted = _get_live_position_amt(exchange, symbol) != 0
@@ -2143,8 +2146,8 @@ def _handle_confirmed_top(sig, exchange_ref, notifier_ref):
             return
 
         # Tính qty theo config
-        exchange_ref.set_leverage(sym, config.LEVERAGE)
-        qty = (config.MAX_ORDER_USDT * config.LEVERAGE) / sig.entry_price
+        lev = int(exchange_ref.set_leverage(sym, config.LEVERAGE) or config.LEVERAGE)  # fallback may be lower
+        qty = (config.MAX_ORDER_USDT * lev) / sig.entry_price
         try:
             step, _, decimals, _ = exchange_ref.get_qty_precision(sym)
             qty = max(round(int(qty / step) * step, decimals), step)
@@ -4470,14 +4473,14 @@ def _fast_spike_scan(symbol: str, exchange, notifier) -> None:
 def _execute_spike_short(symbol: str, sig, exchange, notifier) -> None:
     """Vào SHORT nhanh cho coin spike."""
     try:
-        exchange.set_leverage(symbol, config.LEVERAGE)
+        lev = int(exchange.set_leverage(symbol, config.LEVERAGE) or config.LEVERAGE)
         cur_price = exchange.get_ticker_price(symbol)
         if not cur_price or cur_price <= 0:
             logger.info(f"[FastSpike] Skip {symbol}: cannot revalidate current price")
             return
 
         from qty_utils import calc_qty_precise
-        qty, _ = calc_qty_precise(exchange, symbol, config.MAX_ORDER_USDT, config.LEVERAGE, cur_price)
+        qty, _ = calc_qty_precise(exchange, symbol, config.MAX_ORDER_USDT, lev, cur_price)
         if qty * cur_price < 5.0:
             return
 
@@ -4537,10 +4540,10 @@ def _execute_spike_long(symbol: str, cur_price: float, sl: float, tp: float,
                         score: int, reasons: list, exchange, notifier) -> None:
     """Vào LONG nhanh khi coin dump mạnh và đủ điều kiện bắt đáy."""
     try:
-        exchange.set_leverage(symbol, config.LEVERAGE)
+        lev = int(exchange.set_leverage(symbol, config.LEVERAGE) or config.LEVERAGE)
 
         from qty_utils import calc_qty_precise
-        qty, _ = calc_qty_precise(exchange, symbol, config.MAX_ORDER_USDT, config.LEVERAGE, cur_price)
+        qty, _ = calc_qty_precise(exchange, symbol, config.MAX_ORDER_USDT, lev, cur_price)
         if qty * cur_price < 5.0:
             return
 
@@ -5836,7 +5839,7 @@ def pump_scan_engine(exchange, notifier):
 
                                     if (symbol not in open_syms_nhe
                                             and n_open_nhe < config.MAX_OPEN_POSITIONS):
-                                        exchange.set_leverage(symbol, config.LEVERAGE)
+                                        lev_nhe = int(exchange.set_leverage(symbol, config.LEVERAGE) or config.LEVERAGE)
                                         cur_p_nhe = exchange.get_ticker_price(symbol)
                                         if not cur_p_nhe or cur_p_nhe <= 0:
                                             logger.info(
@@ -5844,7 +5847,7 @@ def pump_scan_engine(exchange, notifier):
                                             )
                                             continue
 
-                                        qty_nhe = (config.MAX_ORDER_USDT * config.LEVERAGE) / cur_p_nhe
+                                        qty_nhe = (config.MAX_ORDER_USDT * lev_nhe) / cur_p_nhe
                                         try:
                                             step, _, decimals, _ = exchange.get_qty_precision(symbol)
                                             qty_nhe = max(
@@ -6225,7 +6228,7 @@ def pump_scan_engine(exchange, notifier):
                         except Exception:
                             pass
 
-                        exchange.set_leverage(symbol, config.LEVERAGE)
+                        lev_pe = int(exchange.set_leverage(symbol, config.LEVERAGE) or config.LEVERAGE)
 
                         # Lấy giá market HIỆN TẠI để tính qty chính xác
                         try:
@@ -6241,7 +6244,7 @@ def pump_scan_engine(exchange, notifier):
                             )
                             continue
 
-                        qty = (config.MAX_ORDER_USDT * config.LEVERAGE) / current_price
+                        qty = (config.MAX_ORDER_USDT * lev_pe) / current_price
                         try:
                             step, max_qty, decimals, min_notional = exchange.get_qty_precision(symbol)
                             qty = max(round(int(qty / step) * step, decimals), step)
@@ -6895,6 +6898,9 @@ def limit_order_monitor(exchange, notifier):
                                             f"[PumpLimit] Reconcile failed "
                                             f"{sym}/{order_id}: {state_exc}"
                                         )
+                                        # -2013: the order never existed on
+                                        # Binance, so nothing can fill it.
+                                        terminal = _binance_order_absent(state_exc)
                             else:
                                 logger.warning(
                                     f"[PumpLimit] {sym} expired without exchange/client id; "
@@ -6943,6 +6949,19 @@ def limit_order_monitor(exchange, notifier):
                                         f"[PumpLimit] New-high cancel failed "
                                         f"{sym}/{order_id}: {exc}"
                                     )
+                                    absent = _binance_order_absent(exc)
+                                    if not absent:
+                                        try:
+                                            exchange._get(
+                                                "/fapi/v1/order", order_params,
+                                                signed=True,
+                                            )
+                                        except Exception as state_exc:
+                                            absent = _binance_order_absent(state_exc)
+                                    if absent:
+                                        with lock:
+                                            state.get("pump_limit_orders", {}).pop(sym, None)
+                                        _pump_entry_coordinator.release_pending(sym)
                                     continue
                                 if not isinstance(cancel_result, dict) or "executedQty" not in cancel_result:
                                     try:
@@ -6955,6 +6974,10 @@ def limit_order_monitor(exchange, notifier):
                                             f"[PumpLimit] New-high reconciliation failed "
                                             f"{sym}/{order_id}: {exc}; retaining metadata"
                                         )
+                                        if _binance_order_absent(exc):
+                                            with lock:
+                                                state.get("pump_limit_orders", {}).pop(sym, None)
+                                            _pump_entry_coordinator.release_pending(sym)
                                         continue
                                 executed_qty = float(
                                     cancel_result.get("executedQty", 0) or 0

@@ -73,5 +73,22 @@ class PumpDashboardProjectionTests(unittest.TestCase):
         self.assertEqual(row["signals"], ["new alert"])
 
 
+class TradeHistoryFileEndpointTests(unittest.TestCase):
+    def test_reads_history_file_without_name_error(self):
+        import json
+        import trade_history
+        import web_dashboard as web
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "trade_history.json")
+            with open(path, "w") as f:
+                json.dump([{"symbol": "AAAUSDT"}], f)
+            web.app.config["TESTING"] = True
+            client = web.app.test_client()
+            with client.session_transaction() as session:
+                session["authenticated"] = True
+            with patch.object(trade_history, "HISTORY_FILE", path):
+                body = client.get("/api/trade_history_file").get_json()
+        self.assertTrue(body["ok"], body)
+        self.assertEqual(body["count"], 1)
 if __name__ == "__main__":
     unittest.main()
