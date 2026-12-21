@@ -62,13 +62,20 @@ def register(app):
     @app.route("/api/strategy-lab")
     def api_strategy_lab():
         if not REPORT_PATH.exists():
-            return jsonify({"ok": False, "error": "Chưa có báo cáo. Chạy: py strategy_lab.py"})
+            return jsonify({"ok": False, "error": "Backtest: chưa có báo cáo (chạy python strategy_lab.py để tạo). Bảng trên là kết quả lệnh thật."})
         data = json.loads(REPORT_PATH.read_text(encoding="utf-8"))
         robust = REPORT_PATH.with_name("strategy_robustness.json")
         if robust.exists():
             data["robustness"] = json.loads(robust.read_text(encoding="utf-8"))
         data["ok"] = True
         return jsonify(data)
+    @app.route("/api/strategy-performance")
+    def api_strategy_performance():
+        import strategy_performance
+        period = request.args.get("period", "all")
+        if period not in strategy_performance.PERIODS:
+            period = "all"
+        return jsonify(strategy_performance.build(period))
 
 
 PRO_HTML = r"""<!DOCTYPE html>
@@ -368,6 +375,18 @@ svg text{font:11px "Segoe UI",system-ui,sans-serif;fill:var(--axis)}
 
   <!-- STRATEGY LAB -->
   <div class="view" id="v-lab">
+    <div class="grid4" id="perf-kpi"></div>
+    <div class="card">
+      <div class="head"><div><h3>Hiệu quả từng chiến lược (lệnh thật)</h3><div class="sub" id="perf-sub">Đang tải…</div></div>
+        <div class="seg" id="perf-per"><button data-p="today">Hôm nay</button><button data-p="7d">7 ngày</button><button data-p="30d">30 ngày</button><button data-p="all" class="on">Tất cả</button></div></div>
+      <div class="tscroll"><table><thead><tr><th>Chiến lược</th><th>Lệnh</th><th>Thắng / Thua</th><th>Win rate</th><th>Lãi/lỗ ròng</th><th>Lời TB</th><th>Lỗ TB</th><th>Profit factor</th><th>Phí</th><th>Đang mở</th><th>Đóng gần nhất</th></tr></thead>
+        <tbody id="perf-table"></tbody></table></div>
+    </div>
+    <div class="card">
+      <div class="head"><div><h3>Lệnh đã đóng gần đây</h3><div class="sub" id="perf-rsub">Bấm một chiến lược ở bảng trên để lọc</div></div></div>
+      <div class="tscroll"><table><thead><tr><th>Đóng lúc</th><th>Chiến lược</th><th>Coin</th><th>Side</th><th>Entry</th><th>Exit</th><th>Lãi/lỗ ròng</th></tr></thead>
+        <tbody id="perf-recent"></tbody></table></div>
+    </div>
     <div class="note" id="lab-note">Đang tải báo cáo…</div>
     <div class="grid4" id="lab-kpi"></div>
     <div class="row2">
@@ -410,7 +429,7 @@ let toastT=0;function toast(t,ok=true){const e=$('toast');e.textContent=t;e.styl
 document.querySelectorAll('.tab[data-v]').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));b.classList.add('on');
   document.querySelectorAll('.view').forEach(v=>v.classList.remove('on'));$('v-'+b.dataset.v).classList.add('on');
-  if(b.dataset.v==='lab')loadLab();
+  if(b.dataset.v==='lab'){loadPerf().catch(()=>{});loadLab()}
   if(b.dataset.v==='controls')loadControls();
 });
 document.querySelectorAll('#range button').forEach(b=>b.onclick=()=>{
@@ -520,6 +539,40 @@ async function loadDaily(){
    <div class="bar"><span style="width:${Math.abs(r.pnl||0)/mx*100}%;background:${(r.pnl||0)>=0?'#16a34a':'#e5484d'}"></span></div>`).join(''):'<div class="empty">Chưa có dữ liệu</div>';
 }
 
+// ── Hiệu quả thật từng chiến lược (PnL ròng từ Binance) ──
+let perfPer='all',perfData=null,perfPick='';
+async function loadPerf(){
+  const r=await j('/api/strategy-performance?period='+perfPer);perfData=r;
+  document.querySelectorAll('#perf-per button').forEach(b=>b.classList.toggle('on',b.dataset.p===perfPer));
+  if(!r.ok){$('perf-sub').textContent=r.error;$('perf-table').innerHTML='';$('perf-kpi').innerHTML='';$('perf-recent').innerHTML='';return}
+  const T=r.total,S=r.strategies,act=S.filter(s=>s.trades);
+  const best=act.length?act.reduce((a,b)=>b.net_pnl>a.net_pnl?b:a):null,worst=act.length?act.reduce((a,b)=>b.net_pnl<a.net_pnl?b:a):null;
+  const k=(l,v,c,sub)=>`<div class="card kpi"><div class="lbl">${l}</div><div class="val ${c}">${v}</div><span class="pill flat">${esc(sub)}</span></div>`;
+  $('perf-kpi').innerHTML=k('Lãi/lỗ ròng (tất cả chiến lược)',sgn(T.net_pnl)+' $',cls(T.net_pnl),T.trades+' lệnh đã đóng')
+   +k('Win rate chung',T.win_rate_pct==null?'--':fmt(T.win_rate_pct,1)+'%','',T.wins+' thắng / '+T.losses+' thua')
+   +k('Chiến lược lời nhất',best?sgn(best.net_pnl)+' $':'--',best?cls(best.net_pnl):'',best?best.strategy:'--')
+   +k('Chiến lược lỗ nhất',worst?sgn(worst.net_pnl)+' $':'--',worst?cls(worst.net_pnl):'',worst?worst.strategy:'--');
+  $('perf-sub').textContent=`PnL ròng = lãi thực hiện − phí − funding, lấy từ lịch sử khớp lệnh Binance · đồng bộ ${(r.last_sync||'').replace('T',' ').slice(0,19)} UTC · dữ liệu từ ${(r.window_start||'').slice(0,10)}`;
+  const row=(s,tot)=>`<tr data-st="${tot?'':esc(s.strategy)}" style="cursor:${tot?'default':'pointer'}${perfPick&&perfPick===s.strategy?';background:var(--soft)':''}">
+    <td>${tot?'<b>Tổng</b>':'<b>'+esc(s.strategy)+'</b>'}</td><td>${s.trades}</td><td><span class="pos">${s.wins}</span> / <span class="neg">${s.losses}</span></td>
+    <td>${s.win_rate_pct==null?'--':fmt(s.win_rate_pct,1)+'%'}</td><td class="${cls(s.net_pnl)}"><b>${sgn(s.net_pnl)}</b></td>
+    <td class="pos">${s.avg_win==null?'--':'+'+fmt(s.avg_win)}</td><td class="neg">${s.avg_loss==null?'--':fmt(s.avg_loss)}</td>
+    <td class="${s.profit_factor==null?'':s.profit_factor>=1?'pos':'neg'}">${s.profit_factor==null?(s.wins&&!s.losses?'∞':'--'):fmt(s.profit_factor)}</td>
+    <td>${fmt(s.fees)}</td><td>${s.open||''}</td><td>${tot?'':esc(s.last_closed_at||'--')}</td></tr>`;
+  $('perf-table').innerHTML=S.length?S.map(s=>row(s)).join('')+row(T,true):'<tr><td colspan="11" class="empty">Chưa có lệnh đóng trong khoảng này</td></tr>';
+  renderPerfRecent();
+}
+function renderPerfRecent(){
+  const R=(perfData&&perfData.recent||[]).filter(x=>!perfPick||x.strategy===perfPick).slice(0,50);
+  $('perf-rsub').textContent=perfPick?`Đang lọc: ${perfPick} · bấm lại để bỏ lọc`:'Bấm một chiến lược ở bảng trên để lọc';
+  $('perf-recent').innerHTML=R.length?R.map(x=>`<tr><td>${esc(x.closed_at)}</td><td>${esc(x.strategy)}</td><td><span class="sym">${esc((x.symbol||'').replace('USDT',''))}</span></td>
+    <td class="${x.side==='LONG'?'pos':'neg'}">${esc(x.side)}</td><td>${x.entry?(+x.entry).toPrecision(5):'--'}</td><td>${x.exit?(+x.exit).toPrecision(5):'--'}</td>
+    <td class="${cls(x.net_pnl)}"><b>${sgn(x.net_pnl)}</b></td></tr>`).join(''):'<tr><td colspan="7" class="empty">Chưa có lệnh đóng</td></tr>';
+}
+$('perf-per').onclick=e=>{const b=e.target.closest('button[data-p]');if(!b)return;perfPer=b.dataset.p;loadPerf().catch(()=>{})};
+$('perf-table').onclick=e=>{const t=e.target.closest('tr[data-st]');if(!t||!t.dataset.st)return;
+  perfPick=perfPick===t.dataset.st?'':t.dataset.st;loadPerf().catch(()=>{})};
+setInterval(()=>{if($('v-lab').classList.contains('on'))loadPerf().catch(()=>{})},60000);
 let labLoaded=false;
 async function loadLab(){
   if(labLoaded)return;const r=await j('/api/strategy-lab');
@@ -565,7 +618,7 @@ const AP={
       desc:'EMA20/100 + ADX&gt;20 + BTC trên EMA200 · nến 4h · chỉ LONG · 10 coin × 10% ký quỹ · SL 8%',
       note:'Đòn bẩy cao hơn 4x lời giảm, sụt vốn rất sâu; trên 7x là cháy. Quá khứ không đảm bảo tương lai.',
       hint:'Đổi chế độ / đòn bẩy chỉ khi AutoPilot không có vị thế. Tắt thì vị thế đang mở vẫn giữ SL.'},
-  v2:{url:'/api/autopilot-v2/config',knob:'risk_pct',lbl:'Rủi ro mỗi lệnh',opts:[0.005,0.006,0.008,0.01,0.015],fmt:v=>(v*100).toFixed(1).replace('.0','')+'%',bt:'risk',
+  v2:{url:'/api/autopilot-v2/config',knob:'risk_pct',lbl:'Rủi ro mỗi lệnh',opts:[0.005,0.006,0.008,0.01,0.015,0.02,0.025,0.03],fmt:v=>(v*100).toFixed(1).replace('.0','')+'%',bt:'risk',
       desc:'EMA50/200 + ADX&gt;20 + BTC trên/dưới EMA200 · nến 4h · LONG+SHORT · SL 4×ATR, trailing 3×ATR · lệnh dính SL mất đúng % vốn đã chọn · giữ lệnh tới khi xu hướng đảo · lỗ xong coin nghỉ 1 ngày · nhồi 1 lần khi lời thêm 1×ATR, SL cả lệnh kéo lên · tổng rủi ro mở tối đa 12% vốn',
       note:'Nhồi lệnh: cùng mức sụt thì lời hơn không nhồi. Rủi ro càng cao lời càng nhiều nhưng sụt càng sâu. Quá khứ không đảm bảo tương lai.',
       hint:'Đòn bẩy sàn cố định 5x chỉ để giảm ký quỹ; rủi ro do % mỗi lệnh quyết định. Đổi chế độ chỉ khi không có vị thế. Tắt thì vị thế vẫn giữ SL.'}};
