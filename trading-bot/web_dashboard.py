@@ -2721,7 +2721,7 @@ def api_profit_lock():
         if "min_pct" in data:
             _config.PROFIT_LOCK_MIN_PCT = max(0.5, min(50.0, float(data["min_pct"])))
         if "high_pct" in data:
-            _config.PROFIT_LOCK_HIGH_PCT = max(5.0, min(100.0, float(data["high_pct"])))
+            _config.PROFIT_LOCK_HIGH_PCT = max(5.0, float(data["high_pct"]))
         if "speed_pct" in data:
             _config.PROFIT_LOCK_SPEED_PCT = max(0.1, min(10.0, float(data["speed_pct"])))
         
