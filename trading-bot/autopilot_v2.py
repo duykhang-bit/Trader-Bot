@@ -58,7 +58,7 @@ LEVERAGE = 5                        # mặc định
 LEVERAGE_CHOICES = (2, 3, 5, 8, 10, 15, 20)
 MAX_STOP_DIST = 0.18                # backtest: SL xa nhất 18%
 NOTIONAL_CAP = 0.5                  # giá trị lệnh tối đa / vốn, mỗi coin
-RISK_CHOICES = (0.005, 0.006, 0.008, 0.01, 0.015)
+RISK_CHOICES = (0.005, 0.006, 0.008, 0.01, 0.015, 0.02, 0.025, 0.03)
 # Lọc quá đà cho lệnh mới (autopilot_v8_overext_research.py, ứng viên 20x chọn trên TRAIN).
 OVEREXT = {"kind": "pullback", "n": 50, "L": 12, "p": 0}
 # autopilot_v2_dd_research.py, TEST 07/2025–11/2026 (BTC −47%), $200
@@ -214,7 +214,7 @@ class AutoPilotV2Service:
                 if r > 0.05:            # cho phép gửi 1 (=1%) hoặc 0.01
                     r = round(r / 100, 4)
                 if r not in RISK_CHOICES:
-                    return {"ok": False, "error": "Rủi ro mỗi lệnh chỉ 0.5%, 0.6%, 0.8%, 1% hoặc 1.5%"}
+                    return {"ok": False, "error": "Rủi ro mỗi lệnh chỉ 0.5%, 0.6%, 0.8%, 1%, 1.5%, 2%, 2.5% hoặc 3%"}
                 self._data["risk_pct"] = r
             if mode is not None and mode != self._data["mode"]:
                 if mode not in ("PAPER", "REAL"):
