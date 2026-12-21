@@ -364,6 +364,12 @@ def _delete_entry_order_if_unprotected(exchange, endpoint: str,
         return True
 
 
+def _bot_paused() -> bool:
+    """Bot tắt trên web/Telegram = tắt hết tự động: không đặt/dời SL-TP, không Max Loss,
+    không tự đóng/hủy lệnh. Chỉ chạy lại khi bấm Start Bot."""
+    return bool(state.get("paused", False))
+
+
 def _cancel_reduce_only_orders(exchange, symbol: str, source: str) -> int:
     """Delete stale exits exactly while preserving manual entry orders."""
     cancelled = 0
@@ -2595,7 +2601,7 @@ def price_ws_streamer():
 
                 # ── MAX LOSS REALTIME CHECK — check ngay trên WS tick ──
                 # Grid symbols use the grid's own whole-grid max loss.
-                if getattr(config, "MAX_LOSS_ENABLED", True) and not _is_grid_symbol(sym):
+                if getattr(config, "MAX_LOSS_ENABLED", True) and not _is_grid_symbol(sym) and not _bot_paused():
                     max_loss = getattr(config, "MAX_LOSS_PER_POSITION", 20.0)
                     with lock:
                         open_pos_ws = list(state.get("open_positions", []))
@@ -2875,7 +2881,7 @@ def price_updater(exchange):
 
                 # Huỷ SL/TP mồ côi
                 try:
-                    if _cancel_all_orders_if_unprotected(
+                    if not _bot_paused() and _cancel_all_orders_if_unprotected(
                         exchange, sym, "ExternalClose"
                     ):
                         logger.info(f"[Sync] Cancelled orphan orders for {sym}")
@@ -2999,7 +3005,7 @@ def price_updater(exchange):
             # ── Max loss check: đóng lệnh nếu lỗ > threshold ──
             max_loss_enabled = getattr(config, "MAX_LOSS_ENABLED", True)
             max_loss = getattr(config, "MAX_LOSS_PER_POSITION", 20.0)
-            if max_loss_enabled:
+            if max_loss_enabled and not _bot_paused():
                 for p in open_pos:
                     sym = p["symbol"]
                     amt = float(p.get("positionAmt", 0))
@@ -3317,6 +3323,9 @@ def position_reversal_monitor(exchange, notifier):
     _max_price = {}  # LONG: giá cao nhất đạt được
 
     while state["running"]:
+        if _bot_paused():  # bot tắt = không tự quản lý vị thế
+            time.sleep(5)
+            continue
         try:
             with lock:
                 open_positions = list(state.get("open_positions", []))
@@ -3635,6 +3644,9 @@ def scan_position_protector(exchange, notifier):
     _last_klines   = {}     # cache klines để giảm API calls
 
     while state["running"]:
+        if _bot_paused():  # bot tắt = không tự quản lý vị thế
+            time.sleep(5)
+            continue
         try:
             with lock:
                 open_positions = list(state.get("open_positions", []))
@@ -3893,6 +3905,9 @@ def auto_profit_lock(exchange, notifier):
     _closed_symbols: dict = {}  # {symbol: timestamp} — cooldown to prevent re-close
 
     while state["running"]:
+        if _bot_paused():  # bot tắt = không tự quản lý vị thế
+            time.sleep(5)
+            continue
         try:
             if not getattr(config, "PROFIT_LOCK_ENABLED", True):
                 _t.sleep(2)
@@ -4052,6 +4067,9 @@ def mfe_scan_monitor(exchange, notifier):
     _mfe_prices = {}  # {symbol: mfe_price}
 
     while state["running"]:
+        if _bot_paused():  # bot tắt = không tự quản lý vị thế
+            time.sleep(5)
+            continue
         try:
             if not getattr(config, "MFE_SCAN_ENABLED", True):
                 time.sleep(10)
@@ -4211,6 +4229,9 @@ def trailing_profit_lock(exchange, notifier):
     time.sleep(30)  # chờ bot khởi động
 
     while state["running"]:
+        if _bot_paused():  # bot tắt = không tự quản lý vị thế
+            time.sleep(5)
+            continue
         try:
             if not getattr(config, "TRAILING_LOCK_ENABLED", True):
                 time.sleep(10)
@@ -6820,7 +6841,7 @@ def limit_order_monitor(exchange, notifier):
             # ── Update pending orders cache for web dashboard (30s) ──
             if _time.time() - last_auto_check > 30:
                 try:
-                    all_orders = exchange._get("/fapi/v1/openOrders", signed=True, timeout=2)
+                    all_orders = exchange._get("/fapi/v1/openOrders", signed=True)
                     pending_cache = [{
                         "symbol": o.get("symbol", ""),
                         "side": o.get("side", ""),
@@ -6832,8 +6853,14 @@ def limit_order_monitor(exchange, notifier):
                     } for o in all_orders]
                     with lock:
                         state["pending_orders_cache"] = pending_cache
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.warning(f"pending_orders_cache refresh failed: {e}")
+
+            if _bot_paused():  # bot tắt = không bảo vệ fill, không AutoSLTP
+                if _time.time() - last_auto_check > 30:
+                    last_auto_check = _time.time()
+                time.sleep(5)
+                continue
 
             # ── A0. Check pump LIMIT SHORT orders ──────────────────
             if pump_limits:
@@ -7062,7 +7089,8 @@ def limit_order_monitor(exchange, notifier):
                 try:
                     from auto_sltp import get_positions_without_sltp, auto_set_sltp
                     liq_tracker = state.get("liq_tracker")
-                    unprotected = get_positions_without_sltp(exchange)
+                    # Bot tắt (paused) = không tự đặt SL/TP cho bất kỳ vị thế nào
+                    unprotected = [] if state.get("paused", False) else get_positions_without_sltp(exchange)
 
                     # Lấy danh sách pending entry orders (chưa khớp)
                     try:
@@ -7159,6 +7187,23 @@ def limit_order_monitor(exchange, notifier):
 # Rule: SL chỉ được dịch theo hướng có lợi, KHÔNG BAO GIỜ nới rộng
 # Khi đã có lợi nhuận → không bao giờ để lỗ → chỉ lời ít hơn thôi
 # ============================================================
+_PP_TIER_LABEL = {3: "🎯 T3 · TRAILING SL", 4: "⚡ T4 · TRAILING SL", 5: "🔥 T5 · TRAILING SL"}
+
+
+def _pp_notify_tier(notifier, sym, side, tier, new_sl, entry, profit_pct, dist):
+    """Telegram khi Profit Protection lên tier mới (T3/T4/T5)."""
+    try:
+        lock_pct = ((new_sl - entry) if side == "LONG" else (entry - new_sl)) / entry * 100
+        notifier.telegram.send(
+            f"<b>{_PP_TIER_LABEL.get(tier, f'T{tier} · TRAILING SL')}</b>: {sym} {side}\n"
+            f"SL dời {'lên' if side == 'LONG' else 'xuống'} ${new_sl:.6f} (entry{lock_pct:+.2f}%)\n"
+            f"Lời {profit_pct:.2f}% · trailing cách đỉnh {dist*100:.2f}%\n"
+            f"⏰ {datetime.now().strftime('%H:%M:%S')}"
+        )
+    except Exception as e:
+        logger.warning(f"[PP] notify tier {sym}: {e}")
+
+
 def profit_protection_monitor(exchange, notifier):
     """
     Monitor mỗi 1s, check tất cả open positions.
@@ -7202,6 +7247,9 @@ def profit_protection_monitor(exchange, notifier):
     
     loop_count = 0
     while state.get("running", False):
+        if _bot_paused():  # bot tắt = không tự quản lý vị thế
+            time.sleep(5)
+            continue
         try:
             loop_count += 1
             if loop_count <= 5:
@@ -7414,7 +7462,7 @@ def profit_protection_monitor(exchange, notifier):
                                     logger.info(f"[PP] ✅ {sym} LONG tier2 Protection SL={new_sl:.6f} "
                                                 f"(entry+{total_buf*100:.2f}%)")
                                     notifier.telegram.send(
-                                        f"🛡 <b>PROTECTION SL</b>: {sym} {side}\n"
+                                        f"🛡 <b>T2 · PROTECTION SL</b>: {sym} {side}\n"
                                         f"SL dời lên ${new_sl:.6f} (entry+{total_buf*100:.2f}%)\n"
                                         f"Lời {profit_pct:.2f}% → an toàn\n"
                                         f"⏰ {datetime.now().strftime('%H:%M:%S')}"
@@ -7428,7 +7476,7 @@ def profit_protection_monitor(exchange, notifier):
                                     state.setdefault("_pp_last_sl", {})[sym] = {"tier": ps["tier"], "sl": ps["current_sl"], "ts": time.time()}
                                     logger.info(f"[PP] ✅ {sym} SHORT tier2 Protection SL={new_sl:.6f} (entry-{total_buf*100:.2f}%)")
                                     notifier.telegram.send(
-                                        f"🛡 <b>PROTECTION SL</b>: {sym} {side}\n"
+                                        f"🛡 <b>T2 · PROTECTION SL</b>: {sym} {side}\n"
                                         f"SL dời xuống ${new_sl:.6f} (entry-{total_buf*100:.2f}%)\n"
                                         f"Lời {profit_pct:.2f}% → an toàn\n"
                                         f"⏰ {datetime.now().strftime('%H:%M:%S')}"
@@ -7546,6 +7594,8 @@ def profit_protection_monitor(exchange, notifier):
                                         logger.info(f"[PP] ✅ {sym} LONG tier{ps['tier']} "
                                                     f"peak={peak:.6f} sl={new_trail_sl:.6f} "
                                                     f"profit={profit_pct:.2f}% dist={active_dist*100:.2f}%")
+                                        _pp_notify_tier(notifier, sym, side, ps["tier"], new_trail_sl,
+                                                        entry, profit_pct, active_dist)
                                     else:
                                         logger.info(f"[PP] 📈 {sym} LONG tier{ps['tier']} UPDATE "
                                                     f"sl={new_trail_sl:.6f} profit={profit_pct:.2f}%")
@@ -7619,6 +7669,8 @@ def profit_protection_monitor(exchange, notifier):
                                     ps["tier"] = max(ps["tier"], target_tier)
                                     if ps["tier"] > prev_tier:
                                         logger.info(f"[PP] ✅ {sym} SHORT tier{ps['tier']} peak={peak:.6f} sl={new_trail_sl:.6f} profit={profit_pct:.2f}% dist={active_dist*100:.2f}%")
+                                        _pp_notify_tier(notifier, sym, side, ps["tier"], new_trail_sl,
+                                                        entry, profit_pct, active_dist)
                                     else:
                                         logger.info(f"[PP] 📉 {sym} SHORT tier{ps['tier']} UPDATE sl={new_trail_sl:.6f} profit={profit_pct:.2f}%")
                                     ps["current_sl"]  = new_trail_sl
@@ -7742,6 +7794,9 @@ def partial_tp_monitor(exchange, notifier):
     time.sleep(15)  # đợi bot ổn định
 
     while state["running"]:
+        if _bot_paused():  # bot tắt = không tự quản lý vị thế
+            time.sleep(5)
+            continue
         try:
             if not getattr(config, "PARTIAL_TP_ENABLED", True):
                 time.sleep(10)
@@ -8094,6 +8149,9 @@ def orphan_order_cleanup(exchange, notifier):
     time.sleep(60)  # Chờ 60s sau bot start rồi quét ngay
 
     while state["running"]:
+        if _bot_paused():  # bot tắt = không tự quản lý vị thế
+            time.sleep(5)
+            continue
         try:
             all_pos = exchange._get("/fapi/v2/positionRisk", signed=True)
             open_syms = {p["symbol"] for p in all_pos
@@ -8286,6 +8344,9 @@ def pending_order_reviewer(exchange, notifier):
     time.sleep(300)
 
     while state["running"]:
+        if _bot_paused():  # bot tắt = không tự quản lý vị thế
+            time.sleep(5)
+            continue
         try:
             # ── Chỉ chạy khi user bật toggle trên web ──────────
             if not state.get("auto_cancel_orphan", False):
@@ -8594,6 +8655,8 @@ if __name__ == "__main__":
                 "sl": sl, "tp": tp, "client_order_id": client_id}
 
     def _intraday_real_close(trade, reason):
+        if _bot_paused():
+            return {"ok": False, "error": "Bot đang tắt"}
         """Follow the strategy exit on Binance: flatten only OUR intraday
         position (same side, qty not larger than ours), then clean up."""
         symbol = str(trade["symbol"])
@@ -8720,6 +8783,8 @@ if __name__ == "__main__":
                 "order_id": placed.get("orderId") if isinstance(placed, dict) else None,
                 "emergency_sl": stop, "client_order_id": cid}
     def _cross_real_close(item):
+        if _bot_paused():
+            return {"ok": False, "error": "Bot đang tắt"}
         symbol = str(item["symbol"])
         try:
             position = exchange.get_position(symbol) or {}
@@ -8855,6 +8920,8 @@ if __name__ == "__main__":
                 "sl_order": sl_ref}
 
     def _copy_real_close(item):
+        if _bot_paused():
+            return {"ok": False, "error": "Bot đang tắt"}
         symbol = item["symbol"]
         live = exchange.get_position(symbol)
         amount = float((live or {}).get("positionAmt") or 0)
@@ -8992,6 +9059,8 @@ if __name__ == "__main__":
         return 0.0 if amt == 0 else None
 
     def _ap_close(symbol, pos):
+        if _bot_paused():
+            return {"ok": False, "error": "Bot đang tắt"}
         try:
             amt = _ap_owned_amt(symbol, pos)
             if amt is None:
@@ -9007,6 +9076,8 @@ if __name__ == "__main__":
             return {"ok": False, "error": str(exc)[:200]}
 
     def _ap_move_stop(symbol, pos, new_stop):
+        if _bot_paused():
+            return {"ok": False, "error": "Bot đang tắt"}
         """Trailing: thay SL trên sàn. Đặt SL mới lỗi thì đóng vị thế (không để trần)."""
         try:
             amt = _ap_owned_amt(symbol, pos)
@@ -9024,6 +9095,8 @@ if __name__ == "__main__":
             return {"ok": False, "error": str(exc)[:200]}
 
     def _ap2_add(symbol, side, notional, lev, pos, new_stop):
+        if _bot_paused():
+            return {"ok": False, "error": "Bot đang tắt"}
         """Nhồi lệnh: vào thêm CÙNG CHIỀU trên coin AutoPilot đang giữ, rồi đặt lại SL cho cả lệnh."""
         try:
             if not _ap_runtime_on():
@@ -9211,7 +9284,8 @@ if __name__ == "__main__":
                 state.pop(key, None)
 
     fast_max_loss = FastMaxLossGuard(
-        exchange, config, close_callback=_fast_max_loss_close, skip_symbol=_is_grid_symbol,
+        exchange, config, close_callback=_fast_max_loss_close,
+        skip_symbol=lambda s: _bot_paused() or _is_grid_symbol(s),
     )
     state["_fast_max_loss"] = fast_max_loss
     if not config.USE_TESTNET:
