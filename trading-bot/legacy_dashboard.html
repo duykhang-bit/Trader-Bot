@@ -539,7 +539,7 @@ async function setProfitLock() {
     const highPct = highEl ? parseFloat(highEl.value) : 15.0;
     const speedPct = speedEl ? parseFloat(speedEl.value) : 1.5;
     if (isNaN(minPct) || minPct < 0.5 || minPct > 50) { toast('Min phải 0.5-50%', false); return; }
-    if (isNaN(highPct) || highPct < 5 || highPct > 100) { toast('High phải 5-100%', false); return; }
+    if (isNaN(highPct) || highPct < 5) { toast('High phải ≥ 5%', false); return; }
     if (isNaN(speedPct) || speedPct < 0.1 || speedPct > 10) { toast('Speed phải 0.1-10%/s', false); return; }
     const r = await apiPost('/api/profit_lock', {min_pct: minPct, high_pct: highPct, speed_pct: speedPct});
     if (r && r.msg) toast(r.msg, r.ok !== false);
