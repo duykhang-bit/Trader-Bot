@@ -961,6 +961,8 @@ function renderCopyTrading(data, botRunning) {
         const setv=(id,v)=>{const el=document.getElementById(id); if(el && v!=null) el.value=v;};
         setv('copy-margin', data.margin_usdt); setv('copy-lev', data.max_leverage);
         setv('copy-sl', data.sl_pct); setv('copy-max', data.max_copies);
+        const autoExitCheck = document.getElementById('copy-auto-exit');
+        if (autoExitCheck) autoExitCheck.checked = !!data.auto_exit_enabled;
     }
     const following = data.following || {};
     const copies = Object.values(data.copies || {});
@@ -1085,7 +1087,8 @@ async function toggleCopyTrading() {
 }
 async function saveCopySettings() {
     const v = id => Number(document.getElementById(id)?.value || 0);
-    const r = await apiPost('/api/copy-trading/settings', {margin_usdt:v('copy-margin'), max_leverage:v('copy-lev'), sl_pct:v('copy-sl'), max_copies:v('copy-max')});
+    const autoExit = document.getElementById('copy-auto-exit')?.checked || false;
+    const r = await apiPost('/api/copy-trading/settings', {margin_usdt:v('copy-margin'), max_leverage:v('copy-lev'), sl_pct:v('copy-sl'), max_copies:v('copy-max'), auto_exit_enabled: autoExit});
     toast(r.ok ? 'Đã lưu cài đặt copy' : (r.error || 'Lỗi'), !!r.ok);
     await refresh();
 }
@@ -2337,10 +2340,11 @@ function renderDashboard(d) {
         <div id="copy-live-status" style="font-size:12px;font-weight:700;padding:7px 10px;border-radius:6px;margin:6px 0;background:#161b22;color:#d29922">Đang tải...</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:11px">
           <button id="copy-toggle" class="btn btn-red btn-sm" onclick="toggleCopyTrading()">Bật Copy REAL</button>
-          Margin $<input id="copy-margin" type="number" min="1" max="500" step="1" value="2" style="width:52px;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:3px;color:#e6edf3">
+          Margin $<input id="copy-margin" type="number" min="1" max="500" step="1" value="2" style="width:52px;background:#161b22;border:1px solid#30363d;border-radius:4px;padding:3px;color:#e6edf3">
           Lev tối đa <input id="copy-lev" type="number" min="1" max="50" step="1" value="5" style="width:44px;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:3px;color:#e6edf3">
           SL % <input id="copy-sl" type="number" min="0.5" max="10" step="0.5" value="3" style="width:48px;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:3px;color:#e6edf3">
           Số lệnh <input id="copy-max" type="number" min="1" max="10" step="1" value="3" style="width:40px;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:3px;color:#e6edf3">
+          <label style="font-size:11px;color:#8b949e;margin-left:8px"><input type="checkbox" id="copy-auto-exit" style="margin-right:4px">Exit theo bot (không đóng theo trader)</label>
           <button class="btn btn-blue btn-sm" onclick="saveCopySettings()">Set</button>
           <button class="btn btn-gray btn-sm" onclick="scanCopyLeaders()">🔍 Cập nhật top ngay</button>
           <span id="copy-scan-status" style="font-size:10px;color:#8b949e"></span>

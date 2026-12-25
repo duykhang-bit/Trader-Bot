@@ -1524,7 +1524,7 @@ def api_copy_trading_settings():
     if service is None:
         return jsonify({"ok": False, "error": "Dịch vụ chưa khởi động"}), 503
     d = request.get_json() or {}
-    result = service.update_settings(d.get("margin_usdt"), d.get("max_leverage"), d.get("sl_pct"), d.get("max_copies"))
+    result = service.update_settings(d.get("margin_usdt"), d.get("max_leverage"), d.get("sl_pct"), d.get("max_copies"), d.get("auto_exit_enabled"))
     return jsonify(result), (200 if result.get("ok") else 400)
 
 

@@ -155,6 +155,7 @@ class CopyTradingService:
             "sl_pct": 3.0,
             "max_copies": 3,
             "max_entry_drift_pct": 1.0,
+            "auto_exit_enabled": False,  # True = bot tự exit theo logic (PP/reversal), không đóng theo leader
             "leaders": [],
             "bots": [],
             "following": {},
@@ -284,7 +285,7 @@ class CopyTradingService:
         self._wake.set()
         return {"ok": True, "enabled": bool(enabled)}
 
-    def update_settings(self, margin_usdt, max_leverage, sl_pct, max_copies):
+    def update_settings(self, margin_usdt, max_leverage, sl_pct, max_copies, auto_exit_enabled=None):
         try:
             margin = float(margin_usdt)
             lev = int(max_leverage)
@@ -306,6 +307,8 @@ class CopyTradingService:
         with self._lock:
             self._data.update({"margin_usdt": margin, "max_leverage": lev,
                                "sl_pct": sl, "max_copies": copies})
+            if auto_exit_enabled is not None:
+                self._data["auto_exit_enabled"] = bool(auto_exit_enabled)
             self._persist_locked()
         return {"ok": True}
 
@@ -667,7 +670,9 @@ class CopyTradingService:
                 new = []
             self._persist_locked()
         for cid in to_close:
-            self._close_copy(cid, "Trader đã đóng")
+            # Nếu auto_exit bật → bỏ qua close theo leader, để bot tự exit
+            if not self._data.get("auto_exit_enabled", False):
+                self._close_copy(cid, "Trader đã đóng")
         for pos in new:
             self._open_copy(pid, pos)
         with self._lock:
