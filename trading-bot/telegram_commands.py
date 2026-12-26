@@ -135,7 +135,8 @@ class TelegramCommandHandler:
         try:
             resp = requests.get(
                 f"https://api.telegram.org/bot{self.token}/getUpdates",
-                params={"offset": self.last_update_id + 1, "timeout": 10},
+                params={"offset": self.last_update_id + 1, "timeout": 10,
+                        "allowed_updates": '["message","callback_query"]'},
                 timeout=15
             )
             results = resp.json().get("result", [])
