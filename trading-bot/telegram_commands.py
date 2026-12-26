@@ -1655,6 +1655,7 @@ class TelegramCommandHandler:
         _processed_cb_ids: set = set()
 
         # Tele dừng khi bot pause (state["running"]=False) → Start lại từ web sẽ tạo tele mới
+        logger.info("[TeleCmd] polling loop START running=%s state=%s", self.running, self.state.get("running"))
         while self.running and self.state.get("running", True) is not False:
             updates = self.get_updates()
             for update in updates:
