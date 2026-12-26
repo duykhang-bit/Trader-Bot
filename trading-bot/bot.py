@@ -9711,7 +9711,12 @@ if __name__ == "__main__":
                 state["_watchlist"] = list(_cmd_init.watchlist)
             import scanner as _scanner_mod
             _scanner_mod.WATCHLIST[:] = _cmd_init.watchlist
-        # KHÔNG start telegram thread ở đây — _start_worker_threads() sẽ tạo khi bấm Start Bot
+        # Auto-start Telegram thread ngay khi bot khởi động
+        _tg_th = threading.Thread(target=_cmd_init.run, daemon=True, name="telegram-cmd")
+        _tg_th.start()
+        with lock:
+            state.setdefault("_thread_registry", {})["telegram"] = _tg_th
+        logger.info("Telegram command thread started on boot")
     except Exception as e:
         logger.warning(f"Telegram init failed: {e}")
 

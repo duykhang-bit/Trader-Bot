@@ -40,7 +40,7 @@ REBALANCE_MIN_FRAC = 0.20
 STOP_DIST = 0.25        # emergency stop distance, capped by liquidation: min(0.25, 0.9/lev)
 MAX_DD = 0.30           # sleeve max loss from peak
 PCT_MIN, PCT_MAX, PCT_DEFAULT = 0.10, 0.50, 0.30
-LEVERAGE_CHOICES = (1, 2, 3, 4, 5); LEVERAGE_DEFAULT = 3
+LEVERAGE_CHOICES = (1, 2, 3, 4, 5, 8, 10, 15, 20); LEVERAGE_DEFAULT = 3
 STOP_RETRIES = 3
 ALT_KLINE_RETRIES = 3   # consecutive failed loops (same D) before an alt is skipped
 FEE = autopilot.FEE     # 0.0005, PnL estimates only
