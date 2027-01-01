@@ -72,31 +72,6 @@ def main():
     notifier.notify_signal("LONG", config.SYMBOL, price, sl, tp, balance, "Test flow OK")
     print("\nXem lệnh tại: https://demo.binance.com/en/futures/BTCUSDT")
 
-class ExitPolicyFullFlowTests(__import__("unittest").TestCase):
-    def test_normal_symbol_keeps_sl_tp_and_tp_only_keeps_only_final_tp(self):
-        import tempfile
-        import exit_controls
-        from unittest import mock
-        with tempfile.TemporaryDirectory() as directory:
-            exit_controls.configure_store(os.path.join(directory, "exit.json"))
-            ex = BinanceFutures.__new__(BinanceFutures)
-            ex._tick_cache = {}
-            ex._round_price = lambda price, symbol="", round_up=False: price
-            ex._post = mock.Mock(side_effect=[{"algoId": 1}, {"algoId": 2}, {"algoId": 3}])
-            ex._get = mock.Mock(side_effect=lambda path, params=None, signed=False: (
-                [{"symbol": "ONLYUSDT", "positionAmt": "1"}]
-                if path.endswith("positionRisk") else []
-            ))
-            ex._delete = mock.Mock()
-            normal_sl = ex.place_stop_loss_order("NORMALUSDT", "SELL", 1, 90)
-            normal_tp = ex.place_take_profit_order("NORMALUSDT", "SELL", 1, 110)
-            self.assertEqual((normal_sl["algoId"], normal_tp["algoId"]), (1, 2))
-            exit_controls.set_tp_only_exit("ONLYUSDT", True)
-            skipped = ex.place_stop_loss_order("ONLYUSDT", "SELL", 1, 90)
-            final_tp = ex.place_take_profit_order("ONLYUSDT", "SELL", 1, 110)
-            self.assertFalse(skipped)
-            self.assertEqual(final_tp["algoId"], 3)
-            self.assertEqual(ex._post.call_count, 3)
 
 
 if __name__ == "__main__":

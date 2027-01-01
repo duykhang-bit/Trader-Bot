@@ -212,91 +212,7 @@ class PumpExchangeIntegrationTests(unittest.TestCase):
         decision = decide_short_entry(current_price=99, planned_entry=100)
         return reservation, decision, bos
 
-    def test_tp_only_entry_without_final_tp_is_rejected_before_submission(self):
-        import exit_controls
-        class Exchange:
-            place_market_order = mock.Mock()
-        exit_controls.set_tp_only_exit("COPYUSDT", True)
-        try:
-            result = self.bot._place_entry_order_safely(
-                Exchange(), "COPYUSDT", "BUY", 1, order_type="MARKET"
-            )
-            self.assertFalse(result)
-            Exchange.place_market_order.assert_not_called()
-            self.assertFalse(self.bot._order_was_accepted({}))
-        finally:
-            exit_controls.set_tp_only_exit("COPYUSDT", False)
 
-    def test_tp_only_market_fill_with_tp_failure_stays_owned_for_retry(self):
-        import exit_controls
-        import order_ownership
-        bot = self.bot
-
-        class Exchange:
-            def __init__(fake):
-                fake.position = 0.0
-                fake.market_calls = 0
-            def _get(fake, endpoint, params=None, signed=False, **kwargs):
-                if endpoint == "/fapi/v2/positionRisk":
-                    return [{"symbol": "AAAUSDT", "positionAmt": str(fake.position)}]
-                if endpoint in ("/fapi/v1/openOrders", "/fapi/v1/openAlgoOrders"):
-                    return []
-                if endpoint == "/fapi/v1/order":
-                    return {
-                        "symbol": "AAAUSDT", "orderId": 41,
-                        "status": "FILLED", "executedQty": "1",
-                    }
-                raise AssertionError(endpoint)
-            def place_market_order(fake, symbol, side, qty, **kwargs):
-                fake.market_calls += 1
-                fake.position = -float(qty)
-                return {
-                    "orderId": 41, "status": "FILLED", "executedQty": str(qty),
-                    "clientOrderId": kwargs.get("client_order_id"),
-                }
-            def place_take_profit_order(fake, *args, **kwargs):
-                raise RuntimeError("TP rejected")
-
-        prepared = self._prepared()
-        exchange = Exchange()
-        exit_controls.set_tp_only_exit("AAAUSDT", True)
-        try:
-            with tempfile.TemporaryDirectory() as directory, mock.patch.object(
-                order_ownership, "_PATH", os.path.join(directory, "managed.json")
-            ):
-                result = bot._place_reserved_pump_order(
-                    exchange, prepared, "AAAUSDT", 1,
-                    order_type="MARKET", final_tp_price=90,
-                )
-                self.assertFalse(result)
-                self.assertEqual(exchange.market_calls, 1)
-                self.assertEqual(
-                    bot._pump_entry_coordinator.snapshot("AAAUSDT"),
-                    PumpEntryState.IN_TRADE,
-                )
-                loaded = order_ownership.load_records()
-                key, owned = next(iter(loaded.items()))
-                self.assertEqual(owned["strategy"], "pump_market_tp_only_retry")
-                self.assertTrue(owned["tp_only"])
-                self.assertEqual(owned["sl"], 0)
-                self.assertEqual(owned["tp"], 90)
-                self.assertEqual(owned["order_id"], 41)
-
-                # Simulate a fresh process restoring the sidecar, then confirm
-                # startup reconciliation places the final TP and clears it.
-                with bot.lock:
-                    bot.state["pending_smart_orders"] = loaded
-                exchange.place_take_profit_order = mock.Mock(
-                    return_value={"algoId": 99, "status": "NEW"}
-                )
-                active = bot._reconcile_managed_entries_on_startup(
-                    exchange, _Notifier()
-                )
-                self.assertEqual(active, 0)
-                self.assertNotIn(key, bot.state["pending_smart_orders"])
-                self.assertEqual(order_ownership.load_records(), {})
-        finally:
-            exit_controls.set_tp_only_exit("AAAUSDT", False)
 
     def test_tp_only_pump_ownership_corruption_fails_restart_closed(self):
         import order_ownership
@@ -827,11 +743,8 @@ class PumpStructureTargetTests(unittest.TestCase):
         lower_light, lower_strong, lower_structured = pump_retracement_targets(120.0, 80.0)
 
         self.assertTrue(structured and lower_structured)
-        self.assertLessEqual(100.0, strong)
-        self.assertLess(strong, light)
-        self.assertLess(light, 120.0)
-        self.assertLess(lower_light, light)
-        self.assertLess(lower_strong, strong)
+        self.assertEqual((light, strong), (100.0, 100.0))
+        self.assertEqual((lower_light, lower_strong), (80.0, 80.0))
 
     def test_structure_target_change_keeps_entry_sl_and_rr_guard_inputs(self):
         from pump_detector import pump_retracement_targets

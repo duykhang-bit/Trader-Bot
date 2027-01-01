@@ -746,7 +746,6 @@ class AutoLiqZoneOrderService:
                 price=target,
                 client_order_id=client_id,
                 post_only=False,
-                final_tp_price=tp,
             )
         except Exception as placement_exc:
             try:
@@ -1066,26 +1065,6 @@ class AutoLiqZoneOrderService:
             self._recover_filled_position(item, error)
             return
         close_side = "SELL" if item["side"] == "LONG" else "BUY"
-        from exit_controls import is_tp_only, reconcile_tp_only_exits
-        if is_tp_only(item["symbol"]):
-            result = reconcile_tp_only_exits(
-                self.exchange, item["symbol"], item["side"], quantity,
-                float(item["tp"]),
-            )
-            with self._lock:
-                protected = bool(result.get("ok"))
-                item["order"]["sl_order"] = None
-                item["order"]["tp_order"] = copy.deepcopy(result.get("order"))
-                item["order"]["protected"] = protected
-                item["order"]["finished"] = protected
-                item["order"]["fill_qty"] = quantity
-                item["order"]["fill_price"] = live_entry or item["order"].get("price")
-                item["status"] = "PROTECTED" if protected else "ERROR"
-                item["error"] = "" if protected else "final TP is not confirmed open"
-                self._persist_locked()
-            if protected:
-                self._deliver_fill_event(item)
-            return
         try:
             regular, algo = self._open_exit_orders(item["symbol"])
         except Exception as exc:

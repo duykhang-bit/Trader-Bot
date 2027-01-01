@@ -1744,112 +1744,29 @@ def _save_coins_to_config(coins: list):
         logger.error(f"Failed to save watchlist.json: {e}")
 
 
-def _order_reduce_only(order):
-    value = order.get("reduceOnly", False)
-    return value.lower() == "true" if isinstance(value, str) else bool(value)
-
-
-def _orders_payload(value):
-    if isinstance(value, list):
-        return value
-    if isinstance(value, dict) and isinstance(value.get("orders"), list):
-        return value["orders"]
-    return []
-
-
-def _prepare_tp_only_activation(symbol):
-    """Reconcile a live position before persisting TP-only policy."""
-    if _exchange is None:
-        return {"ok": False, "flat": False, "placed": False, "cancelled": 0,
-                "error": "Exchange state is unavailable; retry when connected"}
+def _tp_only_conflict(symbol):
+    """Grids close through opposite orders, so they cannot hold to one TP."""
     with _lock:
-        classic_grid = symbol in _state.get("grids", {})
-    if classic_grid:
-        return {
-            "ok": False, "flat": False, "placed": False, "cancelled": 0,
-            "error": "Active classic Grid is incompatible with TP-only mode",
-        }
-    positions = _exchange._get(
-        "/fapi/v2/positionRisk", {"symbol": symbol}, signed=True
-    )
-    if isinstance(positions, dict):
-        positions = [positions]
-    position = next((row for row in positions or [] if row.get("symbol") == symbol), None)
-    amount = float((position or {}).get("positionAmt") or 0)
-    if amount == 0:
-        with _lock:
-            managed_entries = {
-                str(key): dict(value)
-                for key, value in _state.get("pending_smart_orders", {}).items()
-                if isinstance(value, dict)
-            }
-            active_grid = symbol in set(_state.get("grid_copy_symbols", set()))
-            grid_service = _state.get("_grid_copy_service")
-        if grid_service is not None:
-            try:
-                active_grid = active_grid or symbol in grid_service.active_symbols()
-            except Exception:
-                return {
-                    "ok": False, "flat": True, "placed": False, "cancelled": 0,
-                    "error": "Grid Copy state is unavailable; stop the grid before enabling TP-only",
-                }
-        from exit_controls import reconcile_flat_tp_only_exits
-        return reconcile_flat_tp_only_exits(
-            _exchange, symbol, managed_entries=managed_entries,
-            active_grid=active_grid,
-        )
-    side = "LONG" if amount > 0 else "SHORT"
-    close_side = "SELL" if amount > 0 else "BUY"
-    quantity = abs(amount)
-    regular = _orders_payload(_exchange._get(
-        "/fapi/v1/openOrders", {"symbol": symbol}, signed=True
-    ))
-    algos = _orders_payload(_exchange._get(
-        "/fapi/v1/openAlgoOrders", signed=True
-    ))
-    tp_price = 0.0
-    with _lock:
-        trade = next((row for row in reversed(_state.get("trade_log", []))
-                      if row.get("symbol") == symbol
-                      and row.get("status") == "OPEN"
-                      and str(row.get("side") or "").upper() == side
-                      and float(row.get("tp") or 0) > 0), None)
-    if trade is not None:
-        tp_price = float(trade["tp"])
-    if tp_price <= 0:
-        for order in regular + algos:
-            order_type = str(order.get("type") or order.get("orderType") or "").upper()
-            order_qty = float(order.get("origQty", order.get(
-                "quantity", order.get("qty", 0)
-            )) or 0)
-            order_side = str(order.get("side") or "").upper()
-            if (order.get("symbol") == symbol and _order_reduce_only(order)
-                    and "TAKE_PROFIT" in order_type
-                    and abs(order_qty - quantity) <= max(1e-12, quantity * 1e-8)
-                    and order_side in ("", close_side)):
-                tp_price = float(order.get(
-                    "triggerPrice", order.get("stopPrice", 0)
-                ) or 0)
-                if tp_price > 0:
-                    break
-    if tp_price <= 0:
-        return {"ok": False, "flat": False, "error": (
-            "Open position has no configured full-quantity final TP"
-        )}
-    from exit_controls import reconcile_tp_only_exits
-    return reconcile_tp_only_exits(
-        _exchange, symbol, side, quantity, tp_price
-    )
+        if symbol in _state.get("grids", {}):
+            return "Active classic Grid is incompatible with TP-only mode"
+        active = symbol in set(_state.get("grid_copy_symbols", set()))
+        service = _state.get("_grid_copy_service")
+    if service is not None:
+        try:
+            active = active or symbol in service.active_symbols()
+        except Exception:
+            return "Grid Copy state is unavailable; stop the grid first"
+    return "Active Grid Copy is incompatible with TP-only mode" if active else ""
 
 
 def _apply_tp_only_policy(symbol, enabled):
-    """Serialize reconciliation and durable policy publication per symbol."""
+    """Publish the policy only. Existing SL/TP orders are never touched."""
     from exit_controls import set_tp_only_exit, symbol_close_lock
     with symbol_close_lock(symbol):
-        reconciled = _prepare_tp_only_activation(symbol) if enabled else None
-        if enabled and not reconciled.get("ok"):
-            return None, reconciled
-        return set_tp_only_exit(symbol, enabled), reconciled
+        error = _tp_only_conflict(symbol) if enabled else ""
+        if error:
+            return None, error
+        return set_tp_only_exit(symbol, enabled), ""
 
 
 @app.route("/api/coins/add", methods=["POST"])
@@ -1862,22 +1779,17 @@ def api_add_coin():
     tp_only = data.get("tp_only_exit", False)
     if not isinstance(tp_only, bool):
         return jsonify({"ok": False, "msg": "tp_only_exit must be boolean"}), 400
-    # Reject duplicates before any exchange query, cancellation, or replacement.
+    # Reject duplicates before changing any policy.
     with _lock:
         if symbol in _state.get("_watchlist", []):
             return jsonify({"ok": False, "msg": f"{symbol} already in watchlist"})
     try:
-        policy, reconciled = _apply_tp_only_policy(symbol, tp_only)
+        policy, error = _apply_tp_only_policy(symbol, tp_only)
     except Exception as exc:
         logger.warning(f"[ExitControls] add activation {symbol}: {exc}")
-        reconciled = {"ok": False, "error": str(exc)[:160]}
-        policy = None
+        policy, error = None, str(exc)[:160]
     if policy is None:
-        return jsonify({
-            "ok": False,
-            "msg": reconciled.get("error") or "Final TP reconciliation failed",
-            "reconciled": reconciled,
-        }), 409
+        return jsonify({"ok": False, "msg": error}), 409
 
     with _lock:
         wl = _state.get("_watchlist", [])
@@ -1921,24 +1833,17 @@ def api_coin_exit_policy():
     from exit_controls import get_policy
     previous = get_policy(symbol)
     try:
-        policy, reconciled = _apply_tp_only_policy(symbol, enabled)
+        policy, error = _apply_tp_only_policy(symbol, enabled)
     except Exception as exc:
         logger.warning(f"[ExitControls] activation {symbol}: {exc}")
-        policy = None
-        reconciled = {"ok": False, "error": str(exc)[:160]}
+        policy, error = None, str(exc)[:160]
     if policy is None:
-        return jsonify({
-            "ok": False, "symbol": symbol, **previous,
-            "msg": reconciled.get("error") or "Final TP reconciliation failed",
-            "reconciled": reconciled,
-        }), 409
+        return jsonify({"ok": False, "symbol": symbol, **previous, "msg": error}), 409
     warning = (
-        "TP-only: bot SL, liquidation protection, max-loss, strategy exits, "
-        "partial TP, trailing and profit protection are disabled. Manual and "
-        "exchange/liquidation closes remain possible."
-    ) if enabled else "Normal bot exits restored."
-    return jsonify({"ok": True, "symbol": symbol, **policy,
-                    "warning": warning, "reconciled": reconciled})
+        "TP-only: tắt Profit Protection, Trailing SL, Partial TP, Profit Lock và các "
+        "kiểu đóng sớm. SL và Max Loss vẫn chạy bình thường."
+    ) if enabled else "Đã bật lại chốt lời tự động."
+    return jsonify({"ok": True, "symbol": symbol, **policy, "warning": warning})
 
 
 @app.route("/api/coins/remove", methods=["POST"])
@@ -1980,12 +1885,6 @@ def api_quick_trade():
         return jsonify({"ok": False, "msg": "Thiếu symbol hoặc side"})
     if not symbol.endswith("USDT"):
         symbol += "USDT"
-    from exit_controls import is_tp_only, symbol_close_lock
-    if is_tp_only(symbol):
-        return jsonify({
-            "ok": False,
-            "msg": f"{symbol} is TP-only; Quick Trade cannot guarantee its final TP",
-        }), 409
     if _exchange is None:
         return jsonify({"ok": False, "msg": "Exchange not connected"})
     try:
@@ -2015,13 +1914,7 @@ def api_quick_trade():
                                                  f"→ lệnh ${qty*price:.2f} < $5 tối thiểu của sàn"})
 
         order_side = "BUY" if side == "LONG" else "SELL"
-        with symbol_close_lock(symbol):
-            if is_tp_only(symbol):
-                return jsonify({
-                    "ok": False,
-                    "msg": f"{symbol} became TP-only before Quick Trade submission",
-                }), 409
-            _exchange.place_market_order(symbol, order_side, qty)
+        _exchange.place_market_order(symbol, order_side, qty)
         # Trả lời web ngay khi lệnh đã khớp; SL/TP + nhật ký + Telegram chạy nền
         # (lấy nến 15m + đặt 2 lệnh mất 1–3s). AutoSLTP vẫn bắt lệnh nếu SL nền lỗi.
         def _qt_after(symbol=symbol, side=side, qty=qty, price=price, leverage=leverage):

@@ -997,13 +997,6 @@ class TelegramCommandHandler:
     def _quick_trade_now(self, symbol: str, side: str):
         """Vào lệnh NGAY market order — không phân tích."""
         try:
-            from exit_controls import is_tp_only
-            if is_tp_only(symbol):
-                self.send(
-                    f"❌ {symbol} đang ở chế độ chỉ đóng bằng TP; "
-                    "Quick Trade không đảm bảo được TP cuối"
-                )
-                return
             exchange = self._get_exchange()
             if not exchange:
                 self.send("❌ Exchange không kết nối")
@@ -1470,7 +1463,7 @@ class TelegramCommandHandler:
             if not exchange:
                 self.send("❌ Không kết nối được exchange")
                 return
-            from exit_controls import is_tp_only, symbol_close_lock
+            from exit_controls import symbol_close_lock
 
             lev      = getattr(self.config, "LEVERAGE", 10)
             max_usdt = getattr(self.config, "MAX_ORDER_USDT", 15)
@@ -1576,8 +1569,7 @@ class TelegramCommandHandler:
             order_side  = "BUY"  if signal == "LONG" else "SELL"
 
             with symbol_close_lock(symbol):
-                tp_only = is_tp_only(symbol)
-                if not tp_only and order_type == "LIMIT":
+                if order_type == "LIMIT":
                     try:
                         exchange.place_limit_order(symbol, order_side, qty, entry_price)
                         placed_type = "LIMIT"
@@ -1586,7 +1578,7 @@ class TelegramCommandHandler:
                         exchange.place_market_order(symbol, order_side, qty)
                         entry_price = exchange.get_ticker_price(symbol)
                         placed_type = "MARKET"
-                elif not tp_only:
+                else:
                     result = place_smart_order(
                         exchange, symbol, signal, qty, entry_info, self.config,
                         bot_state=self.state, bot_lock=self.lock,
@@ -1594,44 +1586,9 @@ class TelegramCommandHandler:
                     entry_price = result.get("price", entry_price)
                     placed_type = result.get("type", "MARKET")
 
-            if tp_only:
-                managed_limit = self.state.get("_submit_managed_limit")
-                managed_market = self.state.get("_submit_tp_only_managed_market")
-                if not callable(managed_limit) or not callable(managed_market):
-                    raise RuntimeError("TP-only managed entry service is unavailable")
-                strategy = "telegram_confirmed_trade"
-                if order_type == "LIMIT":
-                    result = managed_limit(
-                        exchange, symbol, order_side, qty, entry_price,
-                        final_sl, final_tp, strategy,
-                    )
-                    if result:
-                        placed_type = "LIMIT"
-                    else:
-                        logger.error("Managed LIMIT was not submitted → MARKET")
-                        result = managed_market(
-                            exchange, symbol, order_side, qty,
-                            final_sl, final_tp, strategy,
-                        )
-                        if not result:
-                            raise RuntimeError("TP-only MARKET entry was not accepted")
-                        entry_price = exchange.get_ticker_price(symbol)
-                        placed_type = "MARKET"
-                else:
-                    result = managed_market(
-                        exchange, symbol, order_side, qty,
-                        final_sl, final_tp, strategy,
-                    )
-                    if not result:
-                        raise RuntimeError("TP-only MARKET entry was not accepted")
-                    entry_price = result.get("price") or exchange.get_ticker_price(symbol)
-                    placed_type = "MARKET"
-
             import time as _time
             _time.sleep(1)
-            # Managed TP-only LIMIT fills are protected by the durable monitor.
-            # Legacy LIMIT orders retain their existing immediate SL/TP behavior.
-            if placed_type == "LIMIT" and not tp_only:
+            if placed_type == "LIMIT":
                 try: exchange.place_stop_loss_order(symbol, close_side, qty, final_sl)
                 except Exception as e: logger.error(f"SL failed: {e}")
                 try: exchange.place_take_profit_order(symbol, close_side, qty, final_tp)

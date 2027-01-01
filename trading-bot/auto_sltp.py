@@ -407,16 +407,7 @@ def get_positions_without_sltp(exchange) -> List[Dict]:
 
             has_sl = sym in regular_sl_syms or sym in algo_sl_syms
             has_tp = sym in regular_tp_syms or sym in algo_tp_syms
-            from exit_controls import is_tp_only
-            if is_tp_only(sym):
-                tp_orders = tp_orders_by_symbol.get(sym, [])
-                full_tp = len(tp_orders) == 1 and abs(
-                    float(tp_orders[0].get("origQty", tp_orders[0].get("quantity", tp_orders[0].get("qty", 0))) or 0)
-                    - abs(amt)
-                ) <= max(1e-12, abs(amt) * 1e-8)
-                missing_required_leg = has_sl or not has_tp or not full_tp
-            else:
-                missing_required_leg = not has_sl or not has_tp
+            missing_required_leg = not has_sl or not has_tp
 
             if missing_required_leg:
                 unprotected.append({
@@ -487,8 +478,6 @@ def auto_set_sltp(exchange, symbol: str, side: str, entry: float, qty: float,
     elif side == "SHORT" and tp >= current_price:
         tp = round(current_price * 0.98, _price_decimals(current_price))
 
-    from exit_controls import is_tp_only, reconcile_tp_only_exits
-
     def _live_amount():
         positions = exchange._get(
             "/fapi/v2/positionRisk", {"symbol": symbol}, signed=True
@@ -503,49 +492,38 @@ def auto_set_sltp(exchange, symbol: str, side: str, entry: float, qty: float,
     sl_ok = not place_sl
     tp_ok = not place_tp
     stale_flat = False
-    if is_tp_only(symbol):
-        sl_ok = True
-        if place_tp:
-            try:
-                reconciled = reconcile_tp_only_exits(exchange, symbol, side, qty, tp)
-                stale_flat = bool(reconciled.get("flat"))
-                tp_ok = bool(reconciled.get("ok"))
-                qty = float(reconciled.get("qty") or qty)
-            except Exception as e:
-                logger.error(f"[AutoSLTP] TP-only reconcile failed {symbol}: {e}")
-    else:
-        # Re-fetch immediately before every missing leg. This prevents the old
-        # 1000PEPE race where a stale scan placed TP after TIME_8H flattened it.
-        if place_sl:
-            try:
-                live_qty = abs(_live_amount())
-                if live_qty == 0:
-                    stale_flat = True
-                else:
-                    exchange.place_stop_loss_order(
-                        symbol, close_side, live_qty, sl,
-                        source="bot_sl", reason="AutoSLTP missing stop",
-                    )
-                    qty = live_qty
-                    sl_ok = True
-                    logger.info(f"[AutoSLTP] SL placed: {symbol} {close_side} qty={qty} @ {sl}")
-            except Exception as e:
-                logger.error(f"[AutoSLTP] SL failed {symbol}: {e}")
-        if place_tp and not stale_flat:
-            try:
-                live_qty = abs(_live_amount())
-                if live_qty == 0:
-                    stale_flat = True
-                else:
-                    exchange.place_take_profit_order(
-                        symbol, close_side, live_qty, tp,
-                        source="final_tp", reason="AutoSLTP final TP",
-                    )
-                    qty = live_qty
-                    tp_ok = True
-                    logger.info(f"[AutoSLTP] TP placed: {symbol} {close_side} qty={qty} @ {tp}")
-            except Exception as e:
-                logger.error(f"[AutoSLTP] TP failed {symbol}: {e}")
+    # Re-fetch immediately before every missing leg. This prevents the old
+    # 1000PEPE race where a stale scan placed TP after TIME_8H flattened it.
+    if place_sl:
+        try:
+            live_qty = abs(_live_amount())
+            if live_qty == 0:
+                stale_flat = True
+            else:
+                exchange.place_stop_loss_order(
+                    symbol, close_side, live_qty, sl,
+                    source="bot_sl", reason="AutoSLTP missing stop",
+                )
+                qty = live_qty
+                sl_ok = True
+                logger.info(f"[AutoSLTP] SL placed: {symbol} {close_side} qty={qty} @ {sl}")
+        except Exception as e:
+            logger.error(f"[AutoSLTP] SL failed {symbol}: {e}")
+    if place_tp and not stale_flat:
+        try:
+            live_qty = abs(_live_amount())
+            if live_qty == 0:
+                stale_flat = True
+            else:
+                exchange.place_take_profit_order(
+                    symbol, close_side, live_qty, tp,
+                    source="final_tp", reason="AutoSLTP final TP",
+                )
+                qty = live_qty
+                tp_ok = True
+                logger.info(f"[AutoSLTP] TP placed: {symbol} {close_side} qty={qty} @ {tp}")
+        except Exception as e:
+            logger.error(f"[AutoSLTP] TP failed {symbol}: {e}")
 
     if stale_flat:
         return {

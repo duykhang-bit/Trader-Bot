@@ -34,12 +34,11 @@ logger = logging.getLogger(__name__)
 def pump_retracement_targets(entry_price: float, pump_low: float, *,
                              light_fallback_pct: float = 8.0,
                              strong_fallback_pct: float = 15.0) -> Tuple[float, float, bool]:
-    """Return light/strong SHORT targets and whether pump structure was usable."""
+    """Return light/strong SHORT targets (the pump bottom) and whether it was usable."""
     entry = float(entry_price or 0.0)
     low = float(pump_low or 0.0)
     if entry > 0 and 0 < low < entry:
-        distance = entry - low
-        return entry - distance * 0.618, entry - distance * 0.786, True
+        return low, low, True
     return (
         entry * (1 - light_fallback_pct / 100),
         entry * (1 - strong_fallback_pct / 100),
@@ -114,8 +113,8 @@ class PumpSignal:
     entry_price:  float         # giá entry đề xuất
     entry_type:   str           # "LIMIT" hoặc "MARKET"
     sl_price:     float         # SL = đỉnh thật + ATR buffer
-    tp1_price:    float         # TP light = 61.8% retracement toward pump_low
-    tp2_price:    float         # TP strong = 78.6% retracement toward pump_low
+    tp1_price:    float         # TP light = pump_low (đáy pump)
+    tp2_price:    float         # TP strong = pump_low (đáy pump)
     atr:          float
     volume_ratio: float         # volume / MA20
     rsi:          float
@@ -406,7 +405,7 @@ class PumpDetector:
             sl_buffer_pct = 3.0   # fallback 3%
         sl_price = pump_high * (1 + sl_buffer_pct / 100) if pump_high > 0 else current_price * 1.02
 
-        # ── TP: Fibonacci retracement từ ENTRY → đáy pump ───────────
+        # ── TP: đáy pump ───────────
         tp1_price, tp2_price, _ = pump_retracement_targets(final_entry, pump_low)
 
         # Validate RR tối thiểu 1.5 — nếu không đủ thì không vào

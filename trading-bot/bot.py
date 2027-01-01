@@ -299,6 +299,12 @@ def _is_grid_symbol(symbol: str) -> bool:
     return False
 
 
+def _holds_to_tp(symbol: str) -> bool:
+    """Per-coin TP-only: no early profit taking; SL and max-loss still apply."""
+    from exit_controls import is_tp_only
+    return bool(symbol) and is_tp_only(symbol)
+
+
 def _is_profit_protection_excluded(symbol: str) -> bool:
     """Whether optional MFE/profit trailing must leave this strategy alone."""
     symbol = str(symbol or "").strip().upper()
@@ -372,10 +378,6 @@ def _bot_paused() -> bool:
 
 def _cancel_reduce_only_orders(exchange, symbol: str, source: str) -> int:
     """Delete stale exits exactly while preserving manual entry orders."""
-    from exit_controls import is_tp_only
-    if is_tp_only(symbol) and source not in {"ExternalClose", "StartupSync", "ManualClose"}:
-        logger.info(f"[{source}] TP-only policy preserved final TP for {symbol}")
-        return 0
     cancelled = 0
     try:
         for order in exchange._get(
@@ -498,36 +500,14 @@ def _get_live_open_positions(exchange) -> list:
     return [p for p in positions if abs(float(p.get("positionAmt", 0))) > 0]
 
 
-class TPOnlyProtectionError(RuntimeError):
-    """The entry filled, but its required final TP is not confirmed yet."""
-    def __init__(self, symbol: str, order, final_tp_price: float, detail: str = ""):
-        super().__init__(
-            f"TP-only entry {symbol} has no confirmed final TP"
-            + (f": {detail}" if detail else "")
-        )
-        self.symbol = symbol
-        self.order = order
-        self.final_tp_price = float(final_tp_price)
-
-
 def _place_entry_order_safely(exchange, symbol: str, side: str, quantity: float,
                               order_type: str = "MARKET",
                               price: float = 0.0, *,
                               client_order_id: str = "",
                               post_only: bool = False,
                               submit_guard=None,
-                              allow_existing_symbol: bool = False,
-                              final_tp_price: float = 0.0,
-                              enforce_final_tp: bool = False) -> dict | None:
-    """Atomically enforce capacity and TP-only entry protection."""
-    from exit_controls import is_tp_only
-    tp_only = is_tp_only(symbol)
-    final_tp_price = float(final_tp_price or 0)
-    if tp_only and final_tp_price <= 0:
-        logger.warning(
-            f"[EntryGate] Skip {symbol}: TP-only entry has no configured final TP"
-        )
-        return False
+                              allow_existing_symbol: bool = False) -> dict | None:
+    """Atomically enforce entry capacity."""
     with _entry_capacity_lock:
         # Every caller is an automated producer. Recheck the live pause flag at
         # the serialized submit boundary so an in-flight scan cannot trade
@@ -563,13 +543,6 @@ def _place_entry_order_safely(exchange, symbol: str, side: str, quantity: float,
             return False
 
         with _position_close_lock(symbol):
-            tp_only = is_tp_only(symbol)
-            if tp_only and final_tp_price <= 0:
-                logger.warning(
-                    f"[EntryGate] Skip {symbol}: TP-only enabled before submission "
-                    "without a configured final TP"
-                )
-                return False
             # Recheck the symbol while serialized with close/partial actions.
             if (_get_live_position_amt(exchange, symbol) != 0
                     and not allow_existing_symbol):
@@ -608,27 +581,6 @@ def _place_entry_order_safely(exchange, symbol: str, side: str, quantity: float,
                 result = exchange.place_market_order(
                     symbol, side, quantity, **kwargs
                 )
-                if tp_only or enforce_final_tp:
-                    from exit_controls import reconcile_tp_only_exits
-                    protected = None
-                    position_side = "LONG" if str(side).upper() == "BUY" else "SHORT"
-                    for attempt in range(3):
-                        protected = reconcile_tp_only_exits(
-                            exchange, symbol, position_side, quantity, final_tp_price
-                        )
-                        if protected.get("ok"):
-                            break
-                        if not protected.get("flat") or attempt == 2:
-                            break
-                        time.sleep(0.2)
-                    if not protected or not protected.get("ok"):
-                        raise TPOnlyProtectionError(
-                            symbol, result, final_tp_price,
-                            (protected or {}).get("error", ""),
-                        )
-                    result = dict(result) if isinstance(result, dict) else {"accepted": True}
-                    result["tp_only_protected"] = True
-                    result["final_tp"] = final_tp_price
             return result if isinstance(result, dict) else {"accepted": True}
 
 
@@ -704,7 +656,6 @@ def _submit_managed_limit(exchange, symbol: str, side: str, quantity: float,
             exchange, symbol, side, quantity, order_type="LIMIT", price=price,
             client_order_id=client_id, submit_guard=submit_guard,
             allow_existing_symbol=allow_existing_symbol,
-            final_tp_price=tp,
         )
     except Exception as placement_exc:
         # Reconcile by deterministic ID before relinquishing ownership. An
@@ -761,66 +712,9 @@ def _submit_managed_limit(exchange, symbol: str, side: str, quantity: float,
     return result
 
 
-def _submit_tp_only_managed_market(exchange, symbol: str, side: str,
-                                   quantity: float, sl: float, tp: float,
-                                   strategy: str):
-    """Persist a TP-only market entry until its final TP is confirmed."""
-    from exit_controls import is_tp_only
-    if not is_tp_only(symbol):
-        raise ValueError("managed TP-only market entry requires TP-only policy")
-    ts = time.time()
-    client_id = _managed_client_id(TELEGRAM_CLIENT_PREFIX, symbol, strategy, ts)
-    direction = "LONG" if side == "BUY" else "SHORT"
-    record = {
-        "symbol": symbol, "side": direction, "client_order_id": client_id,
-        "order_id": None, "qty": float(quantity), "sl": float(sl),
-        "tp": float(tp), "timestamp": ts, "strategy": strategy,
-        "tp_only": True,
-    }
-    with lock:
-        state.setdefault("pending_smart_orders", {})[client_id] = record
-    _persist_managed_entries()
-    try:
-        result = _place_entry_order_safely(
-            exchange, symbol, side, quantity, order_type="MARKET",
-            client_order_id=client_id, final_tp_price=tp,
-            enforce_final_tp=True,
-        )
-    except TPOnlyProtectionError as exc:
-        accepted = dict(exc.order) if isinstance(exc.order, dict) else {}
-        with lock:
-            owned = state.setdefault("pending_smart_orders", {}).get(client_id)
-            if owned is not None:
-                owned["order_id"] = accepted.get("orderId")
-        _persist_managed_entries()
-        raise
-    except Exception as placement_exc:
-        try:
-            accepted = exchange._get(
-                "/fapi/v1/order",
-                {"symbol": symbol, "origClientOrderId": client_id}, signed=True,
-            )
-        except Exception as reconcile_exc:
-            if _binance_order_absent(reconcile_exc):
-                _remove_managed_entry(client_id)
-            raise placement_exc
-        with lock:
-            owned = state.setdefault("pending_smart_orders", {}).get(client_id)
-            if owned is not None:
-                owned["order_id"] = accepted.get("orderId")
-        _persist_managed_entries()
-        raise placement_exc
-    if not result:
-        _remove_managed_entry(client_id)
-        return False
-    _remove_managed_entry(client_id)
-    return result
-
-
 # Runtime-only callbacks let Telegram use the managed boundary without a
 # circular module import.
 state["_submit_managed_limit"] = _submit_managed_limit
-state["_submit_tp_only_managed_market"] = _submit_tp_only_managed_market
 
 
 def _managed_order_params(info: dict) -> dict:
@@ -867,20 +761,6 @@ def _protect_managed_fill(exchange, notifier, key: str, info: dict,
 
     qty = abs(live_amt)
     close_side = "SELL" if live_amt > 0 else "BUY"
-    from exit_controls import is_tp_only, reconcile_tp_only_exits
-    if is_tp_only(symbol):
-        protected = reconcile_tp_only_exits(
-            exchange, symbol, info["side"], qty, float(info.get("tp") or 0)
-        )
-        if not protected.get("ok"):
-            logger.critical(
-                f"[ManagedEntry] TP-only final TP missing {symbol}: {protected}"
-            )
-            return False
-        with lock:
-            state.setdefault("_sltp_cooldown", {})[symbol] = time.time()
-        _remove_managed_entry(key)
-        return True
     if str(info.get("strategy", "")).startswith("split_liq_"):
         _cancel_reduce_only_orders(exchange, symbol, "SplitLiqProtectionRefresh")
     sl_ok = bool(info.get("protection_verified", False))
@@ -1048,7 +928,6 @@ def _order_was_accepted(order: dict | None) -> bool:
 def _place_reserved_pump_order(exchange, prepared, symbol: str, quantity: float,
                                *, order_type: str,
                                price: float = 0.0,
-                               final_tp_price: float = 0.0,
                                limit_metadata: dict | None = None):
     """Place and reconcile one reserved pump order, completing ownership once.
 
@@ -1060,45 +939,16 @@ def _place_reserved_pump_order(exchange, prepared, symbol: str, quantity: float,
     if not prepared:
         return False
     client_order_id = _pump_client_order_id(prepared, order_type)
-    required_tp = final_tp_price or float(
-        (limit_metadata or {}).get("tp1_price") or 0
-    )
     result = None
     accepted = False
-    protection_pending = False
     try:
         result = _place_entry_order_safely(
             exchange, symbol, "SELL", quantity,
             order_type=order_type, price=price,
             client_order_id=client_order_id,
             post_only=(order_type == "LIMIT"),
-            final_tp_price=required_tp,
         )
         accepted = _order_was_accepted(result)
-    except TPOnlyProtectionError as protection_exc:
-        # Submission already returned before final-TP confirmation failed. Keep
-        # durable ownership and let startup/the managed monitor retry protection;
-        # do not report this entry as successfully protected to the producer.
-        result = (dict(protection_exc.order)
-                  if isinstance(protection_exc.order, dict) else {})
-        result.setdefault("origClientOrderId", client_order_id)
-        accepted = True
-        protection_pending = True
-        record = {
-            "symbol": symbol, "side": "SHORT",
-            "client_order_id": client_order_id,
-            "order_id": result.get("orderId"),
-            "qty": float(quantity), "sl": 0.0,
-            "tp": float(required_tp), "timestamp": time.time(),
-            "strategy": "pump_market_tp_only_retry", "tp_only": True,
-        }
-        with lock:
-            state.setdefault("pending_smart_orders", {})[client_order_id] = record
-        _persist_managed_entries()
-        logger.critical(
-            f"[PumpOrder] {symbol} filled without confirmed final TP; "
-            f"durable retry retained as {client_order_id}"
-        )
     except Exception as placement_exc:
         # Local post-only quote validation proves no request was submitted.
         if isinstance(placement_exc, ValueError) and "post-only" in str(placement_exc):
@@ -1151,8 +1001,6 @@ def _place_reserved_pump_order(exchange, prepared, symbol: str, quantity: float,
         placed=accepted,
         in_trade=(order_type == "MARKET"),
     )
-    if protection_pending:
-        return False
     return result if accepted else False
 
 
@@ -1165,7 +1013,8 @@ def _emergency_flatten(exchange, symbol: str, attempts: int = 5) -> bool:
                 return True
             close_side = "SELL" if live_amt > 0 else "BUY"
             exchange.place_market_order(
-                symbol, close_side, abs(live_amt), reduce_only=True
+                symbol, close_side, abs(live_amt), reduce_only=True,
+                source="emergency_exit",
             )
             time.sleep(0.25)
         except Exception as exc:
@@ -1991,7 +1840,6 @@ def _ws_realtime_pump_short(sym: str, entry_price: float, ws_high: float,
             light_fallback_pct=light_fallback_pct,
             strong_fallback_pct=strong_fallback_pct,
         )
-        target_ratio = 0.786 if is_strong else 0.618
         tp_price = round(strong_tp if is_strong else light_tp, 8)
         sl_price = round(ws_high * (1 + sl_buffer_pct / 100), 8)
         risk = sl_price - entry_price
@@ -2059,7 +1907,6 @@ def _ws_realtime_pump_short(sym: str, entry_price: float, ws_high: float,
             return
         placed_order = _place_reserved_pump_order(
             exchange_ref, prepared, sym, qty, order_type="MARKET",
-            final_tp_price=tp_price,
         )
         if not placed_order:
             return
@@ -2130,7 +1977,7 @@ def _ws_realtime_pump_short(sym: str, entry_price: float, ws_high: float,
             "below_peak_ticks": 0,
         })
         target_note = (
-            f"Fib {target_ratio * 100:.1f}% về đáy ${pump_low:,.6g}"
+            f"đáy pump ${pump_low:,.6g}"
             if has_structure else
             f"fallback -{(strong_fallback_pct if is_strong else light_fallback_pct):.1f}%"
         )
@@ -2387,7 +2234,6 @@ def _handle_confirmed_top(sig, exchange_ref, notifier_ref):
         # Vào lệnh SHORT qua coordinator + unified live/pending/capacity gate.
         placed_order = _place_reserved_pump_order(
             exchange_ref, prepared, sym, qty, order_type="MARKET",
-            final_tp_price=sig.tp1_price,
         )
         if not placed_order:
             return
@@ -2675,7 +2521,6 @@ def _armed_execute(sym, info, trigger_price):
         if not _place_entry_order_safely(
             exc, sym, info["side"], qty, order_type="MARKET",
             submit_guard=lambda: not _armed_is_expired(info),
-            final_tp_price=actual_tp,
         ):
             return
         _cache_entry(sym, info["signal"], trigger_price, qty)
@@ -2856,7 +2701,7 @@ def price_ws_streamer():
                                         def _do_max_loss_close(_sym, _close_side, _qty, _pnl_val, _max_l):
                                             try:
                                                 exc.place_market_order(
-                                                    _sym, _close_side, _qty, reduce_only=True
+                                                    _sym, _close_side, _qty, reduce_only=True, source="max_loss"
                                                 )
                                                 _cancel_all_orders_if_unprotected(
                                                     exc, _sym, "MaxLossWS"
@@ -3249,7 +3094,7 @@ def price_updater(exchange):
                                 if batch == int(batch):
                                     batch = int(batch)
                                 exchange.place_market_order(
-                                    sym, close_side, batch, reduce_only=True
+                                    sym, close_side, batch, reduce_only=True, source="max_loss"
                                 )
                                 remaining -= batch
                             _cancel_all_orders_if_unprotected(exchange, sym, "AutoCleanup")
@@ -3553,7 +3398,7 @@ def position_reversal_monitor(exchange, notifier):
                     continue
 
                 # ── CHỈ áp dụng cho lệnh pump — bỏ qua lệnh scan thường ──
-                if symbol not in pump_trade_syms or _is_grid_symbol(symbol):
+                if symbol not in pump_trade_syms or _is_grid_symbol(symbol) or _holds_to_tp(symbol):
                     continue
 
                 side       = "SHORT" if amt < 0 else "LONG"
@@ -3873,7 +3718,7 @@ def scan_position_protector(exchange, notifier):
                     continue
 
                 # Chỉ xử lý lệnh SCAN thường — bỏ qua pump trades
-                if symbol in pump_trade_syms or _is_grid_symbol(symbol):
+                if symbol in pump_trade_syms or _is_grid_symbol(symbol) or _holds_to_tp(symbol):
                     continue
 
                 side       = "LONG" if amt > 0 else "SHORT"
@@ -4139,7 +3984,7 @@ def auto_profit_lock(exchange, notifier):
             for pos in open_positions:
                 sym     = pos.get("symbol", "")
                 amt     = float(pos.get("positionAmt", 0))
-                if (amt == 0 or _is_grid_symbol(sym)
+                if (amt == 0 or _is_grid_symbol(sym) or _holds_to_tp(sym)
                         or not _profit_lock_applies_to_symbol(sym, pump_symbols)):
                     continue
 
@@ -4302,7 +4147,7 @@ def mfe_scan_monitor(exchange, notifier):
                     continue
 
                 # Chỉ áp dụng cho lệnh KHÔNG phải pump
-                if (sym in pump_syms or _is_grid_symbol(sym)
+                if (sym in pump_syms or _is_grid_symbol(sym) or _holds_to_tp(sym)
                         or _is_profit_protection_excluded(sym)):
                     continue
 
@@ -4460,7 +4305,7 @@ def trailing_profit_lock(exchange, notifier):
                 amt = float(pos.get("positionAmt", 0))
                 entry = float(pos.get("entryPrice", 0))
                 mark = float(pos.get("markPrice", 0))
-                if (entry <= 0 or mark <= 0 or _is_grid_symbol(sym)
+                if (entry <= 0 or mark <= 0 or _is_grid_symbol(sym) or _holds_to_tp(sym)
                         or _is_profit_protection_excluded(sym)):
                     continue
 
@@ -4728,7 +4573,6 @@ def _execute_spike_short(symbol: str, sig, exchange, notifier) -> None:
             return
         placed_order = _place_reserved_pump_order(
             exchange, prepared, symbol, qty, order_type="MARKET",
-            final_tp_price=sig.tp1_price,
         )
         if not placed_order:
             return
@@ -4791,7 +4635,6 @@ def _execute_spike_long(symbol: str, cur_price: float, sl: float, tp: float,
 
         if not _place_entry_order_safely(
             exchange, symbol, "BUY", qty, order_type="MARKET",
-            final_tp_price=tp,
         ):
             return
         _cache_entry(symbol, "LONG", cur_price, qty)
@@ -5227,7 +5070,6 @@ def scan_engine(exchange, notifier):
                                 exchange, a_sym, a_info["side"], qty,
                                 order_type="MARKET",
                                 submit_guard=lambda info=a_info: not _armed_is_expired(info),
-                                final_tp_price=actual_tp,
                             ):
                                 continue
                             _cache_entry(a_sym, a_info["signal"], cur_p, qty)
@@ -6152,7 +5994,6 @@ def pump_scan_engine(exchange, notifier):
                                             placed_order = _place_reserved_pump_order(
                                                 exchange, prepared, symbol, qty_nhe,
                                                 order_type="MARKET",
-                                                final_tp_price=sig.tp1_price,
                                             )
                                             if not placed_order:
                                                 continue
@@ -6378,7 +6219,7 @@ def pump_scan_engine(exchange, notifier):
 
                             # Đóng SHORT → BUY, nhưng tuyệt đối không được đảo LONG
                             exchange.place_market_order(
-                                symbol, "BUY", qty, reduce_only=True
+                                symbol, "BUY", qty, reduce_only=True, source="emergency_exit"
                             )
                             _cancel_all_orders_if_unprotected(exchange, symbol, "AutoCleanup")
 
@@ -6543,7 +6384,6 @@ def pump_scan_engine(exchange, notifier):
                         placed_order = _place_reserved_pump_order(
                             exchange, prepared, symbol, qty,
                             order_type="MARKET",
-                            final_tp_price=sig.tp1_price,
                         )
                         if not placed_order:
                             continue
@@ -6913,7 +6753,7 @@ def _cancel_split(sym, sp, exchange, notifier, side_close, reason):
     if sp.filled1 and not sp.filled2:
         try:
             exchange.place_market_order(
-                sym, side_close, sp.qty1, reduce_only=True
+                sym, side_close, sp.qty1, reduce_only=True, source="emergency_exit"
             )
         except Exception as e:
             logger.error(f"[LiqEngine] Cancel split close failed {sym}: {e}")
@@ -7362,13 +7202,11 @@ def limit_order_monitor(exchange, notifier):
                         else:
                             _sl_floor = None
 
-                        from exit_controls import is_tp_only as _is_tp_only_exit
-                        _tp_only_mode = _is_tp_only_exit(sym)
                         result = auto_set_sltp(exchange, sym, pos["side"],
                                                pos["entry"], pos["qty"], liq_tracker,
                                                sl_floor=_sl_floor,
-                                               place_sl=(not _tp_only_mode and not pos["has_sl"]),
-                                               place_tp=(_tp_only_mode or not pos["has_tp"]))
+                                               place_sl=not pos["has_sl"],
+                                               place_tp=not pos["has_tp"])
                         if result.get("stale_flat"):
                             logger.info(f"[AutoSLTP] Skip stale snapshot for {sym}: position is flat")
                             continue
@@ -7541,7 +7379,7 @@ def profit_protection_monitor(exchange, notifier):
 
             for pos in open_pos:
                 sym    = pos["symbol"]
-                if _is_grid_symbol(sym) or sym in pp_excluded:
+                if _is_grid_symbol(sym) or sym in pp_excluded or _holds_to_tp(sym):
                     continue
                 # Fix 4: hỗ trợ cả Binance raw (positionAmt/entryPrice) và formatted (entry/side)
                 _pos_amt = pos.get("positionAmt")
@@ -8045,7 +7883,7 @@ def partial_tp_monitor(exchange, notifier):
                 symbol = pos["symbol"]
                 amt    = float(pos.get("positionAmt", 0))
                 entry  = float(pos.get("entryPrice", 0))
-                if entry <= 0 or amt == 0 or _is_grid_symbol(symbol):
+                if entry <= 0 or amt == 0 or _is_grid_symbol(symbol) or _holds_to_tp(symbol):
                     continue
 
                 is_long  = amt > 0
@@ -8821,7 +8659,6 @@ if __name__ == "__main__":
             exchange, symbol, order_side, qty, order_type="MARKET",
             client_order_id=client_id,
             submit_guard=_real_submit_guard,
-            final_tp_price=tp,
         )
         if not placed:
             return {"ok": False, "error": "EntryGate chặn position/pending/capacity"}
@@ -9067,11 +8904,6 @@ if __name__ == "__main__":
     def _copy_real_entry(signal):
         symbol = str(signal["symbol"])
         side = str(signal["side"])
-        from exit_controls import is_tp_only
-        if is_tp_only(symbol):
-            return {"ok": False, "error": (
-                "TP-only cần final TP; Copy Trade không cấu hình TP nên không vào lệnh"
-            )}
         margin = float(signal["margin_usdt"])
         requested_lev = int(signal["leverage"])
         sl_pct = float(signal["sl_pct"]) / 100.0
@@ -9336,6 +9168,8 @@ if __name__ == "__main__":
         if _bot_paused():
             return {"ok": False, "error": "Bot đang tắt"}
         """Trailing: thay SL trên sàn. Đặt SL mới lỗi thì đóng vị thế (không để trần)."""
+        if _holds_to_tp(symbol):
+            return {"ok": False, "error": "TP-only: giữ SL cũ, không trailing"}
         try:
             amt = _ap_owned_amt(symbol, pos)
             if not amt:
@@ -9355,6 +9189,8 @@ if __name__ == "__main__":
         if _bot_paused():
             return {"ok": False, "error": "Bot đang tắt"}
         """Nhồi lệnh: vào thêm CÙNG CHIỀU trên coin AutoPilot đang giữ, rồi đặt lại SL cho cả lệnh."""
+        if _holds_to_tp(symbol):
+            return {"ok": False, "error": "TP-only: không nhồi vì phải dời SL"}
         try:
             if not _autopilot_v2_entry_enabled():
                 return {"ok": False, "error": "Công tắc kiếm tiền đang tắt"}
@@ -9521,7 +9357,8 @@ if __name__ == "__main__":
             state[key] = True
         try:
             with _position_close_lock(sym):
-                exchange.place_market_order(sym, "SELL" if amt > 0 else "BUY", abs(amt), reduce_only=True)
+                exchange.place_market_order(sym, "SELL" if amt > 0 else "BUY", abs(amt), reduce_only=True,
+                                            source="max_loss")
             _cancel_all_orders_if_unprotected(exchange, sym, "FastMaxLoss")
             _remove_entry_cache(sym)
             logger.info(f"[FastMaxLoss] Closed {sym} pnl=${pnl:.2f} (max loss ${max_loss:.2f})")

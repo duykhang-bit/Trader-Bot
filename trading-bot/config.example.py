@@ -147,8 +147,8 @@ PUMP_ENTRY_COOLDOWN_SEC = 7
 PUMP_MARKET_ENTRY_PROXIMITY_PCT = 0.20
 PUMP_MAX_ABOVE_ENTRY_PCT = 0.75
 PUMP_MAX_RETEST_DISTANCE_PCT = 5.0
-# Realtime light/strong TP follows the tracked pump structure: 61.8%/78.6%
-# of the distance from entry toward pump_low. These percentages are used only
+# Realtime light/strong TP is the tracked pump bottom (pump_low).
+# These percentages are used only
 # as a safe fallback when no valid pump_low is available.
 PUMP_WS_LIGHT_TP_PCT = 8.0
 PUMP_WS_STRONG_TP_PCT = 15.0

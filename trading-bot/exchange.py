@@ -459,20 +459,14 @@ class BinanceFutures:
 
     def place_take_profit_order(self, symbol: str, side: str, quantity: float,
                                 stop_price: float, *, source: str = "final_tp",
-                                reason: str = "", _policy_reconciled: bool = False) -> dict:
+                                reason: str = "") -> dict:
         """Final full-position TP — conditional API with regular fallback."""
         from exit_controls import (
-            is_tp_only, make_client_id, reconcile_tp_only_exits,
-            register_accepted_exit, require_authorized_exit, symbol_close_lock,
+            make_client_id, register_accepted_exit, require_authorized_exit,
+            symbol_close_lock,
         )
         with symbol_close_lock(symbol):
             require_authorized_exit(symbol, source, conditional_kind="take_profit")
-            if is_tp_only(symbol) and not _policy_reconciled:
-                position_side = "LONG" if str(side).upper() == "SELL" else "SHORT"
-                reconciled = reconcile_tp_only_exits(
-                    self, symbol, position_side, quantity, stop_price
-                )
-                return reconciled.get("order") or reconciled
             client_id = make_client_id(source)
             price = self._round_price(stop_price, symbol)
             if quantity == int(quantity):
