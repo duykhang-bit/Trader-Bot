@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 
+import numpy as np
 import cross_sectional as cs
 
 
@@ -113,6 +114,41 @@ class PureStrategyTests(unittest.TestCase):
             cs.CrossSectionalService._closed_at_boundary([old, at_boundary], boundary_ms),
             [old],
         )
+
+    def test_live_boundary_payload_matches_research_100_closed_bars(self):
+        from cross_sectional_backtest import HOUR_MS, decision_at
+        boundary_ms = 100 * HOUR_MS
+        symbols = tuple(cs.UNIVERSE) + (cs.BTC_SYMBOL,)
+        payload = {}
+        for symbol_index, symbol in enumerate(symbols):
+            rows = []
+            slope = (symbol_index - len(symbols) / 2) * 0.00035
+            if symbol == cs.BTC_SYMBOL:
+                slope = 0.001
+            for index in range(101):
+                close = 100.0 * (1.0 + slope * index)
+                rows.append([
+                    index * HOUR_MS, close - 0.1, close + 1.0,
+                    close - 1.0, close, 1.0, (index + 1) * HOUR_MS - 1,
+                ])
+            payload[symbol] = rows
+        class Exchange:
+            def get_klines(self, symbol, interval, limit):
+                self_limit = limit
+                if interval != "1h" or self_limit != 101:
+                    raise AssertionError((interval, self_limit))
+                return payload[symbol]
+        service = cs.CrossSectionalService.__new__(cs.CrossSectionalService)
+        service.exchange = Exchange()
+        live_decision, live_ranked = service._fetch_decision(boundary_ms // 1000)
+        grid = np.asarray([index * HOUR_MS for index in range(100)])
+        bars = {
+            symbol: np.asarray(payload[symbol][:100], dtype=float)
+            for symbol in symbols
+        }
+        research_decision, research_ranked = decision_at(grid, bars, 99)
+        self.assertEqual(live_decision, research_decision)
+        self.assertEqual(live_ranked, research_ranked)
 
 
 class ServiceTests(unittest.TestCase):

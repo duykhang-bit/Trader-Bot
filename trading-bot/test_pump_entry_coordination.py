@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 from pump_entry_coordinator import (
     BearishBosResult,
@@ -206,6 +207,21 @@ class PumpExchangeIntegrationTests(unittest.TestCase):
         reservation = coordinator.reserve(symbol, "pump_detector")
         decision = decide_short_entry(current_price=99, planned_entry=100)
         return reservation, decision, bos
+
+    def test_tp_only_entry_without_final_tp_is_rejected_before_submission(self):
+        import exit_controls
+        class Exchange:
+            place_market_order = mock.Mock()
+        exit_controls.set_tp_only_exit("COPYUSDT", True)
+        try:
+            result = self.bot._place_entry_order_safely(
+                Exchange(), "COPYUSDT", "BUY", 1, order_type="MARKET"
+            )
+            self.assertFalse(result)
+            Exchange.place_market_order.assert_not_called()
+            self.assertFalse(self.bot._order_was_accepted({}))
+        finally:
+            exit_controls.set_tp_only_exit("COPYUSDT", False)
 
     def test_post_only_sell_rounds_up_and_remains_above_fresh_bid(self):
         from exchange import BinanceFutures
@@ -520,7 +536,9 @@ class PumpExchangeIntegrationTests(unittest.TestCase):
         def fake_place(exchange, prepared, symbol, qty, **kwargs):
             sizes.append(qty)
             return False
-        sig = SimpleNamespace(entry_price=1.0, sl_price=1.1, tp_price=0.9)
+        sig = SimpleNamespace(
+            entry_price=1.0, sl_price=1.1, tp_price=0.9, tp1_price=0.9
+        )
         with patch.object(bot.config, "LEVERAGE", 20), \
              patch.object(bot.config, "MAX_ORDER_USDT", 4), \
              patch.object(qty_utils, "get_step_info", return_value=(1, 1e9, 0, 5)), \

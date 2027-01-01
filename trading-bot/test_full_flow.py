@@ -94,7 +94,7 @@ class ExitPolicyFullFlowTests(__import__("unittest").TestCase):
             exit_controls.set_tp_only_exit("ONLYUSDT", True)
             skipped = ex.place_stop_loss_order("ONLYUSDT", "SELL", 1, 90)
             final_tp = ex.place_take_profit_order("ONLYUSDT", "SELL", 1, 110)
-            self.assertTrue(skipped["skipped"])
+            self.assertFalse(skipped)
             self.assertEqual(final_tp["algoId"], 3)
             self.assertEqual(ex._post.call_count, 3)
 

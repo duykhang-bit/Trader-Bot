@@ -57,7 +57,7 @@ class TelegramCommandHandler:
         """Keep registry check locked through broad or exact cancellation."""
         with self.lock:
             protected = self._is_protected_pending_symbol(symbol)
-            if not protected:
+            if not close_cleanup and not protected:
                 exchange.cancel_all_orders(symbol)
                 return True
             if not close_cleanup:
@@ -368,7 +368,10 @@ class TelegramCommandHandler:
                     amt = float(p["positionAmt"])
                     side = "SELL" if amt > 0 else "BUY"
                     qty = abs(amt)
-                    exchange.place_market_order(sym, side, qty, reduce_only=True)
+                    exchange.place_market_order(
+                        sym, side, qty, reduce_only=True,
+                        source="manual", reason="Explicit Telegram /closeall",
+                    )
                     self._guarded_symbol_cancel(
                         exchange, sym, close_cleanup=True
                     )

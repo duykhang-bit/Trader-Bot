@@ -281,11 +281,6 @@ def resolve_close_source(exchange, symbol, since_ms=0, *, fills=None, orders=Non
                         or fill.get("clientOrderId") or "")
         owned = _store.find(symbol, order_id=order_id, client_id=client_id)
         source = (owned or {}).get("source") or _source_from_client_id(client_id)
-        order_type = str(order.get("type") or order.get("origType") or "").upper()
-        if not source and "TAKE_PROFIT" in order_type:
-            source = "final_tp"
-        elif not source and (order_type.startswith("STOP") or order_type == "STOP_MARKET"):
-            source = "bot_sl"
         if source:
             return {
                 "source": source,
@@ -302,24 +297,40 @@ def _same_number(left, right):
     return abs(left - right) <= max(1e-12, abs(right) * 1e-8)
 
 
+def _live_position_amount(exchange, symbol):
+    positions = exchange._get("/fapi/v2/positionRisk", {"symbol": symbol}, signed=True)
+    if isinstance(positions, dict):
+        positions = [positions]
+    position = next((row for row in positions or [] if row.get("symbol") == symbol), None)
+    return float((position or {}).get("positionAmt") or 0)
+def _matching_position(amount, side):
+    return (amount > 0 and side == "LONG") or (amount < 0 and side == "SHORT")
 def reconcile_tp_only_exits(exchange, symbol, side, quantity, tp_price):
-    """Keep one exact full-quantity final TP after an authoritative live recheck."""
+    """Keep one exact full-quantity final TP across exchange-side races."""
     symbol = normalize_symbol(symbol)
+    side = str(side or "").upper()
+    tp_price = float(tp_price or 0)
+    if tp_price <= 0:
+        return {"ok": False, "flat": False, "placed": False, "cancelled": 0,
+                "error": "final TP price is required"}
     with symbol_close_lock(symbol):
-        positions = exchange._get("/fapi/v2/positionRisk", {"symbol": symbol}, signed=True)
-        if isinstance(positions, dict):
-            positions = [positions]
-        position = next((row for row in positions or [] if row.get("symbol") == symbol), None)
-        amount = float((position or {}).get("positionAmt") or 0)
-        same_side = (amount > 0 and side == "LONG") or (amount < 0 and side == "SHORT")
-        if not same_side:
-            return {"ok": False, "flat": amount == 0, "placed": False, "cancelled": 0}
-        live_qty = abs(amount)
-        close_side = "SELL" if amount > 0 else "BUY"
+        initial_amount = _live_position_amount(exchange, symbol)
+        if not _matching_position(initial_amount, side):
+            return {"ok": False, "flat": initial_amount == 0,
+                    "placed": False, "cancelled": 0}
         regular = _orders_list(exchange._get(
             "/fapi/v1/openOrders", {"symbol": symbol}, signed=True
         ))
         algos = _orders_list(exchange._get("/fapi/v1/openAlgoOrders", signed=True))
+
+        # Exchange fills and manual actions are outside the process lock. Re-read
+        # immediately before any cancellation and classify against the new size.
+        amount = _live_position_amount(exchange, symbol)
+        if not _matching_position(amount, side):
+            return {"ok": False, "flat": amount == 0,
+                    "placed": False, "cancelled": 0}
+        live_qty = abs(amount)
+        close_side = "SELL" if amount > 0 else "BUY"
         keep = None
         stale = []
         for endpoint, rows, id_key in (
@@ -340,18 +351,39 @@ def reconcile_tp_only_exits(exchange, symbol, side, quantity, tp_price):
                     and str(order.get("side") or "").upper() in ("", close_side)
                 )
                 if exact_tp:
-                    keep = order
+                    keep = (endpoint, id_key, order)
                 elif order.get(id_key) is not None:
                     stale.append((endpoint, {"symbol": symbol, id_key: order.get(id_key)}))
         for endpoint, params in stale:
             exchange._delete(endpoint, params)
-        placed = False
-        result = keep
-        if keep is None:
-            result = exchange.place_take_profit_order(
-                symbol, close_side, live_qty, tp_price, source="final_tp",
-                _policy_reconciled=True,
-            )
-            placed = True
-        return {"ok": True, "flat": False, "placed": placed,
-                "cancelled": len(stale), "order": result, "qty": live_qty}
+
+        # Re-read immediately before deciding whether the retained TP is still
+        # exact or a replacement must be submitted.
+        amount = _live_position_amount(exchange, symbol)
+        if not _matching_position(amount, side):
+            return {"ok": False, "flat": amount == 0,
+                    "placed": False, "cancelled": len(stale)}
+        current_qty = abs(amount)
+        current_close_side = "SELL" if amount > 0 else "BUY"
+        if keep is not None:
+            endpoint, id_key, order = keep
+            kept_qty = order.get("origQty", order.get("quantity", order.get("qty", 0)))
+            if (_same_number(current_qty, live_qty)
+                    and _same_number(kept_qty, current_qty)
+                    and str(order.get("side") or "").upper() in ("", current_close_side)):
+                return {"ok": True, "flat": False, "placed": False,
+                        "cancelled": len(stale), "order": order, "qty": current_qty}
+            exchange._delete(endpoint, {"symbol": symbol, id_key: order.get(id_key)})
+            stale.append((endpoint, {"symbol": symbol, id_key: order.get(id_key)}))
+            amount = _live_position_amount(exchange, symbol)
+            if not _matching_position(amount, side):
+                return {"ok": False, "flat": amount == 0,
+                        "placed": False, "cancelled": len(stale)}
+            current_qty = abs(amount)
+            current_close_side = "SELL" if amount > 0 else "BUY"
+        result = exchange.place_take_profit_order(
+            symbol, current_close_side, current_qty, tp_price, source="final_tp",
+            _policy_reconciled=True,
+        )
+        return {"ok": True, "flat": False, "placed": True,
+                "cancelled": len(stale), "order": result, "qty": current_qty}

@@ -412,7 +412,7 @@ class BinanceFutures:
         )
         if not authorize_bot_exit(symbol, source, conditional_kind="stop_loss"):
             logger.info("TP-only policy skipped SL for %s (source=%s)", symbol, source)
-            return {"skipped": True, "policy": "tp_only_exit", "source": source}
+            return {}
         client_id = make_client_id(source)
         price = self._round_price(stop_price, symbol)
         if quantity == int(quantity):

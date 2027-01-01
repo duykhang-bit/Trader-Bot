@@ -4,6 +4,7 @@ import threading
 import time
 import types
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
 
@@ -130,11 +131,14 @@ class ExitPolicyDashboardTests(unittest.TestCase):
         import web_dashboard as web
         with tempfile.TemporaryDirectory() as directory:
             exit_controls.configure_store(os.path.join(directory, "exit.json"))
-            old_state, old_lock, old_config = web._state, web._lock, web._config
+            old_state, old_lock, old_config, old_exchange = (
+                web._state, web._lock, web._config, web._exchange
+            )
             try:
                 web._state = {"_watchlist": []}
                 web._lock = threading.RLock()
                 web._config = types.SimpleNamespace(FIXED_COINS=[])
+                web._exchange = None
                 web.app.config["TESTING"] = True
                 client = web.app.test_client()
                 with client.session_transaction() as session:
@@ -157,7 +161,61 @@ class ExitPolicyDashboardTests(unittest.TestCase):
                     self.assertFalse(exit_controls.is_tp_only("EXITUSDT"))
                     self.assertIn("Normal bot exits", updated["warning"])
             finally:
-                web._state, web._lock, web._config = old_state, old_lock, old_config
+                web._state, web._lock, web._config, web._exchange = (
+                    old_state, old_lock, old_config, old_exchange
+                )
+
+    def test_enable_rejects_live_position_without_final_tp_and_preserves_policy(self):
+        import exit_controls
+        import web_dashboard as web
+        class Exchange:
+            def __init__(self, with_tp=False):
+                self.with_tp = with_tp
+                self.deleted = []
+            def _get(self, path, params=None, signed=False):
+                if path.endswith("positionRisk"):
+                    return [{"symbol": "EXITUSDT", "positionAmt": "2"}]
+                if path.endswith("openOrders"):
+                    return []
+                if path.endswith("openAlgoOrders"):
+                    if not self.with_tp:
+                        return []
+                    return [{
+                        "symbol": "EXITUSDT", "algoId": 7,
+                        "orderType": "TAKE_PROFIT_MARKET", "triggerPrice": "120",
+                        "quantity": "2", "side": "SELL", "reduceOnly": True,
+                    }]
+                return []
+            def _delete(self, endpoint, params):
+                self.deleted.append((endpoint, params))
+            place_take_profit_order = mock.Mock()
+        with tempfile.TemporaryDirectory() as directory:
+            exit_controls.configure_store(os.path.join(directory, "exit.json"))
+            old_state, old_lock, old_exchange = web._state, web._lock, web._exchange
+            try:
+                web._state = {"_watchlist": ["EXITUSDT"], "trade_log": []}
+                web._lock = threading.RLock()
+                web.app.config["TESTING"] = True
+                client = web.app.test_client()
+                with client.session_transaction() as session:
+                    session["authenticated"] = True
+                web._exchange = Exchange(with_tp=False)
+                denied = client.post("/api/coins/exit-policy", json={
+                    "symbol": "EXITUSDT", "tp_only_exit": True,
+                })
+                self.assertEqual(denied.status_code, 409)
+                self.assertFalse(exit_controls.is_tp_only("EXITUSDT"))
+                web._exchange = Exchange(with_tp=True)
+                allowed = client.post("/api/coins/exit-policy", json={
+                    "symbol": "EXITUSDT", "tp_only_exit": True,
+                })
+                self.assertEqual(allowed.status_code, 200)
+                self.assertTrue(exit_controls.is_tp_only("EXITUSDT"))
+                web._exchange.place_take_profit_order.assert_not_called()
+            finally:
+                web._state, web._lock, web._exchange = (
+                    old_state, old_lock, old_exchange
+                )
 
 
 if __name__ == "__main__":

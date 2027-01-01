@@ -412,14 +412,14 @@ class CrossSectionalService:
         boundary_ms = int(key * 1000)
         symbol_rows = {}
         for symbol in UNIVERSE:
-            rows = self.exchange.get_klines(symbol, "1h", limit=100)
-            closed = self._closed_at_boundary(rows, boundary_ms)
-            if len(closed) < 16:
+            rows = self.exchange.get_klines(symbol, "1h", limit=101)
+            closed = self._closed_at_boundary(rows, boundary_ms)[-100:]
+            if len(closed) < 100:
                 raise ValueError(f"insufficient closed 1h bars for {symbol}")
             symbol_rows[symbol] = closed
-        btc_rows = self.exchange.get_klines(BTC_SYMBOL, "1h", limit=100)
-        btc_closed = self._closed_at_boundary(btc_rows, boundary_ms)
-        if len(btc_closed) < 84:
+        btc_rows = self.exchange.get_klines(BTC_SYMBOL, "1h", limit=101)
+        btc_closed = self._closed_at_boundary(btc_rows, boundary_ms)[-100:]
+        if len(btc_closed) < 100:
             raise ValueError("insufficient closed 1h bars for BTC filter")
         ranked = rank_symbols(symbol_rows)
         decision = decide_trade(ranked, [_finite(row[4]) for row in btc_closed])

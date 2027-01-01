@@ -1744,6 +1744,76 @@ def _save_coins_to_config(coins: list):
         logger.error(f"Failed to save watchlist.json: {e}")
 
 
+def _order_reduce_only(order):
+    value = order.get("reduceOnly", False)
+    return value.lower() == "true" if isinstance(value, str) else bool(value)
+
+
+def _orders_payload(value):
+    if isinstance(value, list):
+        return value
+    if isinstance(value, dict) and isinstance(value.get("orders"), list):
+        return value["orders"]
+    return []
+
+
+def _prepare_tp_only_activation(symbol):
+    """Reconcile a live position before persisting TP-only policy."""
+    if _exchange is None:
+        return {"ok": True, "flat": True, "placed": False, "cancelled": 0}
+    positions = _exchange._get(
+        "/fapi/v2/positionRisk", {"symbol": symbol}, signed=True
+    )
+    if isinstance(positions, dict):
+        positions = [positions]
+    position = next((row for row in positions or [] if row.get("symbol") == symbol), None)
+    amount = float((position or {}).get("positionAmt") or 0)
+    if amount == 0:
+        return {"ok": True, "flat": True, "placed": False, "cancelled": 0}
+    side = "LONG" if amount > 0 else "SHORT"
+    close_side = "SELL" if amount > 0 else "BUY"
+    quantity = abs(amount)
+    regular = _orders_payload(_exchange._get(
+        "/fapi/v1/openOrders", {"symbol": symbol}, signed=True
+    ))
+    algos = _orders_payload(_exchange._get(
+        "/fapi/v1/openAlgoOrders", signed=True
+    ))
+    tp_price = 0.0
+    with _lock:
+        trade = next((row for row in reversed(_state.get("trade_log", []))
+                      if row.get("symbol") == symbol
+                      and row.get("status") == "OPEN"
+                      and str(row.get("side") or "").upper() == side
+                      and float(row.get("tp") or 0) > 0), None)
+    if trade is not None:
+        tp_price = float(trade["tp"])
+    if tp_price <= 0:
+        for order in regular + algos:
+            order_type = str(order.get("type") or order.get("orderType") or "").upper()
+            order_qty = float(order.get("origQty", order.get(
+                "quantity", order.get("qty", 0)
+            )) or 0)
+            order_side = str(order.get("side") or "").upper()
+            if (order.get("symbol") == symbol and _order_reduce_only(order)
+                    and "TAKE_PROFIT" in order_type
+                    and abs(order_qty - quantity) <= max(1e-12, quantity * 1e-8)
+                    and order_side in ("", close_side)):
+                tp_price = float(order.get(
+                    "triggerPrice", order.get("stopPrice", 0)
+                ) or 0)
+                if tp_price > 0:
+                    break
+    if tp_price <= 0:
+        return {"ok": False, "flat": False, "error": (
+            "Open position has no configured full-quantity final TP"
+        )}
+    from exit_controls import reconcile_tp_only_exits
+    return reconcile_tp_only_exits(
+        _exchange, symbol, side, quantity, tp_price
+    )
+
+
 @app.route("/api/coins/add", methods=["POST"])
 def api_add_coin():
     """Add coin to watchlist + save to config.py."""
@@ -1754,6 +1824,17 @@ def api_add_coin():
     tp_only = data.get("tp_only_exit", False)
     if not isinstance(tp_only, bool):
         return jsonify({"ok": False, "msg": "tp_only_exit must be boolean"}), 400
+    if tp_only:
+        try:
+            reconciled = _prepare_tp_only_activation(symbol)
+        except Exception as exc:
+            reconciled = {"ok": False, "error": str(exc)[:160]}
+        if not reconciled.get("ok"):
+            return jsonify({
+                "ok": False,
+                "msg": reconciled.get("error") or "Final TP reconciliation failed",
+                "reconciled": reconciled,
+            }), 409
 
     with _lock:
         wl = _state.get("_watchlist", [])
@@ -1796,25 +1877,22 @@ def api_coin_exit_policy():
     with _lock:
         if symbol not in _state.get("_watchlist", []):
             return jsonify({"ok": False, "msg": f"{symbol} not in watchlist"}), 404
-    from exit_controls import set_tp_only_exit
-    policy = set_tp_only_exit(symbol, enabled)
+    from exit_controls import get_policy, set_tp_only_exit
+    previous = get_policy(symbol)
     reconciled = None
-    if enabled and _exchange is not None:
-        with _lock:
-            trade = next((row for row in reversed(_state.get("trade_log", []))
-                          if row.get("symbol") == symbol
-                          and row.get("status") == "OPEN"
-                          and float(row.get("tp") or 0) > 0), None)
-        if trade is not None:
-            try:
-                from exit_controls import reconcile_tp_only_exits
-                reconciled = reconcile_tp_only_exits(
-                    _exchange, symbol, trade.get("side", "LONG"),
-                    float(trade.get("qty") or 0), float(trade["tp"]),
-                )
-            except Exception as exc:
-                logger.warning(f"[ExitControls] reconcile {symbol}: {exc}")
-                reconciled = {"ok": False, "error": str(exc)[:160]}
+    if enabled:
+        try:
+            reconciled = _prepare_tp_only_activation(symbol)
+        except Exception as exc:
+            logger.warning(f"[ExitControls] activation {symbol}: {exc}")
+            reconciled = {"ok": False, "error": str(exc)[:160]}
+        if not reconciled.get("ok"):
+            return jsonify({
+                "ok": False, "symbol": symbol, **previous,
+                "msg": reconciled.get("error") or "Final TP reconciliation failed",
+                "reconciled": reconciled,
+            }), 409
+    policy = set_tp_only_exit(symbol, enabled)
     warning = (
         "TP-only: bot SL, liquidation protection, max-loss, strategy exits, "
         "partial TP, trailing and profit protection are disabled. Manual and "

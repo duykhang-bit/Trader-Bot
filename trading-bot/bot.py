@@ -504,12 +504,17 @@ def _place_entry_order_safely(exchange, symbol: str, side: str, quantity: float,
                               client_order_id: str = "",
                               post_only: bool = False,
                               submit_guard=None,
-                              allow_existing_symbol: bool = False) -> dict | None:
-    """Atomically enforce live/pending capacity before any automated entry.
-
-    All realtime pump, CTD, and armed producers use this gate, so a pending
-    LIMIT counts as an occupied slot and same-symbol orders cannot stack.
-    """
+                              allow_existing_symbol: bool = False,
+                              final_tp_price: float = 0.0) -> dict | None:
+    """Atomically enforce capacity and TP-only entry protection."""
+    from exit_controls import is_tp_only
+    tp_only = is_tp_only(symbol)
+    final_tp_price = float(final_tp_price or 0)
+    if tp_only and final_tp_price <= 0:
+        logger.warning(
+            f"[EntryGate] Skip {symbol}: TP-only entry has no configured final TP"
+        )
+        return False
     with _entry_capacity_lock:
         # Every caller is an automated producer. Recheck the live pause flag at
         # the serialized submit boundary so an in-flight scan cannot trade
@@ -583,6 +588,26 @@ def _place_entry_order_safely(exchange, symbol: str, side: str, quantity: float,
                 result = exchange.place_market_order(
                     symbol, side, quantity, **kwargs
                 )
+                if tp_only:
+                    from exit_controls import reconcile_tp_only_exits
+                    protected = None
+                    position_side = "LONG" if str(side).upper() == "BUY" else "SHORT"
+                    for attempt in range(3):
+                        protected = reconcile_tp_only_exits(
+                            exchange, symbol, position_side, quantity, final_tp_price
+                        )
+                        if protected.get("ok"):
+                            break
+                        if not protected.get("flat") or attempt == 2:
+                            break
+                        time.sleep(0.2)
+                    if not protected or not protected.get("ok"):
+                        raise RuntimeError(
+                            f"TP-only entry {symbol} has no confirmed final TP"
+                        )
+                    result = dict(result) if isinstance(result, dict) else {"accepted": True}
+                    result["tp_only_protected"] = True
+                    result["final_tp"] = final_tp_price
             return result if isinstance(result, dict) else {"accepted": True}
 
 
@@ -657,6 +682,7 @@ def _submit_managed_limit(exchange, symbol: str, side: str, quantity: float,
             exchange, symbol, side, quantity, order_type="LIMIT", price=price,
             client_order_id=client_id, submit_guard=submit_guard,
             allow_existing_symbol=allow_existing_symbol,
+            final_tp_price=tp,
         )
     except Exception as placement_exc:
         # Reconcile by deterministic ID before relinquishing ownership. An
@@ -739,6 +765,20 @@ def _protect_managed_fill(exchange, notifier, key: str, info: dict,
 
     qty = abs(live_amt)
     close_side = "SELL" if live_amt > 0 else "BUY"
+    from exit_controls import is_tp_only, reconcile_tp_only_exits
+    if is_tp_only(symbol):
+        protected = reconcile_tp_only_exits(
+            exchange, symbol, info["side"], qty, float(info.get("tp") or 0)
+        )
+        if not protected.get("ok"):
+            logger.critical(
+                f"[ManagedEntry] TP-only final TP missing {symbol}: {protected}"
+            )
+            return False
+        with lock:
+            state.setdefault("_sltp_cooldown", {})[symbol] = time.time()
+        _remove_managed_entry(key)
+        return True
     if str(info.get("strategy", "")).startswith("split_liq_"):
         _cancel_reduce_only_orders(exchange, symbol, "SplitLiqProtectionRefresh")
     sl_ok = bool(info.get("protection_verified", False))
@@ -897,8 +937,6 @@ def _order_was_accepted(order: dict | None) -> bool:
         return True
     if status in _PUMP_TERMINAL_STATUSES:
         return False
-    if order.get("skipped") and order.get("policy") == "tp_only_exit":
-        return True
     return (status in _PUMP_ACTIVE_STATUSES
             or bool(order.get("orderId")) or bool(order.get("algoId")))
 
@@ -906,6 +944,7 @@ def _order_was_accepted(order: dict | None) -> bool:
 def _place_reserved_pump_order(exchange, prepared, symbol: str, quantity: float,
                                *, order_type: str,
                                price: float = 0.0,
+                               final_tp_price: float = 0.0,
                                limit_metadata: dict | None = None):
     """Place and reconcile one reserved pump order, completing ownership once.
 
@@ -925,6 +964,9 @@ def _place_reserved_pump_order(exchange, prepared, symbol: str, quantity: float,
             order_type=order_type, price=price,
             client_order_id=client_order_id,
             post_only=(order_type == "LIMIT"),
+            final_tp_price=(final_tp_price or float(
+                (limit_metadata or {}).get("tp1_price") or 0
+            )),
         )
         accepted = _order_was_accepted(result)
     except Exception as placement_exc:
@@ -1884,7 +1926,8 @@ def _ws_realtime_pump_short(sym: str, entry_price: float, ws_high: float,
             _finish_pump_reservation(prepared, placed=False)
             return
         placed_order = _place_reserved_pump_order(
-            exchange_ref, prepared, sym, qty, order_type="MARKET"
+            exchange_ref, prepared, sym, qty, order_type="MARKET",
+            final_tp_price=tp_price,
         )
         if not placed_order:
             return
@@ -2211,7 +2254,8 @@ def _handle_confirmed_top(sig, exchange_ref, notifier_ref):
             return
         # Vào lệnh SHORT qua coordinator + unified live/pending/capacity gate.
         placed_order = _place_reserved_pump_order(
-            exchange_ref, prepared, sym, qty, order_type="MARKET"
+            exchange_ref, prepared, sym, qty, order_type="MARKET",
+            final_tp_price=sig.tp1_price,
         )
         if not placed_order:
             return
@@ -2499,6 +2543,7 @@ def _armed_execute(sym, info, trigger_price):
         if not _place_entry_order_safely(
             exc, sym, info["side"], qty, order_type="MARKET",
             submit_guard=lambda: not _armed_is_expired(info),
+            final_tp_price=actual_tp,
         ):
             return
         _cache_entry(sym, info["signal"], trigger_price, qty)
@@ -4550,7 +4595,8 @@ def _execute_spike_short(symbol: str, sig, exchange, notifier) -> None:
             _finish_pump_reservation(prepared, placed=False)
             return
         placed_order = _place_reserved_pump_order(
-            exchange, prepared, symbol, qty, order_type="MARKET"
+            exchange, prepared, symbol, qty, order_type="MARKET",
+            final_tp_price=sig.tp1_price,
         )
         if not placed_order:
             return
@@ -4612,7 +4658,8 @@ def _execute_spike_long(symbol: str, cur_price: float, sl: float, tp: float,
             return
 
         if not _place_entry_order_safely(
-            exchange, symbol, "BUY", qty, order_type="MARKET"
+            exchange, symbol, "BUY", qty, order_type="MARKET",
+            final_tp_price=tp,
         ):
             return
         _cache_entry(symbol, "LONG", cur_price, qty)
@@ -5048,6 +5095,7 @@ def scan_engine(exchange, notifier):
                                 exchange, a_sym, a_info["side"], qty,
                                 order_type="MARKET",
                                 submit_guard=lambda info=a_info: not _armed_is_expired(info),
+                                final_tp_price=actual_tp,
                             ):
                                 continue
                             _cache_entry(a_sym, a_info["signal"], cur_p, qty)
@@ -5972,6 +6020,7 @@ def pump_scan_engine(exchange, notifier):
                                             placed_order = _place_reserved_pump_order(
                                                 exchange, prepared, symbol, qty_nhe,
                                                 order_type="MARKET",
+                                                final_tp_price=sig.tp1_price,
                                             )
                                             if not placed_order:
                                                 continue
@@ -6362,6 +6411,7 @@ def pump_scan_engine(exchange, notifier):
                         placed_order = _place_reserved_pump_order(
                             exchange, prepared, symbol, qty,
                             order_type="MARKET",
+                            final_tp_price=sig.tp1_price,
                         )
                         if not placed_order:
                             continue
@@ -8639,6 +8689,7 @@ if __name__ == "__main__":
             exchange, symbol, order_side, qty, order_type="MARKET",
             client_order_id=client_id,
             submit_guard=_real_submit_guard,
+            final_tp_price=tp,
         )
         if not placed:
             return {"ok": False, "error": "EntryGate chặn position/pending/capacity"}
@@ -8884,6 +8935,11 @@ if __name__ == "__main__":
     def _copy_real_entry(signal):
         symbol = str(signal["symbol"])
         side = str(signal["side"])
+        from exit_controls import is_tp_only
+        if is_tp_only(symbol):
+            return {"ok": False, "error": (
+                "TP-only cần final TP; Copy Trade không cấu hình TP nên không vào lệnh"
+            )}
         margin = float(signal["margin_usdt"])
         requested_lev = int(signal["leverage"])
         sl_pct = float(signal["sl_pct"]) / 100.0
@@ -8933,7 +8989,7 @@ if __name__ == "__main__":
                 break
             except Exception:
                 time.sleep(0.4)
-        if sl_order is None:
+        if not _order_was_accepted(sl_order):
             if _recover_unprotected_position(exchange, notifier, symbol, "CopyTrade"):
                 return {"ok": False, "error": "SL lỗi; vị thế đã được đóng khẩn cấp"}
             return {"ok": True, "protected": False, "entry": current, "qty": qty,

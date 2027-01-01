@@ -96,6 +96,32 @@ class ManagedEntryLifecycleTests(unittest.TestCase):
         self.save_patch.stop()
         self.sleep_patch.stop()
 
+    def test_tp_only_managed_fill_places_only_full_final_tp(self):
+        import exit_controls
+        class Exchange(ManagedExchange):
+            def _get(self, endpoint, params=None, signed=False, **kwargs):
+                if endpoint == "/fapi/v1/openAlgoOrders":
+                    return []
+                return super()._get(endpoint, params, signed, **kwargs)
+            def place_take_profit_order(self, symbol, side, qty, price, **kwargs):
+                self.tp_calls.append((symbol, side, qty, price, kwargs))
+                return {"status": "NEW", "algoId": 91}
+        exchange = Exchange(position=0.4, order_status="FILLED", executed=0.4)
+        exit_controls.set_tp_only_exit("AAAUSDT", True)
+        try:
+            ok = self.bot._protect_managed_fill(
+                exchange, self.notifier, "scan_owned123", self.record,
+                {"status": "FILLED", "executedQty": "0.4"},
+            )
+        finally:
+            exit_controls.set_tp_only_exit("AAAUSDT", False)
+        self.assertTrue(ok)
+        self.assertEqual(exchange.sl_calls, [])
+        self.assertEqual(exchange.tp_calls[0][:4], (
+            "AAAUSDT", "SELL", 0.4, 110.0,
+        ))
+        self.assertNotIn("scan_owned123", self.bot.state["pending_smart_orders"])
+
     def test_scanner_partial_fill_cancels_remainder_and_protects_live_qty(self):
         exchange = ManagedExchange(position=0.4)
         ok = self.bot._protect_managed_fill(

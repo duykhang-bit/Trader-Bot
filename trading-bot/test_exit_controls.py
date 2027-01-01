@@ -1,6 +1,8 @@
 import json
 import os
 import tempfile
+import threading
+import types
 import unittest
 from unittest import mock
 
@@ -61,7 +63,7 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(exchange._post.called)
         skipped = exchange.place_stop_loss_order("XUSDT", "SELL", 2, 90,
                                                   source="bot_sl")
-        self.assertTrue(skipped["skipped"])
+        self.assertFalse(skipped)
         exchange.place_market_order("XUSDT", "SELL", 2, reduce_only=True,
                                     source="manual_web", reason="button")
         params = exchange._post.call_args.args[1]
@@ -120,6 +122,53 @@ class ReconciliationTests(unittest.TestCase):
         self.assertTrue(result["flat"])
         exchange.place_take_profit_order.assert_not_called()
 
+    def test_exchange_close_before_cancellation_aborts_without_deleting(self):
+        class Fake:
+            def __init__(self):
+                self.position_reads = iter((3, 0))
+                self.deleted = []
+                self.place_take_profit_order = mock.Mock()
+            def _get(self, path, params=None, signed=False):
+                if path.endswith("positionRisk"):
+                    amount = next(self.position_reads)
+                    return [{"symbol": "XUSDT", "positionAmt": str(amount)}]
+                if path.endswith("openOrders"):
+                    return [{"symbol": "XUSDT", "orderId": 2, "type": "STOP_MARKET",
+                             "reduceOnly": True}]
+                return []
+            def _delete(self, endpoint, params):
+                self.deleted.append((endpoint, params))
+        exchange = Fake()
+        result = ec.reconcile_tp_only_exits(exchange, "XUSDT", "LONG", 3, 120)
+        self.assertTrue(result["flat"])
+        self.assertEqual(exchange.deleted, [])
+        exchange.place_take_profit_order.assert_not_called()
+
+    def test_partial_fill_before_placement_resizes_final_tp(self):
+        class Fake:
+            def __init__(self):
+                self.position_reads = iter((3, 3, 2))
+                self.deleted = []
+                self.placed = []
+            def _get(self, path, params=None, signed=False):
+                if path.endswith("positionRisk"):
+                    amount = next(self.position_reads)
+                    return [{"symbol": "XUSDT", "positionAmt": str(amount)}]
+                if path.endswith("openOrders"):
+                    return [{"symbol": "XUSDT", "orderId": 2, "type": "STOP_MARKET",
+                             "reduceOnly": True}]
+                return []
+            def _delete(self, endpoint, params):
+                self.deleted.append((endpoint, params))
+            def place_take_profit_order(self, *args, **kwargs):
+                self.placed.append((args, kwargs))
+                return {"algoId": 9}
+        exchange = Fake()
+        result = ec.reconcile_tp_only_exits(exchange, "XUSDT", "LONG", 3, 120)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["qty"], 2)
+        self.assertEqual(exchange.placed[0][0][2], 2)
+
 
 class AttributionTests(unittest.TestCase):
     def setUp(self):
@@ -131,23 +180,30 @@ class AttributionTests(unittest.TestCase):
 
     def test_distinct_sources_are_evidence_backed_and_loss_is_not_sl_evidence(self):
         cases = [
-            ("bot_sl", {"type": "STOP_MARKET", "clientOrderId": ""}, []),
-            ("final_tp", {"type": "TAKE_PROFIT_MARKET", "clientOrderId": ""}, []),
+            ("unknown", {"type": "STOP_MARKET", "clientOrderId": ""}, []),
+            ("unknown", {"type": "TAKE_PROFIT_MARKET", "clientOrderId": ""}, []),
             ("manual_ios", {"type": "MARKET", "clientOrderId": "ios_abc"}, []),
             ("liquidation", {}, [{"incomeType": "INSURANCE_CLEAR"}]),
             ("unknown", {"type": "MARKET", "clientOrderId": "external_x"}, []),
         ]
         for expected, order, income in cases:
-            with self.subTest(expected=expected):
+            with self.subTest(expected=expected, order_type=order.get("type")):
                 order = {"orderId": 1, **order}
                 got = ec.resolve_close_source(None, "XUSDT", fills=[{"orderId": 1, "time": 2}],
                                               orders=[order], income=income)
                 self.assertEqual(got["source"], expected)
-        for source in ("copy_leader_request", "strategy_time_exit"):
-            ec.register_accepted_exit("XUSDT", source, {"orderId": source})
-            got = ec.resolve_close_source(None, "XUSDT",
-                                          fills=[{"orderId": source, "time": 2}],
-                                          orders=[{"orderId": source, "type": "MARKET"}], income=[])
+        owned_cases = (
+            ("bot_sl", {"orderId": "sl", "type": "STOP_MARKET"}),
+            ("final_tp", {"orderId": "tp", "type": "TAKE_PROFIT_MARKET"}),
+            ("copy_leader_request", {"orderId": "copy", "type": "MARKET"}),
+            ("strategy_time_exit", {"orderId": "time", "type": "MARKET"}),
+        )
+        for source, order in owned_cases:
+            ec.register_accepted_exit("XUSDT", source, order)
+            got = ec.resolve_close_source(
+                None, "XUSDT", fills=[{"orderId": order["orderId"], "time": 2}],
+                orders=[order], income=[]
+            )
             self.assertEqual(got["source"], source)
         # A negative realized PnL field alone must remain unknown.
         got = ec.resolve_close_source(None, "XUSDT",
@@ -164,6 +220,54 @@ class AttributionTests(unittest.TestCase):
         with mock.patch.object(trade_history, "HISTORY_FILE", path):
             self.assertTrue(trade_history.save_history(rows))
             self.assertEqual(trade_history.load_history(), rows)
+
+
+class ManualCloseTests(unittest.TestCase):
+    def test_closeall_tags_manual_source_and_preserves_pending_entries(self):
+        from telegram_commands import TelegramCommandHandler
+        class Exchange:
+            def __init__(self):
+                self.closed = []
+                self.deleted = []
+                self.cancel_all_orders = mock.Mock()
+            def _get(self, path, params=None, signed=False):
+                if path.endswith("positionRisk"):
+                    return [
+                        {"symbol": "XUSDT", "positionAmt": "2"},
+                        {"symbol": "YUSDT", "positionAmt": "-3"},
+                    ]
+                if path.endswith("openOrders"):
+                    symbol = (params or {}).get("symbol")
+                    return [
+                        {"symbol": symbol, "orderId": f"entry-{symbol}",
+                         "reduceOnly": False},
+                        {"symbol": symbol, "orderId": f"exit-{symbol}",
+                         "reduceOnly": True},
+                    ]
+                if path.endswith("openAlgoOrders"):
+                    return []
+                return []
+            def _delete(self, endpoint, params):
+                self.deleted.append((endpoint, params))
+            def place_market_order(self, symbol, side, qty, **kwargs):
+                self.closed.append((symbol, side, qty, kwargs))
+                return {"orderId": len(self.closed)}
+        state = {"protected_pending_order_coins": []}
+        handler = TelegramCommandHandler(
+            "token", "chat", state, threading.RLock(), [],
+            types.SimpleNamespace(),
+        )
+        exchange = Exchange()
+        handler._get_exchange = lambda: exchange
+        result = handler.handle("/closeall")
+        self.assertIn("Đã đóng 2 lệnh", result)
+        self.assertEqual([row[0] for row in exchange.closed], ["XUSDT", "YUSDT"])
+        self.assertTrue(all(row[3]["source"] == "manual" for row in exchange.closed))
+        exchange.cancel_all_orders.assert_not_called()
+        self.assertEqual(
+            {params["orderId"] for _, params in exchange.deleted},
+            {"exit-XUSDT", "exit-YUSDT"},
+        )
 
 
 if __name__ == "__main__":
