@@ -324,7 +324,7 @@ def reconcile_tp_only_exits(exchange, symbol, side, quantity, tp_price):
         algos = _orders_list(exchange._get("/fapi/v1/openAlgoOrders", signed=True))
 
         # Exchange fills and manual actions are outside the process lock. Re-read
-        # immediately before any cancellation and classify against the new size.
+        # before changing any exit and classify against the authoritative size.
         amount = _live_position_amount(exchange, symbol)
         if not _matching_position(amount, side):
             return {"ok": False, "flat": amount == 0,
@@ -354,15 +354,13 @@ def reconcile_tp_only_exits(exchange, symbol, side, quantity, tp_price):
                     keep = (endpoint, id_key, order)
                 elif order.get(id_key) is not None:
                     stale.append((endpoint, {"symbol": symbol, id_key: order.get(id_key)}))
-        for endpoint, params in stale:
-            exchange._delete(endpoint, params)
 
-        # Re-read immediately before deciding whether the retained TP is still
-        # exact or a replacement must be submitted.
+        # A confirmed exact TP protects the position while stale exits are
+        # removed. If replacement is needed, submit it before deleting anything.
         amount = _live_position_amount(exchange, symbol)
         if not _matching_position(amount, side):
             return {"ok": False, "flat": amount == 0,
-                    "placed": False, "cancelled": len(stale)}
+                    "placed": False, "cancelled": 0}
         current_qty = abs(amount)
         current_close_side = "SELL" if amount > 0 else "BUY"
         if keep is not None:
@@ -371,19 +369,45 @@ def reconcile_tp_only_exits(exchange, symbol, side, quantity, tp_price):
             if (_same_number(current_qty, live_qty)
                     and _same_number(kept_qty, current_qty)
                     and str(order.get("side") or "").upper() in ("", current_close_side)):
+                cancelled = 0
+                for stale_endpoint, params in stale:
+                    exchange._delete(stale_endpoint, params)
+                    cancelled += 1
                 return {"ok": True, "flat": False, "placed": False,
-                        "cancelled": len(stale), "order": order, "qty": current_qty}
-            exchange._delete(endpoint, {"symbol": symbol, id_key: order.get(id_key)})
-            stale.append((endpoint, {"symbol": symbol, id_key: order.get(id_key)}))
-            amount = _live_position_amount(exchange, symbol)
-            if not _matching_position(amount, side):
-                return {"ok": False, "flat": amount == 0,
-                        "placed": False, "cancelled": len(stale)}
-            current_qty = abs(amount)
-            current_close_side = "SELL" if amount > 0 else "BUY"
-        result = exchange.place_take_profit_order(
-            symbol, current_close_side, current_qty, tp_price, source="final_tp",
-            _policy_reconciled=True,
+                        "cancelled": cancelled, "order": order, "qty": current_qty}
+            if order.get(id_key) is not None:
+                stale.append((endpoint, {"symbol": symbol, id_key: order.get(id_key)}))
+
+        try:
+            result = exchange.place_take_profit_order(
+                symbol, current_close_side, current_qty, tp_price, source="final_tp",
+                _policy_reconciled=True,
+            )
+        except Exception as exc:
+            return {"ok": False, "flat": False, "placed": False,
+                    "cancelled": 0, "error": str(exc)[:160], "qty": current_qty}
+        status = str((result or {}).get("status", "")).upper() if isinstance(result, dict) else ""
+        accepted = isinstance(result, dict) and (
+            result.get("orderId") is not None
+            or result.get("algoId") is not None
+            or result.get("clientAlgoId")
+            or status in {"NEW", "PARTIALLY_FILLED", "FILLED"}
         )
+        if not accepted:
+            return {"ok": False, "flat": False, "placed": False,
+                    "cancelled": 0, "error": "final TP was not accepted",
+                    "qty": current_qty}
+
+        # Do not remove the old protection if the position changed while the
+        # replacement was being accepted. A later reconciliation will resize it.
+        amount = _live_position_amount(exchange, symbol)
+        if (not _matching_position(amount, side)
+                or not _same_number(abs(amount), current_qty)):
+            return {"ok": False, "flat": amount == 0, "placed": True,
+                    "cancelled": 0, "order": result, "qty": abs(amount)}
+        cancelled = 0
+        for endpoint, params in stale:
+            exchange._delete(endpoint, params)
+            cancelled += 1
         return {"ok": True, "flat": False, "placed": True,
-                "cancelled": len(stale), "order": result, "qty": current_qty}
+                "cancelled": cancelled, "order": result, "qty": current_qty}

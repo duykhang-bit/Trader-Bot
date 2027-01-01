@@ -498,6 +498,18 @@ def _get_live_open_positions(exchange) -> list:
     return [p for p in positions if abs(float(p.get("positionAmt", 0))) > 0]
 
 
+class TPOnlyProtectionError(RuntimeError):
+    """The entry filled, but its required final TP is not confirmed yet."""
+    def __init__(self, symbol: str, order, final_tp_price: float, detail: str = ""):
+        super().__init__(
+            f"TP-only entry {symbol} has no confirmed final TP"
+            + (f": {detail}" if detail else "")
+        )
+        self.symbol = symbol
+        self.order = order
+        self.final_tp_price = float(final_tp_price)
+
+
 def _place_entry_order_safely(exchange, symbol: str, side: str, quantity: float,
                               order_type: str = "MARKET",
                               price: float = 0.0, *,
@@ -602,8 +614,9 @@ def _place_entry_order_safely(exchange, symbol: str, side: str, quantity: float,
                             break
                         time.sleep(0.2)
                     if not protected or not protected.get("ok"):
-                        raise RuntimeError(
-                            f"TP-only entry {symbol} has no confirmed final TP"
+                        raise TPOnlyProtectionError(
+                            symbol, result, final_tp_price,
+                            (protected or {}).get("error", ""),
                         )
                     result = dict(result) if isinstance(result, dict) else {"accepted": True}
                     result["tp_only_protected"] = True
@@ -956,19 +969,45 @@ def _place_reserved_pump_order(exchange, prepared, symbol: str, quantity: float,
     if not prepared:
         return False
     client_order_id = _pump_client_order_id(prepared, order_type)
+    required_tp = final_tp_price or float(
+        (limit_metadata or {}).get("tp1_price") or 0
+    )
     result = None
     accepted = False
+    protection_pending = False
     try:
         result = _place_entry_order_safely(
             exchange, symbol, "SELL", quantity,
             order_type=order_type, price=price,
             client_order_id=client_order_id,
             post_only=(order_type == "LIMIT"),
-            final_tp_price=(final_tp_price or float(
-                (limit_metadata or {}).get("tp1_price") or 0
-            )),
+            final_tp_price=required_tp,
         )
         accepted = _order_was_accepted(result)
+    except TPOnlyProtectionError as protection_exc:
+        # Submission already returned before final-TP confirmation failed. Keep
+        # durable ownership and let startup/the managed monitor retry protection;
+        # do not report this entry as successfully protected to the producer.
+        result = (dict(protection_exc.order)
+                  if isinstance(protection_exc.order, dict) else {})
+        result.setdefault("origClientOrderId", client_order_id)
+        accepted = True
+        protection_pending = True
+        record = {
+            "symbol": symbol, "side": "SHORT",
+            "client_order_id": client_order_id,
+            "order_id": result.get("orderId"),
+            "qty": float(quantity), "sl": 0.0,
+            "tp": float(required_tp), "timestamp": time.time(),
+            "strategy": "pump_market_tp_only_retry",
+        }
+        with lock:
+            state.setdefault("pending_smart_orders", {})[client_order_id] = record
+        _persist_managed_entries()
+        logger.critical(
+            f"[PumpOrder] {symbol} filled without confirmed final TP; "
+            f"durable retry retained as {client_order_id}"
+        )
     except Exception as placement_exc:
         # Local post-only quote validation proves no request was submitted.
         if isinstance(placement_exc, ValueError) and "post-only" in str(placement_exc):
@@ -1021,6 +1060,8 @@ def _place_reserved_pump_order(exchange, prepared, symbol: str, quantity: float,
         placed=accepted,
         in_trade=(order_type == "MARKET"),
     )
+    if protection_pending:
+        return False
     return result if accepted else False
 
 

@@ -349,6 +349,11 @@ class GridCopyService:
                     margin_usdt, leverage, stop_pct=2.0, max_loss_usdt=None,
                     source=None, trailing=False, trail_limit_pct=DEFAULT_TRAIL_LIMIT_PCT):
         symbol = str(symbol or "").strip().upper()
+        from exit_controls import is_tp_only
+        if is_tp_only(symbol):
+            return {"ok": False, "error": (
+                f"{symbol} đang ở chế độ chỉ đóng bằng TP; Grid không tương thích"
+            )}
         try:
             lower, upper = float(lower), float(upper)
             grids = int(grids)

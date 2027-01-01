@@ -138,7 +138,11 @@ class ExitPolicyDashboardTests(unittest.TestCase):
                 web._state = {"_watchlist": []}
                 web._lock = threading.RLock()
                 web._config = types.SimpleNamespace(FIXED_COINS=[])
-                web._exchange = None
+                web._exchange = types.SimpleNamespace(
+                    _get=lambda path, params=None, signed=False: [
+                        {"symbol": "EXITUSDT", "positionAmt": "0"}
+                    ]
+                )
                 web.app.config["TESTING"] = True
                 client = web.app.test_client()
                 with client.session_transaction() as session:
@@ -160,6 +164,75 @@ class ExitPolicyDashboardTests(unittest.TestCase):
                     self.assertTrue(updated["ok"])
                     self.assertFalse(exit_controls.is_tp_only("EXITUSDT"))
                     self.assertIn("Normal bot exits", updated["warning"])
+            finally:
+                web._state, web._lock, web._config, web._exchange = (
+                    old_state, old_lock, old_config, old_exchange
+                )
+
+    def test_tp_only_add_fails_closed_and_duplicate_has_no_exchange_side_effect(self):
+        import exit_controls
+        import web_dashboard as web
+        with tempfile.TemporaryDirectory() as directory:
+            exit_controls.configure_store(os.path.join(directory, "exit.json"))
+            old_state, old_lock, old_config, old_exchange = (
+                web._state, web._lock, web._config, web._exchange
+            )
+            try:
+                web._state = {"_watchlist": []}
+                web._lock = threading.RLock()
+                web._config = types.SimpleNamespace(FIXED_COINS=[])
+                web._exchange = None
+                web.app.config["TESTING"] = True
+                client = web.app.test_client()
+                with client.session_transaction() as session:
+                    session["authenticated"] = True
+                unavailable = client.post("/api/coins/add", json={
+                    "symbol": "EXITUSDT", "tp_only_exit": True,
+                })
+                self.assertEqual(unavailable.status_code, 409)
+                self.assertFalse(unavailable.get_json()["ok"])
+                self.assertFalse(exit_controls.is_tp_only("EXITUSDT"))
+
+                exchange = mock.Mock()
+                web._exchange = exchange
+                web._state["_watchlist"] = ["EXITUSDT"]
+                duplicate = client.post("/api/coins/add", json={
+                    "symbol": "EXITUSDT", "tp_only_exit": True,
+                })
+                self.assertFalse(duplicate.get_json()["ok"])
+                exchange._get.assert_not_called()
+                exchange._delete.assert_not_called()
+                exchange.place_take_profit_order.assert_not_called()
+            finally:
+                web._state, web._lock, web._config, web._exchange = (
+                    old_state, old_lock, old_config, old_exchange
+                )
+
+    def test_web_quick_trade_rejects_tp_only_before_exchange_calls(self):
+        import exit_controls
+        import web_dashboard as web
+        with tempfile.TemporaryDirectory() as directory:
+            exit_controls.configure_store(os.path.join(directory, "exit.json"))
+            exit_controls.set_tp_only_exit("QUICKUSDT", True)
+            old_state, old_lock, old_config, old_exchange = (
+                web._state, web._lock, web._config, web._exchange
+            )
+            try:
+                web._state = {"_watchlist": ["QUICKUSDT"]}
+                web._lock = threading.RLock()
+                web._config = types.SimpleNamespace()
+                web._exchange = mock.Mock()
+                web.app.config["TESTING"] = True
+                client = web.app.test_client()
+                with client.session_transaction() as session:
+                    session["authenticated"] = True
+                response = client.post("/api/quick_trade", json={
+                    "symbol": "QUICKUSDT", "side": "LONG",
+                })
+                self.assertEqual(response.status_code, 409)
+                self.assertFalse(response.get_json()["ok"])
+                web._exchange.get_ticker_price.assert_not_called()
+                web._exchange.place_market_order.assert_not_called()
             finally:
                 web._state, web._lock, web._config, web._exchange = (
                     old_state, old_lock, old_config, old_exchange

@@ -1760,7 +1760,8 @@ def _orders_payload(value):
 def _prepare_tp_only_activation(symbol):
     """Reconcile a live position before persisting TP-only policy."""
     if _exchange is None:
-        return {"ok": True, "flat": True, "placed": False, "cancelled": 0}
+        return {"ok": False, "flat": False, "placed": False, "cancelled": 0,
+                "error": "Exchange state is unavailable; retry when connected"}
     positions = _exchange._get(
         "/fapi/v2/positionRisk", {"symbol": symbol}, signed=True
     )
@@ -1824,6 +1825,10 @@ def api_add_coin():
     tp_only = data.get("tp_only_exit", False)
     if not isinstance(tp_only, bool):
         return jsonify({"ok": False, "msg": "tp_only_exit must be boolean"}), 400
+    # Reject duplicates before any exchange query, cancellation, or replacement.
+    with _lock:
+        if symbol in _state.get("_watchlist", []):
+            return jsonify({"ok": False, "msg": f"{symbol} already in watchlist"})
     if tp_only:
         try:
             reconciled = _prepare_tp_only_activation(symbol)
@@ -1941,6 +1946,12 @@ def api_quick_trade():
         return jsonify({"ok": False, "msg": "Thiếu symbol hoặc side"})
     if not symbol.endswith("USDT"):
         symbol += "USDT"
+    from exit_controls import is_tp_only
+    if is_tp_only(symbol):
+        return jsonify({
+            "ok": False,
+            "msg": f"{symbol} is TP-only; Quick Trade cannot guarantee its final TP",
+        }), 409
     if _exchange is None:
         return jsonify({"ok": False, "msg": "Exchange not connected"})
     try:

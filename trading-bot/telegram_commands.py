@@ -454,6 +454,10 @@ class TelegramCommandHandler:
             try:
                 symbol = parts[1].upper()
                 if not symbol.endswith("USDT"): symbol += "USDT"
+                from exit_controls import is_tp_only
+                if is_tp_only(symbol):
+                    return (f"❌ {symbol} đang ở chế độ chỉ đóng bằng TP; "
+                            "Grid không tương thích")
                 lower  = float(parts[2])
                 upper  = float(parts[3])
                 grids  = int(parts[4])
@@ -993,6 +997,13 @@ class TelegramCommandHandler:
     def _quick_trade_now(self, symbol: str, side: str):
         """Vào lệnh NGAY market order — không phân tích."""
         try:
+            from exit_controls import is_tp_only
+            if is_tp_only(symbol):
+                self.send(
+                    f"❌ {symbol} đang ở chế độ chỉ đóng bằng TP; "
+                    "Quick Trade không đảm bảo được TP cuối"
+                )
+                return
             exchange = self._get_exchange()
             if not exchange:
                 self.send("❌ Exchange không kết nối")

@@ -64,6 +64,11 @@ class GridBot:
         và lệnh SELL trên giá hiện tại
         """
         logger.info(f"Setting up grid for {self.symbol} @ ${current_price:.4f}")
+        from exit_controls import is_tp_only
+        if is_tp_only(self.symbol):
+            raise ValueError(
+                f"{self.symbol} is TP-only; grid orders can close or reverse its position"
+            )
 
         buy_prices  = [p for p in self.grid_prices if p < current_price]
         sell_prices = [p for p in self.grid_prices if p > current_price]

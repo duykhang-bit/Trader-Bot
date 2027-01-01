@@ -147,7 +147,7 @@ class ReconciliationTests(unittest.TestCase):
     def test_partial_fill_before_placement_resizes_final_tp(self):
         class Fake:
             def __init__(self):
-                self.position_reads = iter((3, 3, 2))
+                self.position_reads = iter((3, 3, 2, 2))
                 self.deleted = []
                 self.placed = []
             def _get(self, path, params=None, signed=False):
@@ -168,6 +168,75 @@ class ReconciliationTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["qty"], 2)
         self.assertEqual(exchange.placed[0][0][2], 2)
+
+    def test_replacement_failure_preserves_every_existing_exit(self):
+        class Fake:
+            def __init__(self):
+                self.deleted = []
+            def _get(self, path, params=None, signed=False):
+                if path.endswith("positionRisk"):
+                    return [{"symbol": "XUSDT", "positionAmt": "3"}]
+                if path.endswith("openOrders"):
+                    return [{
+                        "symbol": "XUSDT", "orderId": 2,
+                        "type": "STOP_MARKET", "reduceOnly": True,
+                    }]
+                return {"orders": [{
+                    "symbol": "XUSDT", "algoId": 3,
+                    "orderType": "TAKE_PROFIT_MARKET",
+                    "triggerPrice": "110", "quantity": "1",
+                    "side": "SELL", "reduceOnly": True,
+                }]}
+            def _delete(self, endpoint, params):
+                self.deleted.append((endpoint, params))
+            def place_take_profit_order(self, *args, **kwargs):
+                raise RuntimeError("Binance rejected replacement")
+        exchange = Fake()
+        result = ec.reconcile_tp_only_exits(exchange, "XUSDT", "LONG", 3, 120)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["cancelled"], 0)
+        self.assertEqual(exchange.deleted, [])
+
+
+class IncompatibleEntryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        ec.configure_store(os.path.join(self.tmp.name, "state.json"))
+        ec.set_tp_only_exit("XUSDT", True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_telegram_quick_trade_and_classic_grid_reject_before_order(self):
+        from grid_strategy import GridBot
+        from telegram_commands import TelegramCommandHandler
+
+        quick = types.SimpleNamespace(
+            send=mock.Mock(),
+            _get_exchange=mock.Mock(side_effect=AssertionError("exchange touched")),
+        )
+        TelegramCommandHandler._quick_trade_now(quick, "XUSDT", "LONG")
+        quick._get_exchange.assert_not_called()
+        self.assertIn("chỉ đóng bằng TP", quick.send.call_args.args[0])
+
+        exchange = mock.Mock()
+        notifier = types.SimpleNamespace(
+            telegram=types.SimpleNamespace(send=mock.Mock())
+        )
+        grid = GridBot("XUSDT", 90, 110, 10, 100, exchange, notifier)
+        with self.assertRaisesRegex(ValueError, "TP-only"):
+            grid.setup(100)
+        exchange._post.assert_not_called()
+
+    def test_grid_copy_rejects_tp_only_before_service_or_exchange_state(self):
+        from grid_copy import GridCopyService
+        service = GridCopyService.__new__(GridCopyService)
+        result = service._start_grid(
+            symbol="XUSDT", lower=90, upper=110, grids=20,
+            margin_usdt=20, leverage=5,
+        )
+        self.assertFalse(result["ok"])
+        self.assertIn("chỉ đóng bằng TP", result["error"])
 
 
 class AttributionTests(unittest.TestCase):

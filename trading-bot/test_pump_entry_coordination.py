@@ -194,6 +194,7 @@ class PumpExchangeIntegrationTests(unittest.TestCase):
         with self.bot.lock:
             self.bot.state["pump_limit_orders"] = {}
             self.bot.state["pump_trade_symbols"] = set()
+            self.bot.state["pending_smart_orders"] = {}
 
     def _prepared(self, symbol="AAAUSDT"):
         coordinator = self.bot._pump_entry_coordinator
@@ -222,6 +223,64 @@ class PumpExchangeIntegrationTests(unittest.TestCase):
             self.assertFalse(self.bot._order_was_accepted({}))
         finally:
             exit_controls.set_tp_only_exit("COPYUSDT", False)
+
+    def test_tp_only_market_fill_with_tp_failure_stays_owned_for_retry(self):
+        import exit_controls
+        bot = self.bot
+
+        class Exchange:
+            def __init__(fake):
+                fake.position = 0.0
+                fake.market_calls = 0
+            def _get(fake, endpoint, params=None, signed=False, **kwargs):
+                if endpoint == "/fapi/v2/positionRisk":
+                    return [{"symbol": "AAAUSDT", "positionAmt": str(fake.position)}]
+                if endpoint in ("/fapi/v1/openOrders", "/fapi/v1/openAlgoOrders"):
+                    return []
+                raise AssertionError(endpoint)
+            def place_market_order(fake, symbol, side, qty, **kwargs):
+                fake.market_calls += 1
+                fake.position = -float(qty)
+                return {
+                    "orderId": 41, "status": "FILLED", "executedQty": str(qty),
+                    "clientOrderId": kwargs.get("client_order_id"),
+                }
+            def place_take_profit_order(fake, *args, **kwargs):
+                raise RuntimeError("TP rejected")
+
+        prepared = self._prepared()
+        exchange = Exchange()
+        exit_controls.set_tp_only_exit("AAAUSDT", True)
+        try:
+            with mock.patch.object(bot, "_persist_managed_entries") as persist:
+                result = bot._place_reserved_pump_order(
+                    exchange, prepared, "AAAUSDT", 1,
+                    order_type="MARKET", final_tp_price=90,
+                )
+                self.assertFalse(result)
+                self.assertEqual(exchange.market_calls, 1)
+                self.assertEqual(
+                    bot._pump_entry_coordinator.snapshot("AAAUSDT"),
+                    PumpEntryState.IN_TRADE,
+                )
+                key, owned = next(iter(bot.state["pending_smart_orders"].items()))
+                self.assertEqual(owned["strategy"], "pump_market_tp_only_retry")
+                self.assertEqual(owned["tp"], 90)
+                self.assertEqual(owned["order_id"], 41)
+                persist.assert_called_once()
+
+                exchange.place_take_profit_order = mock.Mock(
+                    return_value={"algoId": 99, "status": "NEW"}
+                )
+                protected = bot._protect_managed_fill(
+                    exchange, _Notifier(), key, owned,
+                    {"status": "FILLED", "executedQty": "1"},
+                )
+                self.assertTrue(protected)
+                self.assertNotIn(key, bot.state["pending_smart_orders"])
+                self.assertEqual(persist.call_count, 2)
+        finally:
+            exit_controls.set_tp_only_exit("AAAUSDT", False)
 
     def test_post_only_sell_rounds_up_and_remains_above_fresh_bid(self):
         from exchange import BinanceFutures
