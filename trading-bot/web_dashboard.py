@@ -1762,6 +1762,13 @@ def _prepare_tp_only_activation(symbol):
     if _exchange is None:
         return {"ok": False, "flat": False, "placed": False, "cancelled": 0,
                 "error": "Exchange state is unavailable; retry when connected"}
+    with _lock:
+        classic_grid = symbol in _state.get("grids", {})
+    if classic_grid:
+        return {
+            "ok": False, "flat": False, "placed": False, "cancelled": 0,
+            "error": "Active classic Grid is incompatible with TP-only mode",
+        }
     positions = _exchange._get(
         "/fapi/v2/positionRisk", {"symbol": symbol}, signed=True
     )

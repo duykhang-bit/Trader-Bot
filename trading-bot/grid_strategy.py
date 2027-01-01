@@ -58,6 +58,27 @@ class GridBot:
             qty = round(min_notional / price * 1.05, 3)  # +5% buffer
         return max(qty, 0.001)
 
+    def _submit_limit(self, side: str, price: float, qty: float,
+                      *, include_reduce_only=False):
+        """Serialize classic-grid submits with TP-only policy changes."""
+        from exit_controls import is_tp_only, symbol_close_lock
+        with symbol_close_lock(self.symbol):
+            if is_tp_only(self.symbol):
+                raise ValueError(
+                    f"{self.symbol} is TP-only; grid orders can close or reverse its position"
+                )
+            params = {
+                "symbol": self.symbol,
+                "side": side,
+                "type": "LIMIT",
+                "price": round(price, 4),
+                "quantity": qty,
+                "timeInForce": "GTC",
+            }
+            if include_reduce_only:
+                params["reduceOnly"] = "false"
+            return self.exchange._post("/fapi/v1/order", params)
+
     def setup(self, current_price: float):
         """
         Khởi tạo grid: đặt lệnh BUY dưới giá hiện tại
@@ -77,16 +98,11 @@ class GridBot:
         for price in buy_prices[-5:]:  # Chỉ đặt 5 lệnh gần nhất
             qty = self._calc_qty(price)
             try:
-                order = self.exchange._post("/fapi/v1/order", {
-                    "symbol": self.symbol,
-                    "side": "BUY",
-                    "type": "LIMIT",
-                    "price": round(price, 4),
-                    "quantity": qty,
-                    "timeInForce": "GTC"
-                })
+                order = self._submit_limit("BUY", price, qty)
                 self.active_orders[price] = order.get("orderId")
                 logger.info(f"Grid BUY @ ${price:.4f} qty={qty}")
+            except ValueError:
+                raise
             except Exception as e:
                 logger.error(f"Grid BUY order failed @ {price}: {e}")
 
@@ -94,17 +110,13 @@ class GridBot:
         for price in sell_prices[:5]:  # Chỉ đặt 5 lệnh gần nhất
             qty = self._calc_qty(price)
             try:
-                order = self.exchange._post("/fapi/v1/order", {
-                    "symbol": self.symbol,
-                    "side": "SELL",
-                    "type": "LIMIT",
-                    "price": round(price, 4),
-                    "quantity": qty,
-                    "timeInForce": "GTC",
-                    "reduceOnly": "false"
-                })
+                order = self._submit_limit(
+                    "SELL", price, qty, include_reduce_only=True
+                )
                 self.active_orders[price] = order.get("orderId")
                 logger.info(f"Grid SELL @ ${price:.4f} qty={qty}")
+            except ValueError:
+                raise
             except Exception as e:
                 logger.error(f"Grid SELL order failed @ {price}: {e}")
 
@@ -153,14 +165,7 @@ class GridBot:
                 qty = self._calc_qty(sell_price)
                 profit_per_grid = (sell_price - filled_price) * qty
                 try:
-                    order = self.exchange._post("/fapi/v1/order", {
-                        "symbol": self.symbol,
-                        "side": "SELL",
-                        "type": "LIMIT",
-                        "price": round(sell_price, 4),
-                        "quantity": qty,
-                        "timeInForce": "GTC"
-                    })
+                    order = self._submit_limit("SELL", sell_price, qty)
                     self.active_orders[sell_price] = order.get("orderId")
                     logger.info(f"Grid: BUY filled @ {filled_price:.4f} → SELL @ {sell_price:.4f} (profit ~${profit_per_grid:.4f})")
                 except Exception as e:
@@ -173,14 +178,7 @@ class GridBot:
                 profit_per_grid = (filled_price - buy_price) * qty
                 self.total_profit += profit_per_grid
                 try:
-                    order = self.exchange._post("/fapi/v1/order", {
-                        "symbol": self.symbol,
-                        "side": "BUY",
-                        "type": "LIMIT",
-                        "price": round(buy_price, 4),
-                        "quantity": qty,
-                        "timeInForce": "GTC"
-                    })
+                    order = self._submit_limit("BUY", buy_price, qty)
                     self.active_orders[buy_price] = order.get("orderId")
                     logger.info(f"Grid: SELL filled @ {filled_price:.4f} → BUY @ {buy_price:.4f} (profit ~${profit_per_grid:.4f})")
 

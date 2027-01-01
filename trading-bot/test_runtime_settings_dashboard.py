@@ -472,6 +472,159 @@ class ExitPolicyDashboardTests(unittest.TestCase):
                     old_state, old_lock, old_exchange
                 )
 
+    def test_classic_grid_setup_serializes_with_tp_only_activation(self):
+        import exit_controls
+        import web_dashboard as web
+        from grid_strategy import GridBot
+
+        entered_submit = threading.Event()
+        release_submit = threading.Event()
+
+        class Exchange:
+            def __init__(self):
+                self.orders = []
+            def _post(self, path, params):
+                if not self.orders:
+                    entered_submit.set()
+                    self.assert_released()
+                order = dict(params, orderId=len(self.orders) + 1)
+                self.orders.append(order)
+                return order
+            def assert_released(self):
+                if not release_submit.wait(2):
+                    raise AssertionError("submit was not released")
+            def _get(self, path, params=None, signed=False):
+                if path.endswith("positionRisk"):
+                    return [{"symbol": "GRIDUSDT", "positionAmt": "0"}]
+                if path.endswith("openOrders"):
+                    return list(self.orders)
+                if path.endswith("openAlgoOrders"):
+                    return []
+                raise AssertionError(path)
+
+        with tempfile.TemporaryDirectory() as directory:
+            exit_controls.configure_store(os.path.join(directory, "exit.json"))
+            old_state, old_lock, old_exchange = web._state, web._lock, web._exchange
+            exchange = Exchange()
+            notifier = types.SimpleNamespace(
+                telegram=types.SimpleNamespace(send=mock.Mock())
+            )
+            grid = GridBot("GRIDUSDT", 90, 110, 10, 100, exchange, notifier)
+            setup_errors, activation = [], []
+            activation_done = threading.Event()
+            try:
+                web._state = {"_watchlist": ["GRIDUSDT"], "trade_log": [], "grids": {}}
+                web._lock = threading.RLock()
+                web._exchange = exchange
+                setup_thread = threading.Thread(
+                    target=lambda: self._capture_error(setup_errors, grid.setup, 100)
+                )
+                setup_thread.start()
+                self.assertTrue(entered_submit.wait(2))
+                activation_thread = threading.Thread(target=lambda: (
+                    activation.append(web._apply_tp_only_policy("GRIDUSDT", True)),
+                    activation_done.set(),
+                ))
+                activation_thread.start()
+                self.assertFalse(activation_done.wait(0.1))
+                release_submit.set()
+                setup_thread.join(2)
+                activation_thread.join(2)
+                self.assertFalse(setup_thread.is_alive())
+                self.assertFalse(activation_thread.is_alive())
+                self.assertEqual(setup_errors, [])
+                self.assertEqual(len(exchange.orders), 10)
+                self.assertIsNone(activation[0][0])
+                self.assertIn("pending", activation[0][1]["error"].lower())
+                self.assertFalse(exit_controls.is_tp_only("GRIDUSDT"))
+            finally:
+                release_submit.set()
+                web._state, web._lock, web._exchange = (
+                    old_state, old_lock, old_exchange
+                )
+
+    def test_classic_grid_replacement_serializes_with_tp_only_activation(self):
+        import exit_controls
+        import web_dashboard as web
+        from grid_strategy import GridBot
+
+        entered_submit = threading.Event()
+        release_submit = threading.Event()
+
+        class Exchange:
+            def __init__(self):
+                self.orders = []
+            def get_ticker_price(self, symbol):
+                return 95
+            def _post(self, path, params):
+                entered_submit.set()
+                if not release_submit.wait(2):
+                    raise AssertionError("replacement was not released")
+                order = dict(params, orderId=1)
+                self.orders.append(order)
+                return order
+            def _get(self, path, params=None, signed=False):
+                if path.endswith("positionRisk"):
+                    return [{"symbol": "GRIDUSDT", "positionAmt": "0"}]
+                if path.endswith("openOrders"):
+                    return list(self.orders)
+                if path.endswith("openAlgoOrders"):
+                    return []
+                raise AssertionError(path)
+
+        with tempfile.TemporaryDirectory() as directory:
+            exit_controls.configure_store(os.path.join(directory, "exit.json"))
+            old_state, old_lock, old_exchange = web._state, web._lock, web._exchange
+            exchange = Exchange()
+            notifier = types.SimpleNamespace(
+                telegram=types.SimpleNamespace(send=mock.Mock())
+            )
+            grid = GridBot("GRIDUSDT", 90, 110, 10, 100, exchange, notifier)
+            replacement_errors, activation = [], []
+            activation_done = threading.Event()
+            try:
+                web._state = {
+                    "_watchlist": ["GRIDUSDT"], "trade_log": [],
+                    "grids": {"GRIDUSDT": grid},
+                }
+                web._lock = threading.RLock()
+                web._exchange = exchange
+                replacement_thread = threading.Thread(
+                    target=lambda: self._capture_error(
+                        replacement_errors, grid._on_order_filled, 90
+                    )
+                )
+                replacement_thread.start()
+                self.assertTrue(entered_submit.wait(2))
+                activation_thread = threading.Thread(target=lambda: (
+                    activation.append(web._apply_tp_only_policy("GRIDUSDT", True)),
+                    activation_done.set(),
+                ))
+                activation_thread.start()
+                self.assertFalse(activation_done.wait(0.1))
+                release_submit.set()
+                replacement_thread.join(2)
+                activation_thread.join(2)
+                self.assertFalse(replacement_thread.is_alive())
+                self.assertFalse(activation_thread.is_alive())
+                self.assertEqual(replacement_errors, [])
+                self.assertEqual(len(exchange.orders), 1)
+                self.assertIsNone(activation[0][0])
+                self.assertIn("classic Grid", activation[0][1]["error"])
+                self.assertFalse(exit_controls.is_tp_only("GRIDUSDT"))
+            finally:
+                release_submit.set()
+                web._state, web._lock, web._exchange = (
+                    old_state, old_lock, old_exchange
+                )
+
+    @staticmethod
+    def _capture_error(errors, callback, *args):
+        try:
+            callback(*args)
+        except Exception as exc:
+            errors.append(exc)
+
     def test_enable_while_flat_cleans_conditional_exits_from_both_apis(self):
         import exit_controls
         import web_dashboard as web
