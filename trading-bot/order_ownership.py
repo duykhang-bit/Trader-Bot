@@ -33,18 +33,22 @@ def _valid(record: Any) -> bool:
 
 
 def load_records() -> dict[str, dict]:
-    """Load only complete records; malformed files fail closed as empty."""
+    """Load complete ownership state; reject an existing invalid sidecar."""
     with _LOCK:
         try:
             with open(_PATH, "r", encoding="utf-8") as handle:
                 raw = json.load(handle)
         except FileNotFoundError:
             return {}
-        except Exception:
-            return {}
         if not isinstance(raw, dict):
-            return {}
-        return {str(key): dict(value) for key, value in raw.items() if _valid(value)}
+            raise ValueError("managed entry ownership must be an object")
+        invalid = [str(key) for key, value in raw.items() if not _valid(value)]
+        if invalid:
+            raise ValueError(
+                "managed entry ownership contains invalid records: "
+                + ", ".join(invalid)
+            )
+        return {str(key): dict(value) for key, value in raw.items()}
 
 
 def save_records(records: dict[str, dict]) -> None:

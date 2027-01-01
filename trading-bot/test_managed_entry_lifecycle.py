@@ -85,7 +85,7 @@ class ManagedEntryLifecycleTests(unittest.TestCase):
             side_effect=lambda records: self.saved.append(dict(records)),
         )
         self.sleep_patch = patch.object(bot.time, "sleep", return_value=None)
-        self.save_patch.start()
+        self.save_mock = self.save_patch.start()
         self.sleep_patch.start()
         with bot.lock:
             bot.state["pending_smart_orders"] = {"scan_owned123": dict(self.record)}
@@ -197,6 +197,69 @@ class ManagedEntryLifecycleTests(unittest.TestCase):
             self.assertTrue(owned["tp_only"])
         finally:
             exit_controls.set_tp_only_exit("AAAUSDT", False)
+            with bot.lock:
+                bot.state["_exchange"] = old_exchange
+                bot.state["pending_smart_orders"] = {}
+
+    def test_accepted_limit_persist_failure_retains_owned_order_without_resubmit(self):
+        bot = self.bot
+        exchange = ManagedExchange(position=0.0, order_status="NEW", executed=0.0)
+        attempts = []
+        def persist(records):
+            attempts.append({key: dict(value) for key, value in records.items()})
+            if len(attempts) == 2:
+                raise OSError("disk full after exchange acceptance")
+        self.save_mock.side_effect = persist
+        with bot.lock:
+            old_exchange = bot.state.get("_exchange")
+            bot.state["_exchange"] = None
+            bot.state["pending_smart_orders"] = {}
+        try:
+            result = bot._submit_managed_limit(
+                exchange, "AAAUSDT", "BUY", 1.0, 100.0,
+                95.0, 110.0, "telegram_confirmed_trade",
+                prefix=bot.TELEGRAM_CLIENT_PREFIX,
+            )
+            self.assertEqual(result["orderId"], 92)
+            self.assertEqual(len(exchange.limit_calls), 1)
+            self.assertEqual(exchange.market_calls, [])
+            key, owned = next(iter(bot.state["pending_smart_orders"].items()))
+            self.assertTrue(key.startswith(bot.TELEGRAM_CLIENT_PREFIX))
+            self.assertEqual(owned["order_id"], 92)
+            self.assertEqual(len(attempts), 2)
+            self.assertIsNone(next(iter(attempts[0].values()))["order_id"])
+        finally:
+            with bot.lock:
+                bot.state["_exchange"] = old_exchange
+                bot.state["pending_smart_orders"] = {}
+
+    def test_partially_filled_terminal_limit_never_falls_back_to_market(self):
+        bot = self.bot
+        class Exchange(ManagedExchange):
+            def place_limit_order(self, symbol, side, qty, price, **kwargs):
+                self.limit_calls.append((symbol, side, qty, price, kwargs))
+                return {
+                    "status": "CANCELED", "orderId": 93,
+                    "executedQty": "0.4", "price": str(price),
+                    "clientOrderId": kwargs.get("client_order_id", ""),
+                }
+        exchange = Exchange(position=0.0, order_status="CANCELED", executed=0.4)
+        with bot.lock:
+            old_exchange = bot.state.get("_exchange")
+            bot.state["_exchange"] = None
+            bot.state["pending_smart_orders"] = {}
+        try:
+            result = bot._submit_managed_limit(
+                exchange, "AAAUSDT", "BUY", 1.0, 100.0,
+                95.0, 110.0, "telegram_confirmed_trade",
+                prefix=bot.TELEGRAM_CLIENT_PREFIX,
+            )
+            self.assertEqual(result["status"], "CANCELED")
+            self.assertEqual(result["executedQty"], "0.4")
+            self.assertEqual(len(exchange.limit_calls), 1)
+            self.assertEqual(exchange.market_calls, [])
+            self.assertEqual(len(bot.state["pending_smart_orders"]), 1)
+        finally:
             with bot.lock:
                 bot.state["_exchange"] = old_exchange
                 bot.state["pending_smart_orders"] = {}

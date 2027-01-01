@@ -285,34 +285,38 @@ class BinanceFutures:
                 Dùng ``True`` cho mọi close path để dữ liệu quantity cũ không
                 thể vô tình đảo SHORT thành LONG (hoặc ngược lại).
         """
+        from contextlib import nullcontext
         from exit_controls import (
             make_client_id, register_accepted_exit, require_authorized_exit,
+            symbol_close_lock,
         )
-        if reduce_only:
-            require_authorized_exit(symbol, source)
-            if not client_order_id:
-                client_order_id = make_client_id(source)
-        # Convert to int if whole number (Binance rejects "113295.0" for some coins)
-        if quantity == int(quantity):
-            quantity = int(quantity)
-        params = {
-            "symbol": symbol,
-            "side": side,
-            "type": "MARKET",
-            "quantity": quantity,
-        }
-        if reduce_only:
-            params["reduceOnly"] = "true"
-        if client_order_id:
-            params["newClientOrderId"] = client_order_id
-        result = self._post("/fapi/v1/order", params)
-        if reduce_only:
-            register_accepted_exit(
-                symbol, source, result, reason=reason, client_id=client_order_id
-            )
-        tag = " reduce-only" if reduce_only else ""
-        logger.info(f"Market{tag} order placed: {side} {quantity} {symbol} @ market")
-        return result
+        policy_lock = symbol_close_lock(symbol) if reduce_only else nullcontext()
+        with policy_lock:
+            if reduce_only:
+                require_authorized_exit(symbol, source)
+                if not client_order_id:
+                    client_order_id = make_client_id(source)
+            # Convert to int if whole number (Binance rejects "113295.0" for some coins)
+            if quantity == int(quantity):
+                quantity = int(quantity)
+            params = {
+                "symbol": symbol,
+                "side": side,
+                "type": "MARKET",
+                "quantity": quantity,
+            }
+            if reduce_only:
+                params["reduceOnly"] = "true"
+            if client_order_id:
+                params["newClientOrderId"] = client_order_id
+            result = self._post("/fapi/v1/order", params)
+            if reduce_only:
+                register_accepted_exit(
+                    symbol, source, result, reason=reason, client_id=client_order_id
+                )
+            tag = " reduce-only" if reduce_only else ""
+            logger.info(f"Market{tag} order placed: {side} {quantity} {symbol} @ market")
+            return result
 
     def _round_price(self, price: float, symbol: str = "", *, round_up: bool = False) -> float:
         """Round to the symbol tick; ``round_up`` is safe for SELL maker orders."""
@@ -409,47 +413,49 @@ class BinanceFutures:
         """SL — dùng Algo Conditional Order API, fallback sang order thường."""
         from exit_controls import (
             authorize_bot_exit, make_client_id, register_accepted_exit,
+            symbol_close_lock,
         )
-        if not authorize_bot_exit(symbol, source, conditional_kind="stop_loss"):
-            logger.info("TP-only policy skipped SL for %s (source=%s)", symbol, source)
-            return {}
-        client_id = make_client_id(source)
-        price = self._round_price(stop_price, symbol)
-        if quantity == int(quantity):
-            quantity = int(quantity)
-        try:
-            result = self._post("/fapi/v1/algoOrder", {
-                "symbol": symbol, "side": side,
-                "algotype": "CONDITIONAL",
-                "type": "STOP_MARKET",
-                "triggerPrice": str(price),
-                "quantity": str(quantity),
-                "reduceOnly": "true",
-                "workingType": "MARK_PRICE",
-                "clientAlgoId": client_id,
-            })
-            register_accepted_exit(
-                symbol, source, result, reason=reason, client_id=client_id
-            )
-            logger.info(f"SL placed (algo): {side} {symbol} qty={quantity} @ {price}")
-            return result
-        except Exception as e:
-            logger.debug(f"SL algo failed for {symbol}: {e} — fallback to regular order")
-            result = self._post("/fapi/v1/order", {
-                "symbol": symbol, "side": side,
-                "type": "STOP_MARKET",
-                "stopPrice": str(price),
-                "quantity": str(quantity),
-                "reduceOnly": "true",
-                "workingType": "MARK_PRICE",
-                "timeInForce": "GTC",
-                "newClientOrderId": client_id,
-            })
-            register_accepted_exit(
-                symbol, source, result, reason=reason, client_id=client_id
-            )
-            logger.info(f"SL placed (regular): {side} {symbol} qty={quantity} @ {price}")
-            return result
+        with symbol_close_lock(symbol):
+            if not authorize_bot_exit(symbol, source, conditional_kind="stop_loss"):
+                logger.info("TP-only policy skipped SL for %s (source=%s)", symbol, source)
+                return {}
+            client_id = make_client_id(source)
+            price = self._round_price(stop_price, symbol)
+            if quantity == int(quantity):
+                quantity = int(quantity)
+            try:
+                result = self._post("/fapi/v1/algoOrder", {
+                    "symbol": symbol, "side": side,
+                    "algotype": "CONDITIONAL",
+                    "type": "STOP_MARKET",
+                    "triggerPrice": str(price),
+                    "quantity": str(quantity),
+                    "reduceOnly": "true",
+                    "workingType": "MARK_PRICE",
+                    "clientAlgoId": client_id,
+                })
+                register_accepted_exit(
+                    symbol, source, result, reason=reason, client_id=client_id
+                )
+                logger.info(f"SL placed (algo): {side} {symbol} qty={quantity} @ {price}")
+                return result
+            except Exception as e:
+                logger.debug(f"SL algo failed for {symbol}: {e} — fallback to regular order")
+                result = self._post("/fapi/v1/order", {
+                    "symbol": symbol, "side": side,
+                    "type": "STOP_MARKET",
+                    "stopPrice": str(price),
+                    "quantity": str(quantity),
+                    "reduceOnly": "true",
+                    "workingType": "MARK_PRICE",
+                    "timeInForce": "GTC",
+                    "newClientOrderId": client_id,
+                })
+                register_accepted_exit(
+                    symbol, source, result, reason=reason, client_id=client_id
+                )
+                logger.info(f"SL placed (regular): {side} {symbol} qty={quantity} @ {price}")
+                return result
 
     def place_take_profit_order(self, symbol: str, side: str, quantity: float,
                                 stop_price: float, *, source: str = "final_tp",

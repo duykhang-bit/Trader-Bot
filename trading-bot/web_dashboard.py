@@ -1816,6 +1816,16 @@ def _prepare_tp_only_activation(symbol):
     )
 
 
+def _apply_tp_only_policy(symbol, enabled):
+    """Serialize reconciliation and durable policy publication per symbol."""
+    from exit_controls import set_tp_only_exit, symbol_close_lock
+    with symbol_close_lock(symbol):
+        reconciled = _prepare_tp_only_activation(symbol) if enabled else None
+        if enabled and not reconciled.get("ok"):
+            return None, reconciled
+        return set_tp_only_exit(symbol, enabled), reconciled
+
+
 @app.route("/api/coins/add", methods=["POST"])
 def api_add_coin():
     """Add coin to watchlist + save to config.py."""
@@ -1830,17 +1840,18 @@ def api_add_coin():
     with _lock:
         if symbol in _state.get("_watchlist", []):
             return jsonify({"ok": False, "msg": f"{symbol} already in watchlist"})
-    if tp_only:
-        try:
-            reconciled = _prepare_tp_only_activation(symbol)
-        except Exception as exc:
-            reconciled = {"ok": False, "error": str(exc)[:160]}
-        if not reconciled.get("ok"):
-            return jsonify({
-                "ok": False,
-                "msg": reconciled.get("error") or "Final TP reconciliation failed",
-                "reconciled": reconciled,
-            }), 409
+    try:
+        policy, reconciled = _apply_tp_only_policy(symbol, tp_only)
+    except Exception as exc:
+        logger.warning(f"[ExitControls] add activation {symbol}: {exc}")
+        reconciled = {"ok": False, "error": str(exc)[:160]}
+        policy = None
+    if policy is None:
+        return jsonify({
+            "ok": False,
+            "msg": reconciled.get("error") or "Final TP reconciliation failed",
+            "reconciled": reconciled,
+        }), 409
 
     with _lock:
         wl = _state.get("_watchlist", [])
@@ -1860,10 +1871,8 @@ def api_add_coin():
     except Exception:
         pass
 
-    # Save watchlist and persist only explicit TP-only overrides.
+    # Save the watchlist after the exit policy is durable.
     _save_coins_to_config(wl)
-    from exit_controls import set_tp_only_exit
-    set_tp_only_exit(symbol, tp_only)
 
     logger.info(f"Coin added: {symbol} tp_only_exit={tp_only}")
     return jsonify({"ok": True, "msg": f"Added {symbol}",
@@ -1883,22 +1892,20 @@ def api_coin_exit_policy():
     with _lock:
         if symbol not in _state.get("_watchlist", []):
             return jsonify({"ok": False, "msg": f"{symbol} not in watchlist"}), 404
-    from exit_controls import get_policy, set_tp_only_exit
+    from exit_controls import get_policy
     previous = get_policy(symbol)
-    reconciled = None
-    if enabled:
-        try:
-            reconciled = _prepare_tp_only_activation(symbol)
-        except Exception as exc:
-            logger.warning(f"[ExitControls] activation {symbol}: {exc}")
-            reconciled = {"ok": False, "error": str(exc)[:160]}
-        if not reconciled.get("ok"):
-            return jsonify({
-                "ok": False, "symbol": symbol, **previous,
-                "msg": reconciled.get("error") or "Final TP reconciliation failed",
-                "reconciled": reconciled,
-            }), 409
-    policy = set_tp_only_exit(symbol, enabled)
+    try:
+        policy, reconciled = _apply_tp_only_policy(symbol, enabled)
+    except Exception as exc:
+        logger.warning(f"[ExitControls] activation {symbol}: {exc}")
+        policy = None
+        reconciled = {"ok": False, "error": str(exc)[:160]}
+    if policy is None:
+        return jsonify({
+            "ok": False, "symbol": symbol, **previous,
+            "msg": reconciled.get("error") or "Final TP reconciliation failed",
+            "reconciled": reconciled,
+        }), 409
     warning = (
         "TP-only: bot SL, liquidation protection, max-loss, strategy exits, "
         "partial TP, trailing and profit protection are disabled. Manual and "

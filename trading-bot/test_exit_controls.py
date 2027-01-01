@@ -30,6 +30,14 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(ec.is_tp_only("ADAUSDT"))
         self.assertEqual(ec.ExitControlStore(self.path).policies(), {})
 
+    def test_policy_persistence_failure_rolls_back_runtime_state(self):
+        with mock.patch.object(
+            ec._store, "_persist_locked", side_effect=OSError("disk full")
+        ):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                ec.set_tp_only_exit("ADAUSDT", True)
+        self.assertFalse(ec.is_tp_only("ADAUSDT"))
+
     def test_existing_corrupt_or_invalid_policy_state_fails_closed(self):
         invalid_states = (
             "{not-json",
@@ -160,6 +168,33 @@ class ReconciliationTests(unittest.TestCase):
         self.assertTrue(result["flat"])
         self.assertEqual(exchange.deleted, [])
         exchange.place_take_profit_order.assert_not_called()
+
+    def test_flat_cleanup_rejects_position_opened_during_cancellation(self):
+        class Fake:
+            def __init__(self):
+                self.position_reads = iter((0, 0, 0, 1))
+                self.deleted = []
+            def _get(self, path, params=None, signed=False):
+                if path.endswith("positionRisk"):
+                    amount = next(self.position_reads)
+                    return [{"symbol": "XUSDT", "positionAmt": str(amount)}]
+                if path.endswith("openOrders"):
+                    return [{
+                        "symbol": "XUSDT", "orderId": 2,
+                        "type": "STOP_MARKET", "reduceOnly": True,
+                    }]
+                return []
+            def _delete(self, endpoint, params):
+                self.deleted.append((endpoint, params))
+        exchange = Fake()
+        result = ec.reconcile_flat_tp_only_exits(exchange, "XUSDT")
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["flat"])
+        self.assertEqual(result["cancelled"], 1)
+        self.assertIn("position opened", result["error"])
+        self.assertEqual(exchange.deleted, [
+            ("/fapi/v1/order", {"symbol": "XUSDT", "orderId": 2}),
+        ])
 
     def test_partial_fill_before_placement_resizes_final_tp(self):
         class Fake:
@@ -353,6 +388,24 @@ class IncompatibleEntryTests(unittest.TestCase):
         managed_market.assert_not_called()
         exchange.place_limit_order.assert_not_called()
         exchange.place_take_profit_order.assert_not_called()
+
+    def test_telegram_ambiguous_limit_error_never_falls_back_to_market(self):
+        tracker = types.SimpleNamespace(
+            is_connected=lambda: True,
+            get_strongest_liq_below=lambda *args, **kwargs: 99,
+            get_strongest_liq_above=lambda *args, **kwargs: 110,
+        )
+        handler, exchange, managed_limit, managed_market = self._telegram_handler(
+            tracker=tracker
+        )
+        managed_limit.side_effect = RuntimeError("accepted outcome ambiguous")
+        self._run_telegram_callback(handler)
+        managed_limit.assert_called_once()
+        managed_market.assert_not_called()
+        exchange.place_market_order.assert_not_called()
+        messages = [call.args[0] for call in handler.send.call_args_list]
+        self.assertFalse(any("MANUAL" in message for message in messages))
+        self.assertTrue(any("Lỗi đặt lệnh" in message for message in messages))
 
     def test_telegram_confirmed_tp_failure_never_reports_success(self):
         handler, exchange, managed_limit, managed_market = self._telegram_handler()

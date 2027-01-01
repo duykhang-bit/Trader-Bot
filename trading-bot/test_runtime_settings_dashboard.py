@@ -290,6 +290,78 @@ class ExitPolicyDashboardTests(unittest.TestCase):
                     old_state, old_lock, old_exchange
                 )
 
+    def test_activation_publishes_policy_before_automated_stop_can_resume(self):
+        import exit_controls
+        import web_dashboard as web
+        from exchange import BinanceFutures
+        with tempfile.TemporaryDirectory() as directory:
+            exit_controls.configure_store(os.path.join(directory, "exit.json"))
+            exchange = BinanceFutures.__new__(BinanceFutures)
+            exchange._tick_cache = {"LOCKUSDT": 0.1}
+            exchange._post = mock.Mock(return_value={"algoId": 99})
+            def get_state(path, params=None, signed=False):
+                if path.endswith("positionRisk"):
+                    return [{"symbol": "LOCKUSDT", "positionAmt": "2"}]
+                if path.endswith("openOrders"):
+                    return []
+                if path.endswith("openAlgoOrders"):
+                    return {"orders": [{
+                        "symbol": "LOCKUSDT", "algoId": 7,
+                        "orderType": "TAKE_PROFIT_MARKET",
+                        "triggerPrice": "120", "quantity": "2",
+                        "side": "SELL", "reduceOnly": True,
+                    }]}
+                raise AssertionError(path)
+            exchange._get = get_state
+            old_state, old_lock, old_exchange = web._state, web._lock, web._exchange
+            entered_persist = threading.Event()
+            release_persist = threading.Event()
+            stop_done = threading.Event()
+            activation = []
+            stop_result = []
+            original_persist = exit_controls._store._persist_locked
+            def blocked_persist():
+                entered_persist.set()
+                self.assertTrue(release_persist.wait(2))
+                original_persist()
+            try:
+                web._state = {"_watchlist": ["LOCKUSDT"], "trade_log": []}
+                web._lock = threading.RLock()
+                web._exchange = exchange
+                with mock.patch.object(
+                    exit_controls._store, "_persist_locked",
+                    side_effect=blocked_persist,
+                ):
+                    activation_thread = threading.Thread(
+                        target=lambda: activation.append(
+                            web._apply_tp_only_policy("LOCKUSDT", True)
+                        )
+                    )
+                    activation_thread.start()
+                    self.assertTrue(entered_persist.wait(2))
+                    def place_stop():
+                        stop_result.append(exchange.place_stop_loss_order(
+                            "LOCKUSDT", "SELL", 2, 90,
+                        ))
+                        stop_done.set()
+                    stop_thread = threading.Thread(target=place_stop)
+                    stop_thread.start()
+                    self.assertFalse(stop_done.wait(0.1))
+                    exchange._post.assert_not_called()
+                    release_persist.set()
+                    activation_thread.join(2)
+                    stop_thread.join(2)
+                self.assertFalse(activation_thread.is_alive())
+                self.assertFalse(stop_thread.is_alive())
+                self.assertTrue(activation[0][0]["tp_only_exit"])
+                self.assertEqual(stop_result, [{}])
+                exchange._post.assert_not_called()
+            finally:
+                release_persist.set()
+                web._state, web._lock, web._exchange = (
+                    old_state, old_lock, old_exchange
+                )
+
     def test_enable_while_flat_cleans_conditional_exits_from_both_apis(self):
         import exit_controls
         import web_dashboard as web

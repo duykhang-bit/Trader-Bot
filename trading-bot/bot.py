@@ -721,7 +721,16 @@ def _submit_managed_limit(exchange, symbol: str, side: str, quantity: float,
                 "clientOrderId": client_id,
                 "price": price,
             }
-    if not result:
+    status = str((result or {}).get("status", "")).upper() if isinstance(result, dict) else ""
+    definitively_unfilled = status == "REJECTED"
+    if status in {"CANCELED", "EXPIRED"} and isinstance(result, dict):
+        executed = result.get("executedQty")
+        if executed is not None:
+            try:
+                definitively_unfilled = float(executed) == 0
+            except (TypeError, ValueError):
+                pass
+    if not result or definitively_unfilled:
         _remove_managed_entry(client_id)
         return False
     with lock:
@@ -729,7 +738,16 @@ def _submit_managed_limit(exchange, symbol: str, side: str, quantity: float,
         if owned is not None:
             owned["order_id"] = result.get("orderId")
             owned["price"] = float(result.get("price", 0) or price)
-    _persist_managed_entries()
+    try:
+        _persist_managed_entries()
+    except Exception as exc:
+        # The pre-submit intent is already durable by client ID. Once Binance
+        # accepted the LIMIT, an order-id update failure must not trigger a
+        # second MARKET entry; startup can still reconcile by client ID.
+        logger.critical(
+            f"[ManagedEntry] accepted LIMIT ownership update failed; "
+            f"retaining {client_id}: {exc}"
+        )
     result = dict(result)
     result.setdefault("clientOrderId", client_id)
     return result

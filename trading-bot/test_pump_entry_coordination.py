@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -296,6 +297,27 @@ class PumpExchangeIntegrationTests(unittest.TestCase):
                 self.assertEqual(order_ownership.load_records(), {})
         finally:
             exit_controls.set_tp_only_exit("AAAUSDT", False)
+
+    def test_tp_only_pump_ownership_corruption_fails_restart_closed(self):
+        import order_ownership
+        record = {
+            "symbol": "AAAUSDT", "side": "SHORT",
+            "client_order_id": "pump_market_owned", "order_id": 41,
+            "qty": 1.0, "sl": 0, "tp": 90.0,
+            "timestamp": 100.0, "strategy": "pump_market_tp_only_retry",
+            "tp_only": True,
+        }
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            order_ownership, "_PATH", os.path.join(directory, "managed.json")
+        ):
+            with open(order_ownership.path(), "w", encoding="utf-8") as handle:
+                handle.write("{not-json")
+            with self.assertRaises(json.JSONDecodeError):
+                order_ownership.load_records()
+            with open(order_ownership.path(), "w", encoding="utf-8") as handle:
+                json.dump({"valid": record, "invalid": {"symbol": "AAAUSDT"}}, handle)
+            with self.assertRaisesRegex(ValueError, "invalid"):
+                order_ownership.load_records()
 
     def test_post_only_sell_rounds_up_and_remains_above_fresh_bid(self):
         from exchange import BinanceFutures

@@ -1583,16 +1583,14 @@ class TelegramCommandHandler:
                     raise RuntimeError("TP-only managed entry service is unavailable")
                 strategy = "telegram_confirmed_trade"
                 if order_type == "LIMIT":
-                    try:
-                        result = managed_limit(
-                            exchange, symbol, order_side, qty, entry_price,
-                            final_sl, final_tp, strategy,
-                        )
-                        if not result:
-                            raise RuntimeError("TP-only LIMIT entry was not accepted")
+                    result = managed_limit(
+                        exchange, symbol, order_side, qty, entry_price,
+                        final_sl, final_tp, strategy,
+                    )
+                    if result:
                         placed_type = "LIMIT"
-                    except Exception as limit_exc:
-                        logger.error(f"Managed LIMIT failed → MARKET: {limit_exc}")
+                    else:
+                        logger.error("Managed LIMIT was not submitted → MARKET")
                         result = managed_market(
                             exchange, symbol, order_side, qty,
                             final_sl, final_tp, strategy,

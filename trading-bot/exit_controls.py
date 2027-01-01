@@ -128,11 +128,19 @@ class ExitControlStore:
             raise ValueError("tp_only_exit must be boolean")
         symbol = normalize_symbol(symbol)
         with self._lock:
+            previous = self._data["policies"].get(symbol)
             if enabled:
                 self._data["policies"][symbol] = {"tp_only_exit": True}
             else:
                 self._data["policies"].pop(symbol, None)
-            self._persist_locked()
+            try:
+                self._persist_locked()
+            except Exception:
+                if previous is None:
+                    self._data["policies"].pop(symbol, None)
+                else:
+                    self._data["policies"][symbol] = previous
+                raise
         return self.policy(symbol)
 
     def register(self, symbol, source, result=None, reason="", client_id=""):
@@ -338,8 +346,20 @@ def reconcile_flat_tp_only_exits(exchange, symbol):
         stale = list(_conditional_reduce_only_orders(symbol, regular, algos))
         cancelled = 0
         for endpoint, id_key, order in stale:
+            if _live_position_amount(exchange, symbol) != 0:
+                return {
+                    "ok": False, "flat": False, "placed": False,
+                    "cancelled": cancelled,
+                    "error": "position opened during flat exit cleanup",
+                }
             exchange._delete(endpoint, {"symbol": symbol, id_key: order[id_key]})
             cancelled += 1
+        if _live_position_amount(exchange, symbol) != 0:
+            return {
+                "ok": False, "flat": False, "placed": False,
+                "cancelled": cancelled,
+                "error": "position opened during flat exit cleanup",
+            }
         return {"ok": True, "flat": True, "placed": False,
                 "cancelled": cancelled}
 
