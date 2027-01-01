@@ -629,6 +629,7 @@ PUMP_MARKET_CLIENT_PREFIX = "pump_market_"
 AUTO_LIQ_ZONE_CLIENT_PREFIX = "alqz_"
 SCANNER_CLIENT_PREFIX = "scan_"
 SPLIT_LIQ_CLIENT_PREFIX = "splitliq_"
+TELEGRAM_CLIENT_PREFIX = "telemanual_"
 _PUMP_ACTIVE_STATUSES = {"NEW", "PARTIALLY_FILLED", "FILLED"}
 _PUMP_TERMINAL_STATUSES = {"CANCELED", "EXPIRED", "REJECTED"}
 
@@ -732,6 +733,67 @@ def _submit_managed_limit(exchange, symbol: str, side: str, quantity: float,
     result = dict(result)
     result.setdefault("clientOrderId", client_id)
     return result
+
+
+def _submit_tp_only_managed_market(exchange, symbol: str, side: str,
+                                   quantity: float, sl: float, tp: float,
+                                   strategy: str):
+    """Persist a TP-only market entry until its final TP is confirmed."""
+    from exit_controls import is_tp_only
+    if not is_tp_only(symbol):
+        raise ValueError("managed TP-only market entry requires TP-only policy")
+    ts = time.time()
+    client_id = _managed_client_id(TELEGRAM_CLIENT_PREFIX, symbol, strategy, ts)
+    direction = "LONG" if side == "BUY" else "SHORT"
+    record = {
+        "symbol": symbol, "side": direction, "client_order_id": client_id,
+        "order_id": None, "qty": float(quantity), "sl": float(sl),
+        "tp": float(tp), "timestamp": ts, "strategy": strategy,
+        "tp_only": True,
+    }
+    with lock:
+        state.setdefault("pending_smart_orders", {})[client_id] = record
+    _persist_managed_entries()
+    try:
+        result = _place_entry_order_safely(
+            exchange, symbol, side, quantity, order_type="MARKET",
+            client_order_id=client_id, final_tp_price=tp,
+        )
+    except TPOnlyProtectionError as exc:
+        accepted = dict(exc.order) if isinstance(exc.order, dict) else {}
+        with lock:
+            owned = state.setdefault("pending_smart_orders", {}).get(client_id)
+            if owned is not None:
+                owned["order_id"] = accepted.get("orderId")
+        _persist_managed_entries()
+        raise
+    except Exception as placement_exc:
+        try:
+            accepted = exchange._get(
+                "/fapi/v1/order",
+                {"symbol": symbol, "origClientOrderId": client_id}, signed=True,
+            )
+        except Exception as reconcile_exc:
+            if _binance_order_absent(reconcile_exc):
+                _remove_managed_entry(client_id)
+            raise placement_exc
+        with lock:
+            owned = state.setdefault("pending_smart_orders", {}).get(client_id)
+            if owned is not None:
+                owned["order_id"] = accepted.get("orderId")
+        _persist_managed_entries()
+        raise placement_exc
+    if not result:
+        _remove_managed_entry(client_id)
+        return False
+    _remove_managed_entry(client_id)
+    return result
+
+
+# Runtime-only callbacks let Telegram use the managed boundary without a
+# circular module import.
+state["_submit_managed_limit"] = _submit_managed_limit
+state["_submit_tp_only_managed_market"] = _submit_tp_only_managed_market
 
 
 def _managed_order_params(info: dict) -> dict:
@@ -895,7 +957,9 @@ def _reconcile_managed_entries_on_startup(exchange, notifier) -> int:
 
 def _is_managed_entry_order(order: dict) -> bool:
     client_id = str(order.get("clientOrderId") or order.get("origClientOrderId") or "")
-    return client_id.startswith((SCANNER_CLIENT_PREFIX, SPLIT_LIQ_CLIENT_PREFIX))
+    return client_id.startswith((
+        SCANNER_CLIENT_PREFIX, SPLIT_LIQ_CLIENT_PREFIX, TELEGRAM_CLIENT_PREFIX,
+    ))
 
 
 def _is_auto_liq_zone_order(order: dict) -> bool:
@@ -999,7 +1063,7 @@ def _place_reserved_pump_order(exchange, prepared, symbol: str, quantity: float,
             "order_id": result.get("orderId"),
             "qty": float(quantity), "sl": 0.0,
             "tp": float(required_tp), "timestamp": time.time(),
-            "strategy": "pump_market_tp_only_retry",
+            "strategy": "pump_market_tp_only_retry", "tp_only": True,
         }
         with lock:
             state.setdefault("pending_smart_orders", {})[client_order_id] = record

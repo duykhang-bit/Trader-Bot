@@ -290,6 +290,59 @@ class ExitPolicyDashboardTests(unittest.TestCase):
                     old_state, old_lock, old_exchange
                 )
 
+    def test_enable_while_flat_cleans_conditional_exits_from_both_apis(self):
+        import exit_controls
+        import web_dashboard as web
+
+        class Exchange:
+            def __init__(self):
+                self.deleted = []
+            def _get(self, path, params=None, signed=False):
+                if path.endswith("positionRisk"):
+                    return [{"symbol": "FLATUSDT", "positionAmt": "0"}]
+                if path.endswith("openOrders"):
+                    return [
+                        {"symbol": "FLATUSDT", "orderId": 1,
+                         "type": "LIMIT", "reduceOnly": False},
+                        {"symbol": "FLATUSDT", "orderId": 2,
+                         "type": "STOP_MARKET", "reduceOnly": True},
+                    ]
+                if path.endswith("openAlgoOrders"):
+                    return {"orders": [
+                        {"symbol": "FLATUSDT", "algoId": 3,
+                         "orderType": "TRAILING_STOP_MARKET", "reduceOnly": True},
+                        {"symbol": "OTHERUSDT", "algoId": 4,
+                         "orderType": "TAKE_PROFIT_MARKET", "reduceOnly": True},
+                    ]}
+                raise AssertionError(path)
+            def _delete(self, endpoint, params):
+                self.deleted.append((endpoint, params))
+
+        with tempfile.TemporaryDirectory() as directory:
+            exit_controls.configure_store(os.path.join(directory, "exit.json"))
+            old_state, old_lock, old_exchange = web._state, web._lock, web._exchange
+            try:
+                web._state = {"_watchlist": ["FLATUSDT"], "trade_log": []}
+                web._lock = threading.RLock()
+                web._exchange = Exchange()
+                web.app.config["TESTING"] = True
+                client = web.app.test_client()
+                with client.session_transaction() as session:
+                    session["authenticated"] = True
+                response = client.post("/api/coins/exit-policy", json={
+                    "symbol": "FLATUSDT", "tp_only_exit": True,
+                })
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(exit_controls.is_tp_only("FLATUSDT"))
+                self.assertEqual(web._exchange.deleted, [
+                    ("/fapi/v1/order", {"symbol": "FLATUSDT", "orderId": 2}),
+                    ("/fapi/v1/algoOrder", {"symbol": "FLATUSDT", "algoId": 3}),
+                ])
+            finally:
+                web._state, web._lock, web._exchange = (
+                    old_state, old_lock, old_exchange
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

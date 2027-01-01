@@ -30,6 +30,23 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(ec.is_tp_only("ADAUSDT"))
         self.assertEqual(ec.ExitControlStore(self.path).policies(), {})
 
+    def test_existing_corrupt_or_invalid_policy_state_fails_closed(self):
+        invalid_states = (
+            "{not-json",
+            json.dumps({
+                "version": 1,
+                "policies": {"XUSDT": {"tp_only_exit": "yes"}},
+                "accepted_exits": [],
+            }),
+        )
+        for index, payload in enumerate(invalid_states):
+            path = os.path.join(self.tmp.name, f"invalid-{index}.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            with self.subTest(index=index):
+                with self.assertRaises((ValueError, json.JSONDecodeError)):
+                    ec.ExitControlStore(path)
+
     def test_tp_only_blocks_every_early_exit_but_allows_final_tp_and_manual(self):
         ec.set_tp_only_exit("XUSDT", True)
         blocked = [
@@ -197,6 +214,44 @@ class ReconciliationTests(unittest.TestCase):
         self.assertEqual(result["cancelled"], 0)
         self.assertEqual(exchange.deleted, [])
 
+    def test_flat_after_replacement_acceptance_cancels_only_replacement(self):
+        self._assert_replacement_race_cleanup(0)
+
+    def test_partial_fill_after_replacement_acceptance_cancels_only_replacement(self):
+        self._assert_replacement_race_cleanup(2)
+
+    def _assert_replacement_race_cleanup(self, final_amount):
+        class Fake:
+            def __init__(self):
+                self.position_reads = iter((3, 3, 3, final_amount))
+                self.deleted = []
+            def _get(self, path, params=None, signed=False):
+                if path.endswith("positionRisk"):
+                    amount = next(self.position_reads)
+                    return [{"symbol": "XUSDT", "positionAmt": str(amount)}]
+                if path.endswith("openOrders"):
+                    return [{
+                        "symbol": "XUSDT", "orderId": 2,
+                        "type": "STOP_MARKET", "reduceOnly": True,
+                    }]
+                return {"orders": [{
+                    "symbol": "XUSDT", "algoId": 3,
+                    "orderType": "TAKE_PROFIT_MARKET",
+                    "triggerPrice": "110", "quantity": "1",
+                    "side": "SELL", "reduceOnly": True,
+                }]}
+            def _delete(self, endpoint, params):
+                self.deleted.append((endpoint, params))
+            def place_take_profit_order(self, *args, **kwargs):
+                return {"algoId": 9, "status": "NEW"}
+        exchange = Fake()
+        result = ec.reconcile_tp_only_exits(exchange, "XUSDT", "LONG", 3, 120)
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["replacement_cancelled"])
+        self.assertEqual(exchange.deleted, [
+            ("/fapi/v1/algoOrder", {"symbol": "XUSDT", "algoId": 9}),
+        ])
+
 
 class IncompatibleEntryTests(unittest.TestCase):
     def setUp(self):
@@ -237,6 +292,77 @@ class IncompatibleEntryTests(unittest.TestCase):
         )
         self.assertFalse(result["ok"])
         self.assertIn("chỉ đóng bằng TP", result["error"])
+
+    def _telegram_handler(self, *, tracker=None):
+        from telegram_commands import TelegramCommandHandler
+        managed_limit = mock.Mock(return_value={"status": "NEW", "orderId": 11})
+        managed_market = mock.Mock(return_value={
+            "status": "FILLED", "orderId": 12, "price": 100,
+            "tp_only_protected": True,
+        })
+        state = {
+            "liq_tracker": tracker,
+            "_submit_managed_limit": managed_limit,
+            "_submit_tp_only_managed_market": managed_market,
+        }
+        handler = TelegramCommandHandler(
+            "token", "chat", state, threading.RLock(), [],
+            types.SimpleNamespace(LEVERAGE=5, MAX_ORDER_USDT=10),
+        )
+        exchange = types.SimpleNamespace(
+            set_leverage=mock.Mock(return_value=5),
+            get_ticker_price=mock.Mock(return_value=100),
+            get_klines=mock.Mock(side_effect=RuntimeError("use ATR fallback")),
+            place_limit_order=mock.Mock(), place_market_order=mock.Mock(),
+            place_stop_loss_order=mock.Mock(), place_take_profit_order=mock.Mock(),
+        )
+        handler._get_exchange = mock.Mock(return_value=exchange)
+        handler.send = mock.Mock()
+        return handler, exchange, managed_limit, managed_market
+
+    def _run_telegram_callback(self, handler):
+        entry = {
+            "entry_price": 100, "current_price": 100, "sl": 95, "tp": 110,
+            "use_limit": False, "method": "test", "confluence_score": 2,
+        }
+        with mock.patch("smart_entry.find_optimal_entry", return_value=entry), \
+                mock.patch("qty_utils.calc_qty_precise", return_value=(1.0, {})), \
+                mock.patch("telegram_commands.time.sleep", return_value=None):
+            handler._execute_trade_from_callback("LONG", 95, 110, "XUSDT")
+
+    def test_telegram_confirmed_market_uses_managed_final_tp_boundary(self):
+        handler, exchange, managed_limit, managed_market = self._telegram_handler()
+        self._run_telegram_callback(handler)
+        managed_market.assert_called_once()
+        managed_limit.assert_not_called()
+        exchange.place_market_order.assert_not_called()
+        self.assertTrue(any("MANUAL" in call.args[0] for call in handler.send.call_args_list))
+
+    def test_telegram_confirmed_limit_is_durably_managed_until_fill(self):
+        tracker = types.SimpleNamespace(
+            is_connected=lambda: True,
+            get_strongest_liq_below=lambda *args, **kwargs: 99,
+            get_strongest_liq_above=lambda *args, **kwargs: 110,
+        )
+        handler, exchange, managed_limit, managed_market = self._telegram_handler(
+            tracker=tracker
+        )
+        self._run_telegram_callback(handler)
+        managed_limit.assert_called_once()
+        self.assertEqual(managed_limit.call_args.args[7], "telegram_confirmed_trade")
+        managed_market.assert_not_called()
+        exchange.place_limit_order.assert_not_called()
+        exchange.place_take_profit_order.assert_not_called()
+
+    def test_telegram_confirmed_tp_failure_never_reports_success(self):
+        handler, exchange, managed_limit, managed_market = self._telegram_handler()
+        managed_market.side_effect = RuntimeError("final TP rejected")
+        self._run_telegram_callback(handler)
+        managed_market.assert_called_once()
+        exchange.place_market_order.assert_not_called()
+        messages = [call.args[0] for call in handler.send.call_args_list]
+        self.assertFalse(any("MANUAL" in message for message in messages))
+        self.assertTrue(any("Lỗi đặt lệnh" in message for message in messages))
 
 
 class AttributionTests(unittest.TestCase):

@@ -83,21 +83,23 @@ class ExitControlStore:
         try:
             with open(self.path, "r", encoding="utf-8") as handle:
                 saved = json.load(handle)
-            if isinstance(saved, dict):
-                policies = saved.get("policies", {})
-                exits = saved.get("accepted_exits", [])
-                if isinstance(policies, dict):
-                    self._data["policies"] = {
-                        normalize_symbol(key): {"tp_only_exit": True}
-                        for key, value in policies.items()
-                        if isinstance(value, dict) and value.get("tp_only_exit") is True
-                    }
-                if isinstance(exits, list):
-                    self._data["accepted_exits"] = [x for x in exits if isinstance(x, dict)][-1000:]
         except FileNotFoundError:
-            pass
-        except Exception as exc:
-            logger.warning("[ExitControls] load failed: %s", exc)
+            return
+        if not isinstance(saved, dict) or saved.get("version") != 1:
+            raise ValueError("invalid exit control state schema")
+        policies = saved.get("policies")
+        exits = saved.get("accepted_exits")
+        if not isinstance(policies, dict) or not isinstance(exits, list):
+            raise ValueError("invalid exit control state schema")
+        normalized = {}
+        for key, value in policies.items():
+            if not isinstance(value, dict) or value.get("tp_only_exit") is not True:
+                raise ValueError("invalid exit control policy")
+            normalized[normalize_symbol(key)] = {"tp_only_exit": True}
+        if any(not isinstance(record, dict) for record in exits):
+            raise ValueError("invalid accepted exit record")
+        self._data["policies"] = normalized
+        self._data["accepted_exits"] = [dict(record) for record in exits[-1000:]]
 
     def _persist_locked(self):
         directory = os.path.dirname(self.path)
@@ -305,6 +307,59 @@ def _live_position_amount(exchange, symbol):
     return float((position or {}).get("positionAmt") or 0)
 def _matching_position(amount, side):
     return (amount > 0 and side == "LONG") or (amount < 0 and side == "SHORT")
+
+
+def _conditional_reduce_only_orders(symbol, regular, algos):
+    for endpoint, rows, id_key in (
+        ("/fapi/v1/order", regular, "orderId"),
+        ("/fapi/v1/algoOrder", algos, "algoId"),
+    ):
+        for order in rows:
+            if order.get("symbol") != symbol or not _reduce_only(order):
+                continue
+            order_type = str(order.get("type") or order.get("orderType") or "").upper()
+            if (any(token in order_type for token in ("STOP", "TAKE_PROFIT", "TRAILING"))
+                    and order.get(id_key) is not None):
+                yield endpoint, id_key, order
+
+
+def reconcile_flat_tp_only_exits(exchange, symbol):
+    """Remove stale conditional exits only while a symbol remains flat."""
+    symbol = normalize_symbol(symbol)
+    with symbol_close_lock(symbol):
+        if _live_position_amount(exchange, symbol) != 0:
+            return {"ok": False, "flat": False, "placed": False, "cancelled": 0}
+        regular = _orders_list(exchange._get(
+            "/fapi/v1/openOrders", {"symbol": symbol}, signed=True
+        ))
+        algos = _orders_list(exchange._get("/fapi/v1/openAlgoOrders", signed=True))
+        if _live_position_amount(exchange, symbol) != 0:
+            return {"ok": False, "flat": False, "placed": False, "cancelled": 0}
+        stale = list(_conditional_reduce_only_orders(symbol, regular, algos))
+        cancelled = 0
+        for endpoint, id_key, order in stale:
+            exchange._delete(endpoint, {"symbol": symbol, id_key: order[id_key]})
+            cancelled += 1
+        return {"ok": True, "flat": True, "placed": False,
+                "cancelled": cancelled}
+
+
+def _accepted_cancel_target(symbol, result):
+    if result.get("algoId") is not None:
+        return "/fapi/v1/algoOrder", {"symbol": symbol, "algoId": result["algoId"]}
+    if result.get("clientAlgoId"):
+        return "/fapi/v1/algoOrder", {
+            "symbol": symbol, "clientAlgoId": result["clientAlgoId"],
+        }
+    if result.get("orderId") is not None:
+        return "/fapi/v1/order", {"symbol": symbol, "orderId": result["orderId"]}
+    if result.get("clientOrderId"):
+        return "/fapi/v1/order", {
+            "symbol": symbol, "origClientOrderId": result["clientOrderId"],
+        }
+    return None
+
+
 def reconcile_tp_only_exits(exchange, symbol, side, quantity, tp_price):
     """Keep one exact full-quantity final TP across exchange-side races."""
     symbol = normalize_symbol(symbol)
@@ -398,13 +453,25 @@ def reconcile_tp_only_exits(exchange, symbol, side, quantity, tp_price):
                     "cancelled": 0, "error": "final TP was not accepted",
                     "qty": current_qty}
 
-        # Do not remove the old protection if the position changed while the
-        # replacement was being accepted. A later reconciliation will resize it.
+        # If the position changed while Binance accepted the replacement, cancel
+        # that exact old-quantity TP and preserve every pre-existing exit.
         amount = _live_position_amount(exchange, symbol)
         if (not _matching_position(amount, side)
                 or not _same_number(abs(amount), current_qty)):
+            cancel_target = _accepted_cancel_target(symbol, result)
+            if cancel_target is None:
+                return {"ok": False, "flat": amount == 0, "placed": True,
+                        "cancelled": 0, "order": result, "qty": abs(amount),
+                        "error": "accepted replacement has no cancellable identity"}
+            try:
+                exchange._delete(*cancel_target)
+            except Exception as exc:
+                return {"ok": False, "flat": amount == 0, "placed": True,
+                        "cancelled": 0, "order": result, "qty": abs(amount),
+                        "error": f"replacement cancellation failed: {str(exc)[:120]}"}
             return {"ok": False, "flat": amount == 0, "placed": True,
-                    "cancelled": 0, "order": result, "qty": abs(amount)}
+                    "cancelled": 0, "replacement_cancelled": True,
+                    "order": result, "qty": abs(amount)}
         cancelled = 0
         for endpoint, params in stale:
             exchange._delete(endpoint, params)

@@ -1470,6 +1470,8 @@ class TelegramCommandHandler:
             if not exchange:
                 self.send("❌ Không kết nối được exchange")
                 return
+            from exit_controls import is_tp_only
+            tp_only = is_tp_only(symbol)
 
             lev      = getattr(self.config, "LEVERAGE", 10)
             max_usdt = getattr(self.config, "MAX_ORDER_USDT", 15)
@@ -1574,7 +1576,41 @@ class TelegramCommandHandler:
             close_side = "SELL" if signal == "LONG" else "BUY"
             order_side  = "BUY"  if signal == "LONG" else "SELL"
 
-            if order_type == "LIMIT":
+            if tp_only:
+                managed_limit = self.state.get("_submit_managed_limit")
+                managed_market = self.state.get("_submit_tp_only_managed_market")
+                if not callable(managed_limit) or not callable(managed_market):
+                    raise RuntimeError("TP-only managed entry service is unavailable")
+                strategy = "telegram_confirmed_trade"
+                if order_type == "LIMIT":
+                    try:
+                        result = managed_limit(
+                            exchange, symbol, order_side, qty, entry_price,
+                            final_sl, final_tp, strategy,
+                        )
+                        if not result:
+                            raise RuntimeError("TP-only LIMIT entry was not accepted")
+                        placed_type = "LIMIT"
+                    except Exception as limit_exc:
+                        logger.error(f"Managed LIMIT failed → MARKET: {limit_exc}")
+                        result = managed_market(
+                            exchange, symbol, order_side, qty,
+                            final_sl, final_tp, strategy,
+                        )
+                        if not result:
+                            raise RuntimeError("TP-only MARKET entry was not accepted")
+                        entry_price = exchange.get_ticker_price(symbol)
+                        placed_type = "MARKET"
+                else:
+                    result = managed_market(
+                        exchange, symbol, order_side, qty,
+                        final_sl, final_tp, strategy,
+                    )
+                    if not result:
+                        raise RuntimeError("TP-only MARKET entry was not accepted")
+                    entry_price = result.get("price") or exchange.get_ticker_price(symbol)
+                    placed_type = "MARKET"
+            elif order_type == "LIMIT":
                 try:
                     exchange.place_limit_order(symbol, order_side, qty, entry_price)
                     placed_type = "LIMIT"
@@ -1591,8 +1627,9 @@ class TelegramCommandHandler:
 
             import time as _time
             _time.sleep(1)
-            # Chỉ đặt SL/TP khi LIMIT order (place_smart_order đã tự đặt cho MARKET)
-            if placed_type == "LIMIT":
+            # Managed TP-only LIMIT fills are protected by the durable monitor.
+            # Legacy LIMIT orders retain their existing immediate SL/TP behavior.
+            if placed_type == "LIMIT" and not tp_only:
                 try: exchange.place_stop_loss_order(symbol, close_side, qty, final_sl)
                 except Exception as e: logger.error(f"SL failed: {e}")
                 try: exchange.place_take_profit_order(symbol, close_side, qty, final_tp)

@@ -1770,7 +1770,8 @@ def _prepare_tp_only_activation(symbol):
     position = next((row for row in positions or [] if row.get("symbol") == symbol), None)
     amount = float((position or {}).get("positionAmt") or 0)
     if amount == 0:
-        return {"ok": True, "flat": True, "placed": False, "cancelled": 0}
+        from exit_controls import reconcile_flat_tp_only_exits
+        return reconcile_flat_tp_only_exits(_exchange, symbol)
     side = "LONG" if amount > 0 else "SHORT"
     close_side = "SELL" if amount > 0 else "BUY"
     quantity = abs(amount)

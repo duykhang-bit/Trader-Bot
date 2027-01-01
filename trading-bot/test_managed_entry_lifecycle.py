@@ -122,6 +122,85 @@ class ManagedEntryLifecycleTests(unittest.TestCase):
         ))
         self.assertNotIn("scan_owned123", self.bot.state["pending_smart_orders"])
 
+    def test_tp_only_telegram_limit_fill_uses_same_final_tp_invariant(self):
+        import exit_controls
+        record = dict(self.record)
+        record.update({
+            "client_order_id": "telemanual_owned",
+            "strategy": "telegram_confirmed_trade",
+        })
+        with self.bot.lock:
+            self.bot.state["pending_smart_orders"] = {
+                "telemanual_owned": record,
+            }
+
+        class Exchange(ManagedExchange):
+            def _get(self, endpoint, params=None, signed=False, **kwargs):
+                if endpoint == "/fapi/v1/openAlgoOrders":
+                    return []
+                return super()._get(endpoint, params, signed, **kwargs)
+            def place_take_profit_order(self, symbol, side, qty, price, **kwargs):
+                self.tp_calls.append((symbol, side, qty, price, kwargs))
+                return {"status": "NEW", "algoId": 93}
+
+        exchange = Exchange(position=0.4, order_status="FILLED", executed=0.4)
+        exit_controls.set_tp_only_exit("AAAUSDT", True)
+        try:
+            ok = self.bot._protect_managed_fill(
+                exchange, self.notifier, "telemanual_owned", record,
+                {"status": "FILLED", "executedQty": "0.4"},
+            )
+        finally:
+            exit_controls.set_tp_only_exit("AAAUSDT", False)
+        self.assertTrue(ok)
+        self.assertEqual(exchange.sl_calls, [])
+        self.assertEqual(exchange.tp_calls[0][:4], (
+            "AAAUSDT", "SELL", 0.4, 110.0,
+        ))
+        self.assertNotIn("telemanual_owned", self.bot.state["pending_smart_orders"])
+
+    def test_tp_only_telegram_market_tp_failure_remains_owned(self):
+        import exit_controls
+        bot = self.bot
+
+        class Exchange:
+            def __init__(self):
+                self.position = 0.0
+            def _get(self, endpoint, params=None, signed=False, **kwargs):
+                if endpoint == "/fapi/v2/positionRisk":
+                    return [{"symbol": "AAAUSDT", "positionAmt": str(self.position)}]
+                if endpoint in ("/fapi/v1/openOrders", "/fapi/v1/openAlgoOrders"):
+                    return []
+                raise AssertionError(endpoint)
+            def place_market_order(self, symbol, side, qty, **kwargs):
+                self.position = float(qty)
+                return {"status": "FILLED", "orderId": 44, "executedQty": str(qty)}
+            def place_take_profit_order(self, *args, **kwargs):
+                raise RuntimeError("final TP rejected")
+
+        exchange = Exchange()
+        with bot.lock:
+            old_exchange = bot.state.get("_exchange")
+            bot.state["_exchange"] = None
+            bot.state["pending_smart_orders"] = {}
+        exit_controls.set_tp_only_exit("AAAUSDT", True)
+        try:
+            with self.assertRaises(bot.TPOnlyProtectionError):
+                bot._submit_tp_only_managed_market(
+                    exchange, "AAAUSDT", "BUY", 0.4, 95, 110,
+                    "telegram_confirmed_trade",
+                )
+            key, owned = next(iter(bot.state["pending_smart_orders"].items()))
+            self.assertTrue(key.startswith(bot.TELEGRAM_CLIENT_PREFIX))
+            self.assertEqual(owned["order_id"], 44)
+            self.assertEqual(owned["tp"], 110)
+            self.assertTrue(owned["tp_only"])
+        finally:
+            exit_controls.set_tp_only_exit("AAAUSDT", False)
+            with bot.lock:
+                bot.state["_exchange"] = old_exchange
+                bot.state["pending_smart_orders"] = {}
+
     def test_scanner_partial_fill_cancels_remainder_and_protects_live_qty(self):
         exchange = ManagedExchange(position=0.4)
         ok = self.bot._protect_managed_fill(

@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -226,6 +228,7 @@ class PumpExchangeIntegrationTests(unittest.TestCase):
 
     def test_tp_only_market_fill_with_tp_failure_stays_owned_for_retry(self):
         import exit_controls
+        import order_ownership
         bot = self.bot
 
         class Exchange:
@@ -237,6 +240,11 @@ class PumpExchangeIntegrationTests(unittest.TestCase):
                     return [{"symbol": "AAAUSDT", "positionAmt": str(fake.position)}]
                 if endpoint in ("/fapi/v1/openOrders", "/fapi/v1/openAlgoOrders"):
                     return []
+                if endpoint == "/fapi/v1/order":
+                    return {
+                        "symbol": "AAAUSDT", "orderId": 41,
+                        "status": "FILLED", "executedQty": "1",
+                    }
                 raise AssertionError(endpoint)
             def place_market_order(fake, symbol, side, qty, **kwargs):
                 fake.market_calls += 1
@@ -252,7 +260,9 @@ class PumpExchangeIntegrationTests(unittest.TestCase):
         exchange = Exchange()
         exit_controls.set_tp_only_exit("AAAUSDT", True)
         try:
-            with mock.patch.object(bot, "_persist_managed_entries") as persist:
+            with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+                order_ownership, "_PATH", os.path.join(directory, "managed.json")
+            ):
                 result = bot._place_reserved_pump_order(
                     exchange, prepared, "AAAUSDT", 1,
                     order_type="MARKET", final_tp_price=90,
@@ -263,22 +273,27 @@ class PumpExchangeIntegrationTests(unittest.TestCase):
                     bot._pump_entry_coordinator.snapshot("AAAUSDT"),
                     PumpEntryState.IN_TRADE,
                 )
-                key, owned = next(iter(bot.state["pending_smart_orders"].items()))
+                loaded = order_ownership.load_records()
+                key, owned = next(iter(loaded.items()))
                 self.assertEqual(owned["strategy"], "pump_market_tp_only_retry")
+                self.assertTrue(owned["tp_only"])
+                self.assertEqual(owned["sl"], 0)
                 self.assertEqual(owned["tp"], 90)
                 self.assertEqual(owned["order_id"], 41)
-                persist.assert_called_once()
 
+                # Simulate a fresh process restoring the sidecar, then confirm
+                # startup reconciliation places the final TP and clears it.
+                with bot.lock:
+                    bot.state["pending_smart_orders"] = loaded
                 exchange.place_take_profit_order = mock.Mock(
                     return_value={"algoId": 99, "status": "NEW"}
                 )
-                protected = bot._protect_managed_fill(
-                    exchange, _Notifier(), key, owned,
-                    {"status": "FILLED", "executedQty": "1"},
+                active = bot._reconcile_managed_entries_on_startup(
+                    exchange, _Notifier()
                 )
-                self.assertTrue(protected)
+                self.assertEqual(active, 0)
                 self.assertNotIn(key, bot.state["pending_smart_orders"])
-                self.assertEqual(persist.call_count, 2)
+                self.assertEqual(order_ownership.load_records(), {})
         finally:
             exit_controls.set_tp_only_exit("AAAUSDT", False)
 

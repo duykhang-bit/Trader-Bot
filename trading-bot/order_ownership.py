@@ -19,11 +19,12 @@ def _valid(record: Any) -> bool:
         sl = float(record["sl"])
         tp = float(record["tp"])
         timestamp = float(record["timestamp"])
+        tp_only_without_sl = record.get("tp_only") is True and sl == 0
         return (
             bool(str(record["symbol"]))
             and str(record["side"]).upper() in {"LONG", "SHORT"}
             and bool(str(record["client_order_id"]))
-            and qty > 0 and sl > 0 and tp > 0 and timestamp > 0
+            and qty > 0 and (sl > 0 or tp_only_without_sl) and tp > 0 and timestamp > 0
             and all(value < float("inf") for value in (qty, sl, tp, timestamp))
             and bool(str(record["strategy"]))
         )
