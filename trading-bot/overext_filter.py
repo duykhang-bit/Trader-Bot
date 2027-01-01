@@ -20,6 +20,13 @@ def _atr(h, l, c):
     return np.maximum(lab.atr(h, l, c), 1e-12)
 
 
+def extreme_distances(h, l, c, n):
+    """Return causal close distances from rolling high/low in ATR units."""
+    h, l, c = (np.asarray(x, float) for x in (h, l, c))
+    a = _atr(h, l, c)
+    return (lab.rolling_max(h, n) - c) / a, (c - lab.rolling_min(l, n)) / a
+
+
 def block_masks(h, l, c, kind, **p):
     h, l, c = (np.asarray(x, float) for x in (h, l, c))
     if kind == "ema_dist":
@@ -38,8 +45,8 @@ def block_masks(h, l, c, kind, **p):
         bl[:n] = bs[:n] = False
         return bl, bs
     if kind == "extreme":
-        n, k, a = p["n"], p["k"], _atr(h, l, c)
-        return (lab.rolling_max(h, n) - c) / a < k, (c - lab.rolling_min(l, n)) / a < k
+        long_distance, short_distance = extreme_distances(h, l, c, p["n"])
+        return long_distance < p["k"], short_distance < p["k"]
     if kind == "pullback":
         e, a, L = lab.ema(c, p["n"]), _atr(h, l, c), p["L"]
         touch_s, touch_l = h >= e - p["p"] * a, l <= e + p["p"] * a

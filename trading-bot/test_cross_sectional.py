@@ -6,12 +6,34 @@ import unittest
 import cross_sectional as cs
 
 
-def ranked():
-    return [
-        {"symbol": "SOLUSDT", "score": 1.4, "close": 100.0},
-        {"symbol": "ADAUSDT", "score": 0.1, "close": 1.0},
-        {"symbol": "DOGEUSDT", "score": -0.4, "close": 0.2},
+def ranked(*, weakest_at_bottom=False, reversal=False, reclaimed=True):
+    rows = [
+        {
+            "symbol": "SOLUSDT", "score": 1.4, "previous_score": 0.4, "close": 100.0,
+            "prior": {"high": 99.0}, "current": {"close": 100.0},
+            "at_structural_low": False, "prior_at_structural_low": False,
+            "structural_low_distance_atr": 2.0, "prior_structural_low_distance_atr": 2.0,
+            "structural_low_window": 6, "structural_low_atr": 0.75,
+        },
+        {
+            "symbol": "ADAUSDT", "score": 0.1,
+            "previous_score": -1.5 if reversal else 0.1, "close": 1.0,
+            "prior": {"high": 1.0}, "current": {"close": 1.01 if reclaimed else 0.99},
+            "at_structural_low": False, "prior_at_structural_low": reversal,
+            "structural_low_distance_atr": 1.0,
+            "prior_structural_low_distance_atr": 0.2 if reversal else 1.0,
+            "structural_low_window": 6, "structural_low_atr": 0.75,
+        },
+        {
+            "symbol": "DOGEUSDT", "score": -0.4, "previous_score": -0.4, "close": 0.2,
+            "prior": {"high": 0.21}, "current": {"close": 0.2},
+            "at_structural_low": weakest_at_bottom, "prior_at_structural_low": False,
+            "structural_low_distance_atr": 0.2 if weakest_at_bottom else 1.0,
+            "prior_structural_low_distance_atr": 1.0,
+            "structural_low_window": 6, "structural_low_atr": 0.75,
+        },
     ]
+    return rows
 
 
 def rising_btc():
@@ -35,9 +57,25 @@ class PureStrategyTests(unittest.TestCase):
         result = cs.decide_trade(ranked(), rising_btc())
         self.assertEqual((result["symbol"], result["side"]), ("SOLUSDT", "LONG"))
 
-    def test_bearish_btc_selects_weakest_short(self):
+    def test_bearish_btc_selects_weakest_short_away_from_bottom(self):
         result = cs.decide_trade(ranked(), falling_btc())
         self.assertEqual((result["symbol"], result["side"]), ("DOGEUSDT", "SHORT"))
+        self.assertEqual(result["reason"], "momentum")
+
+    def test_bearish_btc_blocks_short_at_structural_bottom(self):
+        self.assertIsNone(cs.decide_trade(ranked(weakest_at_bottom=True), falling_btc()))
+
+    def test_bearish_btc_allows_confirmed_bottom_reversal_long(self):
+        result = cs.decide_trade(ranked(reversal=True), falling_btc())
+        self.assertEqual((result["symbol"], result["side"]), ("ADAUSDT", "LONG"))
+        self.assertEqual(result["reason"], "bottom_reversal")
+        self.assertLess(result["evidence"]["prior_high"], result["evidence"]["current_close"])
+
+    def test_false_bottom_reversal_does_not_open_long(self):
+        result = cs.decide_trade(
+            ranked(weakest_at_bottom=True, reversal=True, reclaimed=False), falling_btc()
+        )
+        self.assertIsNone(result)
 
     def test_low_dispersion_has_no_trade(self):
         rows = [
@@ -53,12 +91,15 @@ class PureStrategyTests(unittest.TestCase):
     def test_atr_score_and_ranking_reject_nonfinite_data(self):
         def bars(last_close):
             rows = []
-            for index in range(15):
-                close = 100.0 + index if index < 14 else last_close
+            for index in range(16):
+                close = 100.0 + index if index < 15 else last_close
                 rows.append([index, close, close + 1, close - 1, close, 1, index + 1])
             return rows
-        result = cs.rank_symbols({"WEAK": bars(113.1), "STRONG": bars(120.0)})
+        result = cs.rank_symbols({"WEAK": bars(114.1), "STRONG": bars(122.0)})
         self.assertEqual(result[0]["symbol"], "STRONG")
+        self.assertIn("prior", result[0])
+        self.assertIn("current", result[0])
+        self.assertIn("prior_at_structural_low", result[0])
         with self.assertRaises(ValueError):
             cs.rank_symbols({"BAD": bars(float("nan"))})
         with self.assertRaises(ValueError):

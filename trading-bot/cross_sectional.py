@@ -15,6 +15,10 @@ import threading
 import time
 from typing import Any, Mapping, Sequence
 
+import numpy as np
+
+from overext_filter import extreme_distances
+
 logger = logging.getLogger(__name__)
 
 PERSISTENCE_FILE = os.path.join(
@@ -29,6 +33,9 @@ BTC_SYMBOL = "BTCUSDT"
 DECISION_SECONDS = 8 * 60 * 60
 DECISION_GRACE_SECONDS = 5 * 60
 DISPERSION_MIN = 1.105862
+STRUCTURAL_LOW_WINDOW = 6
+# Selected by TRAIN return/drawdown before the sealed 2025-07-01 OOS split.
+STRUCTURAL_LOW_ATR = 0.75
 TOTAL_TRADE_COST_RATE = 0.0013
 MAX_HISTORY = 1000
 MAX_EVENTS = 200
@@ -85,12 +92,54 @@ def score_bars(rows: Sequence[Sequence[Any]]) -> float:
     return ((close / previous_close) - 1.0) / (atr14(rows) / close)
 
 
-def rank_symbols(symbol_rows: Mapping[str, Sequence[Sequence[Any]]]) -> list[dict[str, Any]]:
-    """Return all symbols ranked strongest to weakest by finite score."""
-    ranked = [
-        {"symbol": str(symbol), "score": score_bars(rows), "close": _finite(rows[-1][4])}
-        for symbol, rows in symbol_rows.items()
-    ]
+def _ohlc(row: Sequence[Any]) -> dict[str, float]:
+    values = {
+        "open": _finite(row[1]),
+        "high": _finite(row[2]),
+        "low": _finite(row[3]),
+        "close": _finite(row[4]),
+    }
+    if values["open"] <= 0 or values["close"] <= 0 or values["high"] < values["low"]:
+        raise ValueError("invalid OHLC data")
+    return values
+
+
+def rank_symbols(
+    symbol_rows: Mapping[str, Sequence[Sequence[Any]]],
+    *,
+    extreme_window: int = STRUCTURAL_LOW_WINDOW,
+    extreme_threshold: float = STRUCTURAL_LOW_ATR,
+) -> list[dict[str, Any]]:
+    """Rank closed bars and attach causal prior/current structural-low evidence."""
+    window = int(extreme_window)
+    threshold = _finite(extreme_threshold)
+    if window < 2 or threshold < 0:
+        raise ValueError("invalid structural-low parameters")
+    ranked = []
+    for symbol, rows in symbol_rows.items():
+        if len(rows) < max(16, window):
+            raise ValueError(f"insufficient bars for {symbol}")
+        current, prior = _ohlc(rows[-1]), _ohlc(rows[-2])
+        highs = np.asarray([_finite(row[2]) for row in rows], dtype=float)
+        lows = np.asarray([_finite(row[3]) for row in rows], dtype=float)
+        closes = np.asarray([_finite(row[4]) for row in rows], dtype=float)
+        _, low_distance = extreme_distances(highs, lows, closes, window)
+        current_distance = _finite(low_distance[-1])
+        prior_distance = _finite(low_distance[-2])
+        ranked.append({
+            "symbol": str(symbol),
+            "score": score_bars(rows),
+            "previous_score": score_bars(rows[:-1]),
+            "close": current["close"],
+            "prior": prior,
+            "current": current,
+            "structural_low_distance_atr": current_distance,
+            "prior_structural_low_distance_atr": prior_distance,
+            "at_structural_low": current_distance < threshold,
+            "prior_at_structural_low": prior_distance < threshold,
+            "structural_low_window": window,
+            "structural_low_atr": threshold,
+        })
     if not ranked:
         raise ValueError("empty universe")
     ranked.sort(key=lambda item: (-item["score"], item["symbol"]))
@@ -103,7 +152,7 @@ def decide_trade(
     *,
     dispersion_min: float = DISPERSION_MIN,
 ) -> dict[str, Any] | None:
-    """Apply dispersion and BTC EMA72 direction filters to a ranking."""
+    """Apply BTC regime and the shared causal structural-bottom rule."""
     if not ranked:
         raise ValueError("empty ranking")
     if len(btc_closes) < 84:  # EMA now and EMA based on data ending 12 hours ago.
@@ -120,15 +169,46 @@ def decide_trade(
     current_ema = ema(closes, 72)
     prior_ema = ema(closes[:-12], 72)
     btc_close = closes[-1]
+    reason = "momentum"
+    evidence = None
     if btc_close > current_ema and current_ema > prior_ema:
         selected, side = strongest, "LONG"
     elif btc_close < current_ema and current_ema < prior_ema:
-        selected, side = weakest, "SHORT"
+        prior_weakest = min(ranked, key=lambda item: _finite(item["previous_score"]))
+        prior = prior_weakest.get("prior") or {}
+        current = prior_weakest.get("current") or {}
+        reclaimed = _finite(current.get("close")) > _finite(prior.get("high"))
+        if bool(prior_weakest.get("prior_at_structural_low")) and reclaimed:
+            selected, side, reason = prior_weakest, "LONG", "bottom_reversal"
+            evidence = {
+                "prior_symbol": str(prior_weakest["symbol"]),
+                "prior_score": _finite(prior_weakest["previous_score"]),
+                "prior_high": _finite(prior["high"]),
+                "current_close": _finite(current["close"]),
+                "prior_structural_low_distance_atr": _finite(
+                    prior_weakest["prior_structural_low_distance_atr"]
+                ),
+                "structural_low_window": int(prior_weakest["structural_low_window"]),
+                "structural_low_atr": _finite(prior_weakest["structural_low_atr"]),
+            }
+        else:
+            if bool(weakest.get("at_structural_low")):
+                return None
+            selected, side = weakest, "SHORT"
+            evidence = {
+                "structural_low_distance_atr": _finite(
+                    weakest["structural_low_distance_atr"]
+                ),
+                "structural_low_window": int(weakest["structural_low_window"]),
+                "structural_low_atr": _finite(weakest["structural_low_atr"]),
+            }
     else:
         return None
     return {
         "symbol": str(selected["symbol"]),
         "side": side,
+        "reason": reason,
+        "evidence": evidence,
         "score": _finite(selected["score"]),
         "dispersion": dispersion,
         "btc_close": btc_close,
@@ -334,7 +414,7 @@ class CrossSectionalService:
         for symbol in UNIVERSE:
             rows = self.exchange.get_klines(symbol, "1h", limit=100)
             closed = self._closed_at_boundary(rows, boundary_ms)
-            if len(closed) < 15:
+            if len(closed) < 16:
                 raise ValueError(f"insufficient closed 1h bars for {symbol}")
             symbol_rows[symbol] = closed
         btc_rows = self.exchange.get_klines(BTC_SYMBOL, "1h", limit=100)
@@ -421,6 +501,8 @@ class CrossSectionalService:
             "hold_seconds": DECISION_SECONDS,
             "score": decision["score"],
             "dispersion": decision["dispersion"],
+            "decision_reason": decision.get("reason", "momentum"),
+            "decision_evidence": copy.deepcopy(decision.get("evidence")),
             "btc_close": decision["btc_close"],
             "btc_ema72": decision["btc_ema72"],
             "btc_ema72_12h_ago": decision["btc_ema72_12h_ago"],

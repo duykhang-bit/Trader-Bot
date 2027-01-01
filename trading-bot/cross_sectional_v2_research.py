@@ -1,18 +1,12 @@
 #!/usr/bin/env python3
-"""Cross-Sectional v2 research: targeted fixes for "shorts the bottom / longs the top".
+"""Chronological research for the shared Cross-Sectional bottom rule.
 
-Base = deployed rule (cross_sectional.py), replicated in cross_sectional_backtest.py.
-Knobs (chosen on TRAIN = before 2025-07-01 by return/DD with >= 100 trades; TEST once):
-  rank      : 0 = most extreme coin (deployed), 1/2 = 2nd/3rd from the extreme
-  max_abs   : skip the candidate if |1h score| > max_abs (do not chase a blow-off bar); 99 = off
-  trend     : candidate must agree with its own 4h trend (close vs EMA50 of 4h closes) and be
-              no further than ext ATR(4h) away from that EMA; 0 = off
-  hold      : hours held (4 / 8 / 24); stop 4% (as deployed); cost 0.13% round trip
-Unlevered, one trade at a time. Stops fill at trigger (no gap) -> live can be worse.
+The structural-low threshold is ranked with TRAIN data only. The selected
+threshold is then evaluated once on sealed OOS. Targeted timestamps document
+what the causal helper can see; they are not profitability evidence.
 """
 from __future__ import annotations
 
-import itertools
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,116 +14,108 @@ from pathlib import Path
 import numpy as np
 import strategy_lab as lab
 import cross_sectional_backtest as xb
+from cross_sectional import STRUCTURAL_LOW_ATR, STRUCTURAL_LOW_WINDOW
 
 OUTPUT = Path(__file__).resolve().parent / "reports" / "cross_sectional_v2_research.json"
+LIVE_CASE = "2026-12-22T08:00:00+00:00"
+LIVE_CASE_SYMBOL = "1000PEPEUSDT"
 
 
-def prep(grid, B):
-    syms = list(xb.UNIVERSE)
-    C = np.column_stack([B[s][:, 4] for s in syms])
-    H = np.column_stack([B[s][:, 2] for s in syms])
-    L = np.column_stack([B[s][:, 3] for s in syms])
-    A = np.column_stack([xb.atr_series(B[s]) for s in syms])
-    # 4h EMA50 and ATR, evaluated on 1h grid using the last 200h of closes (EMA of every 4th close)
-    E4 = np.full_like(C, np.nan)
-    A4 = np.full_like(C, np.nan)
-    for j in range(C.shape[1]):
-        c4 = C[3::4, j]
-        e = lab.ema(c4, 50)
-        hi4 = np.maximum.reduceat(H[:, j], np.arange(0, len(H), 4))[: len(c4)]
-        lo4 = np.minimum.reduceat(L[:, j], np.arange(0, len(L), 4))[: len(c4)]
-        a = lab.atr(hi4, lo4, c4)
-        idx = (np.arange(len(C)) - 3) // 4
-        ok = idx >= 0
-        E4[ok, j] = e[idx[ok]]
-        A4[ok, j] = a[idx[ok]]
-    btc = B["BTCUSDT"][:, 4]
-    return syms, C, H, L, A, E4, A4, btc, lab.ema(btc, 72)
-
-
-def run(grid, P, *, rank=0, max_abs=99.0, trend=0, ext=99.0, hold=8, stop=0.04):
-    syms, C, H, L, A, E4, A4, btc, e = P
-    out, i, n = [], 300, len(grid)
-    while i < n - hold:
-        if int(grid[i] // 3_600_000) % 8 != 7:
-            i += 1
-            continue
-        score = (C[i] / C[i - 1] - 1) / (A[i] / C[i])
-        if not np.isfinite(score).all() or score.max() - score.min() < xb.DISPERSION_MIN:
-            i += 1
-            continue
-        up = btc[i] > e[i] and e[i] > e[i - 12]
-        dn = btc[i] < e[i] and e[i] < e[i - 12]
-        if not (up or dn):
-            i += 1
-            continue
-        side = 1 if up else -1
-        order = np.argsort(-score) if up else np.argsort(score)    # strongest first (LONG) / weakest first (SHORT)
-        pick = None
-        for j in order[rank:]:
-            if abs(score[j]) > max_abs:
-                continue
-            if trend:
-                if not np.isfinite(E4[i, j]) or not np.isfinite(A4[i, j]):
-                    continue
-                if side * (C[i, j] - E4[i, j]) <= 0:              # must be on the trend side of its own 4h EMA50
-                    continue
-                if abs(C[i, j] - E4[i, j]) > ext * A4[i, j]:      # not over-extended from it
-                    continue
-            pick = int(j)
-            break
-        if pick is None:
-            i += 1
-            continue
-        j = pick
-        en = C[i, j]
-        sl = en * (1 - side * stop)
-        px = C[i + hold, j]
-        for k in range(i + 1, i + hold + 1):
-            if (side > 0 and L[k, j] <= sl) or (side < 0 and H[k, j] >= sl):
-                px = sl
-                break
-        out.append({"t": int(grid[i]), "ret": side * (px / en - 1) - xb.TOTAL_TRADE_COST_RATE, "how": ""})
-        i += hold
-    return out
-
-
-def years(trades):
-    res = {}
-    for y in (2023, 2024, 2025, 2026):
-        a = datetime(y, 1, 1, tzinfo=timezone.utc).timestamp() * 1000
-        b = datetime(y + 1, 1, 1, tzinfo=timezone.utc).timestamp() * 1000
-        s = xb.stats(trades, a, b)
-        res[y] = f"{s['ret']:+.0f}%/DD{s['dd']:.0f} n{s['n']}"
-    return res
+def targeted_case(grid, bars, boundary_iso, symbol, threshold):
+    """Evaluate one boundary from bars closed strictly before that boundary."""
+    boundary = datetime.fromisoformat(boundary_iso)
+    boundary_ms = int(boundary.timestamp() * 1000)
+    bar_open_ms = boundary_ms - xb.HOUR_MS
+    matches = np.where(grid == bar_open_ms)[0]
+    if not len(matches):
+        return {
+            "boundary": boundary_iso,
+            "symbol": symbol,
+            "available": False,
+            "reason": "boundary is outside the public historical dataset",
+            "dataset_end": datetime.fromtimestamp(
+                (grid[-1] + xb.HOUR_MS) / 1000, timezone.utc
+            ).isoformat(),
+        }
+    index = int(matches[0])
+    decision, ranked = xb.decision_at(
+        grid, bars, index, extreme_threshold=threshold
+    )
+    candidate = next(item for item in ranked if item["symbol"] == symbol)
+    return {
+        "boundary": boundary_iso,
+        "symbol": symbol,
+        "available": True,
+        "bars_used_through": datetime.fromtimestamp(
+            (grid[index] + xb.HOUR_MS) / 1000, timezone.utc
+        ).isoformat(),
+        "candidate": {
+            "score": candidate["score"],
+            "previous_score": candidate["previous_score"],
+            "prior": candidate["prior"],
+            "current": candidate["current"],
+            "at_structural_low": candidate["at_structural_low"],
+            "prior_at_structural_low": candidate["prior_at_structural_low"],
+            "structural_low_distance_atr": candidate["structural_low_distance_atr"],
+            "prior_structural_low_distance_atr": candidate[
+                "prior_structural_low_distance_atr"
+            ],
+        },
+        "decision": decision,
+    }
 
 
 def main():
-    grid, B = xb.load()
-    P = prep(grid, B)
-    split = lab.SPLIT.timestamp() * 1000
-    start, end = grid[0], grid[-1] + 1
-    base = run(grid, P)
-    print("DEPLOYED TRAIN", xb.stats(base, start, split), "TEST", xb.stats(base, split, end), years(base))
-    rows = []
-    for rank, max_abs, (trend, ext), hold in itertools.product(
-            (0, 1, 2), (99.0, 3.0, 2.0), ((0, 99.0), (1, 99.0), (1, 3.0), (1, 2.0)), (4, 8, 24)):
-        tr = run(grid, P, rank=rank, max_abs=max_abs, trend=trend, ext=ext, hold=hold)
-        a, b = xb.stats(tr, start, split), xb.stats(tr, split, end)
-        rows.append({"rank": rank, "max_abs": max_abs, "trend": trend, "ext": ext, "hold": hold,
-                     "train": a, "test": b, "years": years(tr)})
-    ok = [r for r in rows if r["train"]["n"] >= 100]
-    ok.sort(key=lambda r: r["train"]["ret"] / max(r["train"]["dd"], 1), reverse=True)
-    print(f"\n{len(rows)} configs. Top 12 by TRAIN ret/DD (TEST never used to rank):")
-    for r in ok[:12]:
-        print(f"  rank{r['rank']} maxabs{r['max_abs']:>4} trend{r['trend']} ext{r['ext']:>4} hold{r['hold']:>2}h | "
-              f"TRAIN {r['train']['ret']:+7.1f}%/DD{r['train']['dd']:4.1f} win{r['train']['win']} n{r['train']['n']} | "
-              f"TEST {r['test']['ret']:+6.1f}%/DD{r['test']['dd']:4.1f} win{r['test']['win']} | {r['years']}")
-    pos = sum(1 for r in rows if r["test"]["ret"] > 0)
-    print(f"\nTEST profitable: {pos}/{len(rows)}; TEST profitable among TRAIN top-12: "
-          f"{sum(1 for r in ok[:12] if r['test']['ret'] > 0)}/12")
-    OUTPUT.write_text(json.dumps({"deployed": {"train": xb.stats(base, start, split), "test": xb.stats(base, split, end)},
-                                  "rows": rows}, indent=1), encoding="utf-8")
+    grid, bars = xb.load()
+    split = int(lab.SPLIT.timestamp() * 1000)
+    start, end = int(grid[0]), int(grid[-1] + xb.HOUR_MS)
+    selected_threshold, train_selection = xb.select_threshold(grid, bars, start, split)
+
+    # This is the only full selected-rule evaluation. Candidate selection above
+    # stops at the split and cannot inspect OOS returns.
+    trades = xb.run(
+        grid, bars, extreme_threshold=selected_threshold, start_ms=start, end_ms=end
+    )
+    train = xb.stats(trades, start, split)
+    sealed_oos = xb.stats(trades, split, end)
+    years = xb.yearly_stats(trades, start, end)
+    live_case = targeted_case(
+        grid, bars, LIVE_CASE, LIVE_CASE_SYMBOL, selected_threshold
+    )
+
+    print("TRAIN-only threshold candidates:")
+    for row in train_selection:
+        print(f"  ATR<{row['threshold']:.2f} {row['train']}")
+    print(
+        f"SELECTED window={STRUCTURAL_LOW_WINDOW} ATR<{selected_threshold:.2f}; "
+        f"live ATR<{STRUCTURAL_LOW_ATR:.2f}"
+    )
+    print("TRAIN", train)
+    print("SEALED OOS", sealed_oos)
+    print("YEARS", years)
+    print("TARGET", json.dumps(live_case, ensure_ascii=False))
+    print("Targeted decisions are causal examples, not profitability evidence.")
+
+    report = {
+        "method": "TRAIN-only threshold selection followed by one sealed OOS evaluation",
+        "structural_low_window": STRUCTURAL_LOW_WINDOW,
+        "selected_threshold": selected_threshold,
+        "live_threshold": STRUCTURAL_LOW_ATR,
+        "train_selection": train_selection,
+        "selected": {
+            "train": train,
+            "sealed_oos": sealed_oos,
+            "years": years,
+            "trade_count": len(trades),
+        },
+        "targeted_cases": [live_case],
+        "interpretation": (
+            "The sealed OOS metrics above determine performance. Targeted decisions "
+            "only verify chronology and decision behavior."
+        ),
+    }
+    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    OUTPUT.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":

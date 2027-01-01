@@ -77,6 +77,13 @@ class BlockMasksTest(unittest.TestCase):
                 np.testing.assert_array_equal(bl, ms)
                 np.testing.assert_array_equal(bs, ml)
 
+    def test_extreme_distances_match_extreme_masks(self):
+        h, l, c = trend(-0.02)
+        long_distance, short_distance = of.extreme_distances(h, l, c, 6)
+        block_long, block_short = of.block_masks(h, l, c, "extreme", n=6, k=0.5)
+        np.testing.assert_array_equal(block_long, long_distance < 0.5)
+        np.testing.assert_array_equal(block_short, short_distance < 0.5)
+
     def test_unknown_kind_raises(self):
         h, l, c = trend(0.01)
         with self.assertRaises(ValueError):
