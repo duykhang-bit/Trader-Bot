@@ -1770,8 +1770,27 @@ def _prepare_tp_only_activation(symbol):
     position = next((row for row in positions or [] if row.get("symbol") == symbol), None)
     amount = float((position or {}).get("positionAmt") or 0)
     if amount == 0:
+        with _lock:
+            managed_entries = {
+                str(key): dict(value)
+                for key, value in _state.get("pending_smart_orders", {}).items()
+                if isinstance(value, dict)
+            }
+            active_grid = symbol in set(_state.get("grid_copy_symbols", set()))
+            grid_service = _state.get("_grid_copy_service")
+        if grid_service is not None:
+            try:
+                active_grid = active_grid or symbol in grid_service.active_symbols()
+            except Exception:
+                return {
+                    "ok": False, "flat": True, "placed": False, "cancelled": 0,
+                    "error": "Grid Copy state is unavailable; stop the grid before enabling TP-only",
+                }
         from exit_controls import reconcile_flat_tp_only_exits
-        return reconcile_flat_tp_only_exits(_exchange, symbol)
+        return reconcile_flat_tp_only_exits(
+            _exchange, symbol, managed_entries=managed_entries,
+            active_grid=active_grid,
+        )
     side = "LONG" if amount > 0 else "SHORT"
     close_side = "SELL" if amount > 0 else "BUY"
     quantity = abs(amount)
@@ -1954,7 +1973,7 @@ def api_quick_trade():
         return jsonify({"ok": False, "msg": "Thiếu symbol hoặc side"})
     if not symbol.endswith("USDT"):
         symbol += "USDT"
-    from exit_controls import is_tp_only
+    from exit_controls import is_tp_only, symbol_close_lock
     if is_tp_only(symbol):
         return jsonify({
             "ok": False,
@@ -1989,7 +2008,13 @@ def api_quick_trade():
                                                  f"→ lệnh ${qty*price:.2f} < $5 tối thiểu của sàn"})
 
         order_side = "BUY" if side == "LONG" else "SELL"
-        _exchange.place_market_order(symbol, order_side, qty)
+        with symbol_close_lock(symbol):
+            if is_tp_only(symbol):
+                return jsonify({
+                    "ok": False,
+                    "msg": f"{symbol} became TP-only before Quick Trade submission",
+                }), 409
+            _exchange.place_market_order(symbol, order_side, qty)
         # Trả lời web ngay khi lệnh đã khớp; SL/TP + nhật ký + Telegram chạy nền
         # (lấy nến 15m + đặt 2 lệnh mất 1–3s). AutoSLTP vẫn bắt lệnh nếu SL nền lỗi.
         def _qt_after(symbol=symbol, side=side, qty=qty, price=price, leverage=leverage):

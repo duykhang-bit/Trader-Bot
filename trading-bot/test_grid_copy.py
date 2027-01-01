@@ -96,6 +96,26 @@ class GridCopyTests(unittest.TestCase):
         self.assertEqual(prices[98]["side"], "BUY")
         self.assertEqual(prices[102]["side"], "SELL")
 
+    def test_running_grid_rechecks_tp_only_before_replacement_submit(self):
+        import exit_controls
+        with tempfile.TemporaryDirectory() as directory:
+            exit_controls.configure_store(os.path.join(directory, "exit.json"))
+            self.assertTrue(self.start()["ok"])
+            with self.svc._lock:
+                grid = self.svc._data["grids"]["TESTUSDT"]
+                level, owned = next(iter(grid["orders"].items()))
+                grid["orders"].pop(level)
+            self.ex.orders.pop(owned["order_id"])
+            next_id = self.ex.next_id
+            exit_controls.set_tp_only_exit("TESTUSDT", True)
+            try:
+                self.svc._place_missing("TESTUSDT")
+                self.assertEqual(self.ex.next_id, next_id)
+                grid = self.svc.snapshot()["grids"]["TESTUSDT"]
+                self.assertIn("TP-only", grid["error"])
+            finally:
+                exit_controls.set_tp_only_exit("TESTUSDT", False)
+
     def test_buy_fill_places_sell_one_level_up_and_round_trip(self):
         self.start()
         buy = self.orders_by_price()[98]

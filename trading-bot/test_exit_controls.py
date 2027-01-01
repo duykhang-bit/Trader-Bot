@@ -355,12 +355,16 @@ class IncompatibleEntryTests(unittest.TestCase):
         handler.send = mock.Mock()
         return handler, exchange, managed_limit, managed_market
 
-    def _run_telegram_callback(self, handler):
+    def _run_telegram_callback(self, handler, *, activate_during_analysis=False):
         entry = {
             "entry_price": 100, "current_price": 100, "sl": 95, "tp": 110,
             "use_limit": False, "method": "test", "confluence_score": 2,
         }
-        with mock.patch("smart_entry.find_optimal_entry", return_value=entry), \
+        def find_entry(*args, **kwargs):
+            if activate_during_analysis:
+                ec.set_tp_only_exit("XUSDT", True)
+            return entry
+        with mock.patch("smart_entry.find_optimal_entry", side_effect=find_entry), \
                 mock.patch("qty_utils.calc_qty_precise", return_value=(1.0, {})), \
                 mock.patch("telegram_commands.time.sleep", return_value=None):
             handler._execute_trade_from_callback("LONG", 95, 110, "XUSDT")
@@ -388,6 +392,29 @@ class IncompatibleEntryTests(unittest.TestCase):
         managed_market.assert_not_called()
         exchange.place_limit_order.assert_not_called()
         exchange.place_take_profit_order.assert_not_called()
+
+    def test_telegram_market_activation_race_uses_managed_boundary(self):
+        ec.set_tp_only_exit("XUSDT", False)
+        handler, exchange, managed_limit, managed_market = self._telegram_handler()
+        self._run_telegram_callback(handler, activate_during_analysis=True)
+        managed_market.assert_called_once()
+        managed_limit.assert_not_called()
+        exchange.place_market_order.assert_not_called()
+
+    def test_telegram_limit_activation_race_uses_managed_boundary(self):
+        ec.set_tp_only_exit("XUSDT", False)
+        tracker = types.SimpleNamespace(
+            is_connected=lambda: True,
+            get_strongest_liq_below=lambda *args, **kwargs: 99,
+            get_strongest_liq_above=lambda *args, **kwargs: 110,
+        )
+        handler, exchange, managed_limit, managed_market = self._telegram_handler(
+            tracker=tracker
+        )
+        self._run_telegram_callback(handler, activate_during_analysis=True)
+        managed_limit.assert_called_once()
+        managed_market.assert_not_called()
+        exchange.place_limit_order.assert_not_called()
 
     def test_telegram_ambiguous_limit_error_never_falls_back_to_market(self):
         tracker = types.SimpleNamespace(

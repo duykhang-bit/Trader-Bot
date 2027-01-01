@@ -349,7 +349,7 @@ class GridCopyService:
                     margin_usdt, leverage, stop_pct=2.0, max_loss_usdt=None,
                     source=None, trailing=False, trail_limit_pct=DEFAULT_TRAIL_LIMIT_PCT):
         symbol = str(symbol or "").strip().upper()
-        from exit_controls import is_tp_only
+        from exit_controls import is_tp_only, symbol_close_lock
         if is_tp_only(symbol):
             return {"ok": False, "error": (
                 f"{symbol} đang ở chế độ chỉ đóng bằng TP; Grid không tương thích"
@@ -435,13 +435,18 @@ class GridCopyService:
             "trailing": bool(trailing), "trail_limit_pct": float(trail_limit_pct),
             "orig_lower": lower, "orig_upper": upper, "trail_shifts": 0,
         }
-        with self._lock:
-            self._data["grids"][symbol] = grid
-            self._event_locked(
-                f"START grid {symbol} {lower:.8g}–{upper:.8g} · {count} lưới (bot gốc {grids}) · "
-                f"qty {qty} · ${margin:.2f} × {effective}x · stop ±{stop_pct}% · max lỗ ${max_loss:.2f}"
-                + (f" · trailing ±{float(trail_limit_pct):.0f}%" if trailing else ""), symbol)
-            self._persist_locked()
+        with symbol_close_lock(symbol):
+            if is_tp_only(symbol):
+                return {"ok": False, "error": (
+                    f"{symbol} đang ở chế độ chỉ đóng bằng TP; Grid không tương thích"
+                )}
+            with self._lock:
+                self._data["grids"][symbol] = grid
+                self._event_locked(
+                    f"START grid {symbol} {lower:.8g}–{upper:.8g} · {count} lưới (bot gốc {grids}) · "
+                    f"qty {qty} · ${margin:.2f} × {effective}x · stop ±{stop_pct}% · max lỗ ${max_loss:.2f}"
+                    + (f" · trailing ±{float(trail_limit_pct):.0f}%" if trailing else ""), symbol)
+                self._persist_locked()
         self._symbols_changed()
         self._place_missing(symbol)
         self._notify(f"🔲 <b>GRID START</b> {symbol}\nRange {lower:.8g}–{upper:.8g} · {count} lưới\n"
@@ -459,6 +464,7 @@ class GridCopyService:
     def _place_missing(self, symbol):
         if not self.is_trading_enabled():
             return
+        from exit_controls import is_tp_only, symbol_close_lock
         with self._lock:
             grid = self._data["grids"].get(symbol)
             if grid is None or grid["status"] != "RUNNING":
@@ -474,7 +480,19 @@ class GridCopyService:
                 cid = self._client_id(grid, level)
                 self._persist_locked()
             try:
-                result = self.exchange.place_limit_order(symbol, side, qty, price, client_order_id=cid)
+                with symbol_close_lock(symbol):
+                    if is_tp_only(symbol):
+                        with self._lock:
+                            grid = self._data["grids"].get(symbol)
+                            if grid is not None:
+                                grid["error"] = (
+                                    "TP-only mode enabled; stop this incompatible grid"
+                                )
+                                self._persist_locked()
+                        return
+                    result = self.exchange.place_limit_order(
+                        symbol, side, qty, price, client_order_id=cid
+                    )
             except Exception as exc:
                 with self._lock:
                     grid = self._data["grids"].get(symbol)

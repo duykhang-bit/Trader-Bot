@@ -517,7 +517,8 @@ def _place_entry_order_safely(exchange, symbol: str, side: str, quantity: float,
                               post_only: bool = False,
                               submit_guard=None,
                               allow_existing_symbol: bool = False,
-                              final_tp_price: float = 0.0) -> dict | None:
+                              final_tp_price: float = 0.0,
+                              enforce_final_tp: bool = False) -> dict | None:
     """Atomically enforce capacity and TP-only entry protection."""
     from exit_controls import is_tp_only
     tp_only = is_tp_only(symbol)
@@ -562,6 +563,13 @@ def _place_entry_order_safely(exchange, symbol: str, side: str, quantity: float,
             return False
 
         with _position_close_lock(symbol):
+            tp_only = is_tp_only(symbol)
+            if tp_only and final_tp_price <= 0:
+                logger.warning(
+                    f"[EntryGate] Skip {symbol}: TP-only enabled before submission "
+                    "without a configured final TP"
+                )
+                return False
             # Recheck the symbol while serialized with close/partial actions.
             if (_get_live_position_amt(exchange, symbol) != 0
                     and not allow_existing_symbol):
@@ -600,7 +608,7 @@ def _place_entry_order_safely(exchange, symbol: str, side: str, quantity: float,
                 result = exchange.place_market_order(
                     symbol, side, quantity, **kwargs
                 )
-                if tp_only:
+                if tp_only or enforce_final_tp:
                     from exit_controls import reconcile_tp_only_exits
                     protected = None
                     position_side = "LONG" if str(side).upper() == "BUY" else "SHORT"
@@ -776,6 +784,7 @@ def _submit_tp_only_managed_market(exchange, symbol: str, side: str,
         result = _place_entry_order_safely(
             exchange, symbol, side, quantity, order_type="MARKET",
             client_order_id=client_id, final_tp_price=tp,
+            enforce_final_tp=True,
         )
     except TPOnlyProtectionError as exc:
         accepted = dict(exc.order) if isinstance(exc.order, dict) else {}

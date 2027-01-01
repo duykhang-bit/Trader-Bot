@@ -331,10 +331,54 @@ def _conditional_reduce_only_orders(symbol, regular, algos):
                 yield endpoint, id_key, order
 
 
-def reconcile_flat_tp_only_exits(exchange, symbol):
-    """Remove stale conditional exits only while a symbol remains flat."""
+def _managed_pending_client_ids(symbol, managed_entries):
+    managed = {}
+    records = managed_entries if isinstance(managed_entries, dict) else {}
+    for record in records.values():
+        if not isinstance(record, dict) or record.get("symbol") != symbol:
+            continue
+        client_id = str(record.get("client_order_id") or "")
+        try:
+            quantity = float(record.get("qty") or 0)
+            tp_price = float(record.get("tp") or 0)
+        except (TypeError, ValueError):
+            continue
+        if client_id and quantity > 0 and tp_price > 0:
+            managed[client_id] = record
+    return managed
+
+
+def _managed_pending_order(order, managed):
+    client_id = str(order.get("clientOrderId") or order.get("origClientOrderId") or "")
+    record = managed.get(client_id)
+    if record is None:
+        return False
+    try:
+        order_qty = float(order.get("origQty", order.get("quantity", order.get("qty", 0))) or 0)
+        owned_qty = float(record.get("qty") or 0)
+    except (TypeError, ValueError):
+        return False
+    direction = str(record.get("side") or "").upper()
+    if direction not in {"LONG", "SHORT"}:
+        return False
+    expected_side = "BUY" if direction == "LONG" else "SELL"
+    order_side = str(order.get("side") or "").upper()
+    return (
+        _same_number(order_qty, owned_qty)
+        and order_side in ("", expected_side)
+    )
+
+
+def reconcile_flat_tp_only_exits(exchange, symbol, *, managed_entries=None,
+                                  active_grid=False):
+    """Remove stale exits only while flat and reject unmanaged entry orders."""
     symbol = normalize_symbol(symbol)
     with symbol_close_lock(symbol):
+        if active_grid:
+            return {
+                "ok": False, "flat": True, "placed": False, "cancelled": 0,
+                "error": "Active Grid Copy is incompatible with TP-only mode",
+            }
         if _live_position_amount(exchange, symbol) != 0:
             return {"ok": False, "flat": False, "placed": False, "cancelled": 0}
         regular = _orders_list(exchange._get(
@@ -343,6 +387,20 @@ def reconcile_flat_tp_only_exits(exchange, symbol):
         algos = _orders_list(exchange._get("/fapi/v1/openAlgoOrders", signed=True))
         if _live_position_amount(exchange, symbol) != 0:
             return {"ok": False, "flat": False, "placed": False, "cancelled": 0}
+        managed = _managed_pending_client_ids(symbol, managed_entries)
+        incompatible = [
+            order for order in regular
+            if order.get("symbol") == symbol and not _reduce_only(order)
+            and not _managed_pending_order(order, managed)
+        ]
+        if incompatible:
+            ids = [str(order.get("orderId") or order.get("clientOrderId") or "unknown")
+                   for order in incompatible]
+            return {
+                "ok": False, "flat": True, "placed": False, "cancelled": 0,
+                "error": "Unmanaged pending entries are incompatible with TP-only mode: "
+                         + ", ".join(ids),
+            }
         stale = list(_conditional_reduce_only_orders(symbol, regular, algos))
         cancelled = 0
         for endpoint, id_key, order in stale:

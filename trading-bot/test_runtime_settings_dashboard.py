@@ -138,11 +138,13 @@ class ExitPolicyDashboardTests(unittest.TestCase):
                 web._state = {"_watchlist": []}
                 web._lock = threading.RLock()
                 web._config = types.SimpleNamespace(FIXED_COINS=[])
-                web._exchange = types.SimpleNamespace(
-                    _get=lambda path, params=None, signed=False: [
-                        {"symbol": "EXITUSDT", "positionAmt": "0"}
-                    ]
-                )
+                def exchange_state(path, params=None, signed=False):
+                    if path.endswith("positionRisk"):
+                        return [{"symbol": "EXITUSDT", "positionAmt": "0"}]
+                    if path.endswith("openOrders") or path.endswith("openAlgoOrders"):
+                        return []
+                    raise AssertionError(path)
+                web._exchange = types.SimpleNamespace(_get=exchange_state)
                 web.app.config["TESTING"] = True
                 client = web.app.test_client()
                 with client.session_transaction() as session:
@@ -233,6 +235,42 @@ class ExitPolicyDashboardTests(unittest.TestCase):
                 self.assertFalse(response.get_json()["ok"])
                 web._exchange.get_ticker_price.assert_not_called()
                 web._exchange.place_market_order.assert_not_called()
+            finally:
+                web._state, web._lock, web._config, web._exchange = (
+                    old_state, old_lock, old_config, old_exchange
+                )
+
+    def test_web_quick_trade_rechecks_policy_at_submit_boundary(self):
+        import exit_controls
+        import web_dashboard as web
+        with tempfile.TemporaryDirectory() as directory:
+            exit_controls.configure_store(os.path.join(directory, "exit.json"))
+            old_state, old_lock, old_config, old_exchange = (
+                web._state, web._lock, web._config, web._exchange
+            )
+            try:
+                exchange = mock.Mock()
+                def activate_then_price(symbol):
+                    exit_controls.set_tp_only_exit(symbol, True)
+                    return 100
+                exchange.get_ticker_price.side_effect = activate_then_price
+                exchange.set_leverage.return_value = 5
+                exchange.get_account_balance.return_value = 100
+                web._state = {"_watchlist": ["QUICKUSDT"]}
+                web._lock = threading.RLock()
+                web._config = types.SimpleNamespace(MAX_ORDER_USDT=10, LEVERAGE=5)
+                web._exchange = exchange
+                web.app.config["TESTING"] = True
+                client = web.app.test_client()
+                with client.session_transaction() as session:
+                    session["authenticated"] = True
+                with mock.patch("qty_utils.calc_qty_precise", return_value=(1.0, {})):
+                    response = client.post("/api/quick_trade", json={
+                        "symbol": "QUICKUSDT", "side": "LONG",
+                    })
+                self.assertEqual(response.status_code, 409)
+                self.assertFalse(response.get_json()["ok"])
+                exchange.place_market_order.assert_not_called()
             finally:
                 web._state, web._lock, web._config, web._exchange = (
                     old_state, old_lock, old_config, old_exchange
@@ -362,6 +400,78 @@ class ExitPolicyDashboardTests(unittest.TestCase):
                     old_state, old_lock, old_exchange
                 )
 
+    def test_activation_publishes_policy_before_automated_tp_can_resume(self):
+        import exit_controls
+        import web_dashboard as web
+        from exchange import BinanceFutures
+        with tempfile.TemporaryDirectory() as directory:
+            exit_controls.configure_store(os.path.join(directory, "exit.json"))
+            exchange = BinanceFutures.__new__(BinanceFutures)
+            exchange._tick_cache = {"LOCKUSDT": 0.1}
+            exchange._post = mock.Mock(return_value={"algoId": 99})
+            def get_state(path, params=None, signed=False):
+                if path.endswith("positionRisk"):
+                    return [{"symbol": "LOCKUSDT", "positionAmt": "2"}]
+                if path.endswith("openOrders"):
+                    return []
+                if path.endswith("openAlgoOrders"):
+                    return {"orders": [{
+                        "symbol": "LOCKUSDT", "algoId": 7,
+                        "orderType": "TAKE_PROFIT_MARKET",
+                        "triggerPrice": "120", "quantity": "2",
+                        "side": "SELL", "reduceOnly": True,
+                    }]}
+                raise AssertionError(path)
+            exchange._get = get_state
+            old_state, old_lock, old_exchange = web._state, web._lock, web._exchange
+            entered_persist = threading.Event()
+            release_persist = threading.Event()
+            tp_done = threading.Event()
+            activation = []
+            tp_result = []
+            original_persist = exit_controls._store._persist_locked
+            def blocked_persist():
+                entered_persist.set()
+                self.assertTrue(release_persist.wait(2))
+                original_persist()
+            try:
+                web._state = {"_watchlist": ["LOCKUSDT"], "trade_log": []}
+                web._lock = threading.RLock()
+                web._exchange = exchange
+                with mock.patch.object(
+                    exit_controls._store, "_persist_locked",
+                    side_effect=blocked_persist,
+                ):
+                    activation_thread = threading.Thread(
+                        target=lambda: activation.append(
+                            web._apply_tp_only_policy("LOCKUSDT", True)
+                        )
+                    )
+                    activation_thread.start()
+                    self.assertTrue(entered_persist.wait(2))
+                    def place_tp():
+                        tp_result.append(exchange.place_take_profit_order(
+                            "LOCKUSDT", "SELL", 2, 120,
+                        ))
+                        tp_done.set()
+                    tp_thread = threading.Thread(target=place_tp)
+                    tp_thread.start()
+                    self.assertFalse(tp_done.wait(0.1))
+                    exchange._post.assert_not_called()
+                    release_persist.set()
+                    activation_thread.join(2)
+                    tp_thread.join(2)
+                self.assertFalse(activation_thread.is_alive())
+                self.assertFalse(tp_thread.is_alive())
+                self.assertTrue(activation[0][0]["tp_only_exit"])
+                self.assertEqual(tp_result[0]["algoId"], 7)
+                exchange._post.assert_not_called()
+            finally:
+                release_persist.set()
+                web._state, web._lock, web._exchange = (
+                    old_state, old_lock, old_exchange
+                )
+
     def test_enable_while_flat_cleans_conditional_exits_from_both_apis(self):
         import exit_controls
         import web_dashboard as web
@@ -374,8 +484,6 @@ class ExitPolicyDashboardTests(unittest.TestCase):
                     return [{"symbol": "FLATUSDT", "positionAmt": "0"}]
                 if path.endswith("openOrders"):
                     return [
-                        {"symbol": "FLATUSDT", "orderId": 1,
-                         "type": "LIMIT", "reduceOnly": False},
                         {"symbol": "FLATUSDT", "orderId": 2,
                          "type": "STOP_MARKET", "reduceOnly": True},
                     ]
@@ -410,6 +518,117 @@ class ExitPolicyDashboardTests(unittest.TestCase):
                     ("/fapi/v1/order", {"symbol": "FLATUSDT", "orderId": 2}),
                     ("/fapi/v1/algoOrder", {"symbol": "FLATUSDT", "algoId": 3}),
                 ])
+            finally:
+                web._state, web._lock, web._exchange = (
+                    old_state, old_lock, old_exchange
+                )
+    def test_flat_activation_rejects_active_grid_and_unmanaged_entry(self):
+        import exit_controls
+        import web_dashboard as web
+
+        class Exchange:
+            def __init__(self, pending=None):
+                self.pending = list(pending or [])
+                self.deleted = []
+            def _get(self, path, params=None, signed=False):
+                if path.endswith("positionRisk"):
+                    return [{"symbol": "FLATUSDT", "positionAmt": "0"}]
+                if path.endswith("openOrders"):
+                    return self.pending
+                if path.endswith("openAlgoOrders"):
+                    return []
+                raise AssertionError(path)
+            def _delete(self, endpoint, params):
+                self.deleted.append((endpoint, params))
+
+        with tempfile.TemporaryDirectory() as directory:
+            exit_controls.configure_store(os.path.join(directory, "exit.json"))
+            old_state, old_lock, old_exchange = web._state, web._lock, web._exchange
+            try:
+                web._lock = threading.RLock()
+                web.app.config["TESTING"] = True
+                client = web.app.test_client()
+                with client.session_transaction() as session:
+                    session["authenticated"] = True
+
+                web._state = {
+                    "_watchlist": ["FLATUSDT"], "trade_log": [],
+                    "grid_copy_symbols": {"FLATUSDT"},
+                }
+                web._exchange = Exchange()
+                active_grid = client.post("/api/coins/exit-policy", json={
+                    "symbol": "FLATUSDT", "tp_only_exit": True,
+                })
+                self.assertEqual(active_grid.status_code, 409)
+                self.assertIn("Grid Copy", active_grid.get_json()["msg"])
+                self.assertFalse(exit_controls.is_tp_only("FLATUSDT"))
+                self.assertEqual(web._exchange.deleted, [])
+
+                web._state = {"_watchlist": ["FLATUSDT"], "trade_log": []}
+                web._exchange = Exchange([{
+                    "symbol": "FLATUSDT", "orderId": 41,
+                    "clientOrderId": "legacy_limit", "type": "LIMIT",
+                    "side": "BUY", "origQty": "2", "reduceOnly": False,
+                }])
+                unmanaged = client.post("/api/coins/exit-policy", json={
+                    "symbol": "FLATUSDT", "tp_only_exit": True,
+                })
+                self.assertEqual(unmanaged.status_code, 409)
+                self.assertIn("Unmanaged pending", unmanaged.get_json()["msg"])
+                self.assertFalse(exit_controls.is_tp_only("FLATUSDT"))
+                self.assertEqual(web._exchange.deleted, [])
+            finally:
+                web._state, web._lock, web._exchange = (
+                    old_state, old_lock, old_exchange
+                )
+
+    def test_flat_activation_allows_durably_managed_entry_with_final_tp(self):
+        import exit_controls
+        import web_dashboard as web
+
+        class Exchange:
+            def __init__(self):
+                self.deleted = []
+            def _get(self, path, params=None, signed=False):
+                if path.endswith("positionRisk"):
+                    return [{"symbol": "FLATUSDT", "positionAmt": "0"}]
+                if path.endswith("openOrders"):
+                    return [{
+                        "symbol": "FLATUSDT", "orderId": 42,
+                        "clientOrderId": "managed_limit", "type": "LIMIT",
+                        "side": "BUY", "origQty": "2", "reduceOnly": False,
+                    }]
+                if path.endswith("openAlgoOrders"):
+                    return []
+                raise AssertionError(path)
+            def _delete(self, endpoint, params):
+                self.deleted.append((endpoint, params))
+
+        with tempfile.TemporaryDirectory() as directory:
+            exit_controls.configure_store(os.path.join(directory, "exit.json"))
+            old_state, old_lock, old_exchange = web._state, web._lock, web._exchange
+            try:
+                web._state = {
+                    "_watchlist": ["FLATUSDT"], "trade_log": [],
+                    "pending_smart_orders": {"managed_limit": {
+                        "symbol": "FLATUSDT", "side": "LONG",
+                        "client_order_id": "managed_limit", "qty": 2,
+                        "sl": 90, "tp": 120, "timestamp": 1,
+                        "strategy": "test",
+                    }},
+                }
+                web._lock = threading.RLock()
+                web._exchange = Exchange()
+                web.app.config["TESTING"] = True
+                client = web.app.test_client()
+                with client.session_transaction() as session:
+                    session["authenticated"] = True
+                response = client.post("/api/coins/exit-policy", json={
+                    "symbol": "FLATUSDT", "tp_only_exit": True,
+                })
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(exit_controls.is_tp_only("FLATUSDT"))
+                self.assertEqual(web._exchange.deleted, [])
             finally:
                 web._state, web._lock, web._exchange = (
                     old_state, old_lock, old_exchange

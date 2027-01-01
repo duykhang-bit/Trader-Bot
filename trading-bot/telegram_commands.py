@@ -1470,8 +1470,7 @@ class TelegramCommandHandler:
             if not exchange:
                 self.send("❌ Không kết nối được exchange")
                 return
-            from exit_controls import is_tp_only
-            tp_only = is_tp_only(symbol)
+            from exit_controls import is_tp_only, symbol_close_lock
 
             lev      = getattr(self.config, "LEVERAGE", 10)
             max_usdt = getattr(self.config, "MAX_ORDER_USDT", 15)
@@ -1576,6 +1575,25 @@ class TelegramCommandHandler:
             close_side = "SELL" if signal == "LONG" else "BUY"
             order_side  = "BUY"  if signal == "LONG" else "SELL"
 
+            with symbol_close_lock(symbol):
+                tp_only = is_tp_only(symbol)
+                if not tp_only and order_type == "LIMIT":
+                    try:
+                        exchange.place_limit_order(symbol, order_side, qty, entry_price)
+                        placed_type = "LIMIT"
+                    except Exception as e:
+                        logger.error(f"LIMIT failed → MARKET: {e}")
+                        exchange.place_market_order(symbol, order_side, qty)
+                        entry_price = exchange.get_ticker_price(symbol)
+                        placed_type = "MARKET"
+                elif not tp_only:
+                    result = place_smart_order(
+                        exchange, symbol, signal, qty, entry_info, self.config,
+                        bot_state=self.state, bot_lock=self.lock,
+                    )
+                    entry_price = result.get("price", entry_price)
+                    placed_type = result.get("type", "MARKET")
+
             if tp_only:
                 managed_limit = self.state.get("_submit_managed_limit")
                 managed_market = self.state.get("_submit_tp_only_managed_market")
@@ -1608,20 +1626,6 @@ class TelegramCommandHandler:
                         raise RuntimeError("TP-only MARKET entry was not accepted")
                     entry_price = result.get("price") or exchange.get_ticker_price(symbol)
                     placed_type = "MARKET"
-            elif order_type == "LIMIT":
-                try:
-                    exchange.place_limit_order(symbol, order_side, qty, entry_price)
-                    placed_type = "LIMIT"
-                except Exception as e:
-                    logger.error(f"LIMIT failed → MARKET: {e}")
-                    exchange.place_market_order(symbol, order_side, qty)
-                    entry_price = exchange.get_ticker_price(symbol)
-                    placed_type = "MARKET"
-            else:
-                result = place_smart_order(exchange, symbol, signal, qty, entry_info, self.config,
-                                            bot_state=self.state, bot_lock=self.lock)
-                entry_price = result.get("price", entry_price)
-                placed_type = result.get("type", "MARKET")
 
             import time as _time
             _time.sleep(1)
