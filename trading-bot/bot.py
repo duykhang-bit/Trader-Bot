@@ -449,6 +449,14 @@ from exit_controls import symbol_close_lock as _exit_symbol_close_lock
 _entry_capacity_lock = threading.Lock()  # serialize final account-wide entry checks
 
 
+def _autopilot_v2_entry_enabled() -> bool:
+    """Final-submit guard for the explicit AutoPilot v2 REAL switch."""
+    with lock:
+        runtime_on = bool(state.get("running")) and not bool(state.get("paused"))
+        service = state.get("_autopilot_v2_service")
+    return runtime_on and service is not None and service.entry_enabled()
+
+
 def _position_close_lock(symbol: str) -> threading.RLock:
     """Return the shared close lock for one symbol."""
     return _exit_symbol_close_lock(symbol)
@@ -1799,13 +1807,19 @@ def _ws_realtime_pump_short(sym: str, entry_price: float, ws_high: float,
             "PUMP_WS_STRONG_SL_BUFFER_PCT" if is_strong else "PUMP_WS_LIGHT_SL_BUFFER_PCT",
             6.0 if is_strong else 3.5,
         )
-        tp_pct = getattr(
-            config,
-            "PUMP_WS_STRONG_TP_PCT" if is_strong else "PUMP_WS_LIGHT_TP_PCT",
-            15.0 if is_strong else 8.0,
+        light_fallback_pct = getattr(config, "PUMP_WS_LIGHT_TP_PCT", 8.0)
+        strong_fallback_pct = getattr(config, "PUMP_WS_STRONG_TP_PCT", 15.0)
+        pump_low = float(tracker.get("pump_low") or 0.0)
+        from pump_detector import pump_retracement_targets
+        light_tp, strong_tp, has_structure = pump_retracement_targets(
+            entry_price,
+            pump_low,
+            light_fallback_pct=light_fallback_pct,
+            strong_fallback_pct=strong_fallback_pct,
         )
+        target_ratio = 0.786 if is_strong else 0.618
+        tp_price = round(strong_tp if is_strong else light_tp, 8)
         sl_price = round(ws_high * (1 + sl_buffer_pct / 100), 8)
-        tp_price = round(entry_price * (1 - tp_pct / 100), 8)
         risk = sl_price - entry_price
         reward = entry_price - tp_price
         rr = reward / risk if risk > 0 else 0.0
@@ -1850,11 +1864,18 @@ def _ws_realtime_pump_short(sym: str, entry_price: float, ws_high: float,
                 6.0 if is_strong else 3.0,
             )
             drop_now = (ws_high - revalidated_price) / ws_high * 100
-            new_tp = round(revalidated_price * (1 - tp_pct / 100), 8)
+            new_light_tp, new_strong_tp, new_has_structure = pump_retracement_targets(
+                revalidated_price,
+                pump_low,
+                light_fallback_pct=light_fallback_pct,
+                strong_fallback_pct=strong_fallback_pct,
+            )
+            new_tp = round(new_strong_tp if is_strong else new_light_tp, 8)
             new_rr = (revalidated_price - new_tp) / (sl_price - revalidated_price) \
                 if sl_price > revalidated_price else 0.0
             if drop_now <= max_drop_pct and new_rr >= min_rr:
                 entry_price, tp_price, rr = revalidated_price, new_tp, new_rr
+                has_structure = new_has_structure
                 prepared = (prepared[0], type(prepared[1])("MARKET", revalidated_price,
                             "falling_below_entry"), prepared[2])
             else:
@@ -1933,6 +1954,11 @@ def _ws_realtime_pump_short(sym: str, entry_price: float, ws_high: float,
             "rearm_high": ws_high,
             "below_peak_ticks": 0,
         })
+        target_note = (
+            f"Fib {target_ratio * 100:.1f}% về đáy ${pump_low:,.6g}"
+            if has_structure else
+            f"fallback -{(strong_fallback_pct if is_strong else light_fallback_pct):.1f}%"
+        )
         notifier_ref.telegram.send(
             f"⚡ <b>REALTIME SHORT — PUMP {tier.upper()}</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -1940,7 +1966,7 @@ def _ws_realtime_pump_short(sym: str, entry_price: float, ws_high: float,
             f"🔴 Entry : <b>${entry_price:,.6g}</b>\n"
             f"📍 WS high: <b>${ws_high:,.6g}</b>\n"
             f"🛑 SL    : <b>${sl_price:,.6g}</b> (+{sl_buffer_pct:.1f}% high)\n"
-            f"🎯 TP    : <b>${tp_price:,.6g}</b> (-{tp_pct:.1f}%)\n"
+            f"🎯 TP    : <b>${tp_price:,.6g}</b> ({target_note})\n"
             f"📐 RR    : 1:{rr:.1f}   📦 Qty: {qty}\n"
             f"⏰ {datetime.now().strftime('%H:%M:%S')}"
         )
@@ -9022,11 +9048,13 @@ if __name__ == "__main__":
         with lock:
             return bool(state.get("running")) and not bool(state.get("paused"))
 
-    def _ap_enter(symbol, side, notional, lev, stop_of, tag, max_notional=None):
+    def _ap_enter(symbol, side, notional, lev, stop_of, tag, max_notional=None,
+                  submit_guard=None):
         """Market entry LONG/SHORT + exchange SL. stop_of(fill_price) -> SL price."""
         try:
-            if not _ap_runtime_on():
-                return {"ok": False, "error": "Bot đang Pause"}
+            entry_guard = submit_guard or _ap_runtime_on
+            if not entry_guard():
+                return {"ok": False, "error": "Bot hoặc chiến lược đang tắt"}
             if _get_live_position_amt(exchange, symbol) != 0:
                 return {"ok": False, "error": "Coin đang có vị thế khác, không vào"}
             available = float(exchange.get_account_balance() or 0)
@@ -9049,7 +9077,7 @@ if __name__ == "__main__":
                 state.setdefault("autopilot_pending_symbols", {})[symbol] = time.time()
             order_side, exit_side = ("BUY", "SELL") if side == "LONG" else ("SELL", "BUY")
             placed = _place_entry_order_safely(exchange, symbol, order_side, qty, order_type="MARKET",
-                                               client_order_id=cid, submit_guard=_ap_runtime_on)
+                                               client_order_id=cid, submit_guard=entry_guard)
             if not placed:
                 with lock:
                     state.get("autopilot_pending_symbols", {}).pop(symbol, None)
@@ -9086,7 +9114,7 @@ if __name__ == "__main__":
             return {"ok": False, "error": "Không lấy được giá để đặt SL"}
         sign = 1 if side == "LONG" else -1
         return _ap_enter(symbol, side, notional, lev, lambda px: px * (1 - sign * dist), "autopilot_v2",
-                         max_notional=max_notional)
+                         max_notional=max_notional, submit_guard=_autopilot_v2_entry_enabled)
 
     def _ap_owned_amt(symbol, pos):
         """Lượng vị thế trên sàn nếu đúng chiều + khớp khối lượng AutoPilot, ngược lại None."""
@@ -9140,8 +9168,8 @@ if __name__ == "__main__":
             return {"ok": False, "error": "Bot đang tắt"}
         """Nhồi lệnh: vào thêm CÙNG CHIỀU trên coin AutoPilot đang giữ, rồi đặt lại SL cho cả lệnh."""
         try:
-            if not _ap_runtime_on():
-                return {"ok": False, "error": "Bot đang Pause"}
+            if not _autopilot_v2_entry_enabled():
+                return {"ok": False, "error": "Công tắc kiếm tiền đang tắt"}
             amt = _ap_owned_amt(symbol, pos)
             sign = 1 if side == "LONG" else -1
             if not amt or amt * sign <= 0:
@@ -9160,7 +9188,7 @@ if __name__ == "__main__":
             with lock:
                 state.setdefault("autopilot_pending_symbols", {})[symbol] = time.time()
             placed = _place_entry_order_safely(exchange, symbol, order_side, qty, order_type="MARKET",
-                                               client_order_id=cid, submit_guard=_ap_runtime_on,
+                                               client_order_id=cid, submit_guard=_autopilot_v2_entry_enabled,
                                                allow_existing_symbol=True)
             if not placed:
                 return {"ok": False, "error": "EntryGate chặn lệnh nhồi"}
@@ -9257,7 +9285,8 @@ if __name__ == "__main__":
                                           position_fn=exchange.get_position,
                                           equity_fn=exchange.get_total_equity,
                                           can_trade_fn=_ap_runtime_on,
-                                          capital_share_fn=lambda: 1.0 - _bab_share())
+                                          capital_share_fn=lambda: 1.0 - _bab_share(),
+                                          control_lock=_entry_capacity_lock)
         state["_autopilot_v2_service"] = autopilot_v2
         with lock:
             state.setdefault("profit_protection_excluded_symbols", set()).update(autopilot_v2.owned_symbols())

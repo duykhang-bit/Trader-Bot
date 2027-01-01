@@ -264,7 +264,7 @@ class V2Test(unittest.TestCase):
     def test_pyramid_real_uses_add_callback(self):
         adds = []
         self.svc.add_callback = lambda *a: (adds.append(a) or {"ok": True, "qty": 1.0, "entry": 103.0, "sl": a[5]})
-        self.svc.set_config(mode="REAL", confirm=True, real_capital=200)
+        self.svc.set_config(mode="REAL", enabled=True, confirm=True, real_capital=200)
         self.sig["SOLUSDT"] = 1
         self.svc.run_once()
         self.info["SOLUSDT"].update(close=103.0, high=103.5)
@@ -281,7 +281,7 @@ class V2Test(unittest.TestCase):
 
     def test_failed_add_keeps_trailing_only(self):
         self.svc.add_callback = lambda *a: {"ok": False, "error": "thiếu tiền"}
-        self.svc.set_config(mode="REAL", confirm=True, real_capital=200)
+        self.svc.set_config(mode="REAL", enabled=True, confirm=True, real_capital=200)
         self.sig["SOLUSDT"] = 1
         self.svc.run_once()
         self.info["SOLUSDT"].update(close=103.0, high=103.5)   # trail = 103.5 − 6 = 97.5
@@ -349,7 +349,7 @@ class V2Test(unittest.TestCase):
         self.assertAlmostEqual(heat, p["qty"] * 4.0 / 200.0)            # chỉ phần lời có thể trả lại
 
     def test_real_uses_callbacks(self):
-        self.svc.set_config(mode="REAL", confirm=True, real_capital=200)
+        self.svc.set_config(mode="REAL", enabled=True, confirm=True, real_capital=200)
         self.sig["ETHUSDT"] = -1
         self.svc.run_once()
         sym, side, notional, lev, stop = self.calls["open"][0]
@@ -368,8 +368,25 @@ class V2Test(unittest.TestCase):
         self.assertEqual(self.calls["close"], ["ETHUSDT"])
         self.assertEqual(self.svc.owned_symbols(), set())
 
+    def test_disabled_real_service_manages_owned_position_without_new_entries(self):
+        self.svc.set_config(mode="REAL", enabled=True, confirm=True, real_capital=200)
+        self.sig["ETHUSDT"] = -1
+        self.svc.run_once()
+        self.assertEqual(len(self.calls["open"]), 1)
+
+        self.svc.set_config(enabled=False)
+        self.info["ETHUSDT"].update(low=90.0, keep=-1)
+        self.ex.prices["ETHUSDT"] = 92.0
+        self.sig["BTCUSDT"] = 1
+        self.next_bar()
+        self.svc.run_once()
+
+        self.assertEqual(self.calls["move"], [("ETHUSDT", 96.0)])
+        self.assertEqual(len(self.calls["open"]), 1)
+        self.assertIsNone(self.pos("BTCUSDT"))
+
     def test_sync_real_removes_and_blocks(self):
-        self.svc.set_config(mode="REAL", confirm=True, real_capital=200)
+        self.svc.set_config(mode="REAL", enabled=True, confirm=True, real_capital=200)
         self.sig["ETHUSDT"] = -1
         self.svc.run_once()
         self.svc.sync_real(lambda s: {"positionAmt": "0"})
@@ -381,11 +398,12 @@ class V2Test(unittest.TestCase):
         self.assertTrue(self.svc.set_config(risk_pct=1)["ok"])
         self.assertEqual(self.svc.snapshot()["risk_pct"], 0.01)
         self.assertTrue(self.svc.set_config(risk_pct=0.015)["ok"])
-        self.assertFalse(self.svc.set_config(risk_pct=0.03)["ok"])
+        self.assertTrue(self.svc.set_config(risk_pct=0.03)["ok"])
         self.assertFalse(self.svc.set_config(mode="REAL")["ok"])
         self.assertTrue(self.svc.set_config(mode="REAL", confirm=True)["ok"])
-        self.assertTrue(self.svc.set_config(enabled=True)["ok"])       # không còn tối thiểu $50
-        self.assertTrue(self.svc.set_config(real_capital=20, enabled=True)["ok"])
+        self.assertFalse(self.svc.set_config(enabled=True)["ok"])
+        self.assertTrue(self.svc.set_config(enabled=True, confirm=True)["ok"])       # không còn tối thiểu $50
+        self.assertTrue(self.svc.set_config(real_capital=20, enabled=True, confirm=True)["ok"])
 
     def test_persists(self):
         self.sig["BTCUSDT"] = -1
@@ -446,7 +464,16 @@ class RealOnlyTest(unittest.TestCase):
     def test_default_is_real_and_paper_rejected(self):
         svc = self.make()
         self.assertEqual(svc.snapshot()["mode"], "REAL")
+        self.assertFalse(svc.snapshot()["enabled"])
         self.assertFalse(svc.set_config(mode="PAPER")["ok"])
+        self.assertFalse(svc.set_config(enabled=True)["ok"])
+        self.assertTrue(svc.set_config(enabled=True, confirm=True)["ok"])
+
+    def test_corrupt_state_stays_disabled(self):
+        with open(self.file, "w", encoding="utf-8") as fh:
+            fh.write('{"enabled": "yes", "mode": "REAL"}')
+        svc = self.make()
+        self.assertFalse(svc.snapshot()["enabled"])
 
     def test_saved_paper_state_migrates_to_real(self):
         import json
@@ -454,11 +481,11 @@ class RealOnlyTest(unittest.TestCase):
             json.dump({"mode": "PAPER", "enabled": True, "positions": {"BTCUSDT": {"side": -1, "qty": 1, "entry": 100,
                        "stop": 108, "opened_at": 0}}}, fh)
         snap = self.make().snapshot()
-        self.assertEqual((snap["mode"], snap["enabled"], snap["positions"]), ("REAL", True, {}))
+        self.assertEqual((snap["mode"], snap["enabled"], snap["positions"]), ("REAL", False, {}))
 
     def test_capital_auto_uses_wallet_equity(self):
         svc = self.make()
-        svc.set_config(enabled=True)
+        svc.set_config(enabled=True, confirm=True)
         self.sig["ETHUSDT"] = -1
         svc.run_once()
         _, _, notional, lev, _ = self.opens[0]
@@ -469,6 +496,7 @@ class RealOnlyTest(unittest.TestCase):
     def test_manual_capital_overrides_wallet(self):
         svc = self.make()
         svc.set_config(real_capital=40)
+        svc.set_config(enabled=True, confirm=True)
         self.sig["ETHUSDT"] = 1
         svc.run_once()
         self.assertAlmostEqual(self.opens[0][2], 0.125 * 40.0)
@@ -477,6 +505,7 @@ class RealOnlyTest(unittest.TestCase):
         svc = self.make()
         self.assertFalse(svc.set_config(leverage=7)["ok"])
         self.assertTrue(svc.set_config(leverage=20)["ok"])
+        self.assertTrue(svc.set_config(enabled=True, confirm=True)["ok"])
         self.info["BTCUSDT"]["atr"] = 4.0                   # 4×ATR = 16% nhưng 20x → SL tối đa 4.5%
         self.sig["BTCUSDT"] = 1
         svc.run_once()
@@ -490,6 +519,7 @@ class RealOnlyTest(unittest.TestCase):
         svc = self.make()
         svc.open_callback = lambda *a, **k: (calls.append((a, k)) or {"ok": True, "qty": 0.05, "entry": 100.0, "sl": a[4]})
         self.equity[0] = 18.0
+        svc.set_config(enabled=True, confirm=True)
         self.sig["SOLUSDT"] = -1
         svc.run_once()
         (sym, side, notional, lev, stop), kw = calls[0]
@@ -501,6 +531,7 @@ class RealOnlyTest(unittest.TestCase):
         calls = []
         svc = self.make()
         svc.set_config(min_lot=False)
+        svc.set_config(enabled=True, confirm=True)
         svc.open_callback = lambda *a, **k: (calls.append(k) or {"ok": False, "error": "nhỏ"})
         self.sig["SOLUSDT"] = -1
         svc.run_once()
@@ -509,6 +540,7 @@ class RealOnlyTest(unittest.TestCase):
     def test_paused_bot_keeps_bar_for_after_resume(self):
         on = [False]
         svc = self.make()
+        svc.set_config(enabled=True, confirm=True)
         svc.can_trade_fn = lambda: on[0]
         self.sig["SOLUSDT"] = -1
         self.assertEqual(svc.run_once()["state"], "paused")

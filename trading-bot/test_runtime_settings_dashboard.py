@@ -90,6 +90,39 @@ class TradeHistoryFileEndpointTests(unittest.TestCase):
                 body = client.get("/api/trade_history_file").get_json()
         self.assertTrue(body["ok"], body)
         self.assertEqual(body["count"], 1)
+class AutoPilotV2DashboardTests(unittest.TestCase):
+    def test_real_enable_confirmation_reaches_service(self):
+        import web_dashboard as web
+
+        class Service:
+            def __init__(self):
+                self.calls = []
+
+            def set_config(self, **kwargs):
+                self.calls.append(kwargs)
+                if kwargs.get("enabled") and not kwargs.get("confirm"):
+                    return {"ok": False, "error": "confirmation required"}
+                return {"ok": True}
+
+        service = Service()
+        old_state, old_lock = web._state, web._lock
+        try:
+            web._state = {"_autopilot_v2_service": service}
+            web._lock = threading.RLock()
+            web.app.config["TESTING"] = True
+            client = web.app.test_client()
+            with client.session_transaction() as session:
+                session["authenticated"] = True
+            denied = client.post("/api/autopilot-v2/config", json={"enabled": True})
+            allowed = client.post("/api/autopilot-v2/config", json={"enabled": True, "confirm": True})
+        finally:
+            web._state, web._lock = old_state, old_lock
+
+        self.assertEqual(denied.status_code, 400)
+        self.assertEqual(allowed.status_code, 200)
+        self.assertEqual([c["confirm"] for c in service.calls], [False, True])
+
+
 class ExitPolicyDashboardTests(unittest.TestCase):
     def test_add_and_update_validate_and_persist_tp_only(self):
         import exit_controls

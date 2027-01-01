@@ -24,6 +24,15 @@ class DashboardFeatureParityTests(unittest.TestCase):
         self.assertIn("/controls-panel", routes)
         self.assertNotIn("/classic", routes)
 
+    def test_self_earning_control_is_explicit_and_independent(self):
+        self.assertIn("Bật lệnh kiếm tiền", PRO_HTML)
+        self.assertIn("Rủi ro mỗi lệnh", PRO_HTML)
+        self.assertIn("REAL (lệnh thật)", PRO_HTML)
+        self.assertIn("Xác nhận bật?", PRO_HTML)
+        self.assertIn("/api/autopilot-v2/config", PRO_HTML)
+        self.assertIn("/api/autopilot/config", PRO_HTML)
+        self.assertIn("/api/autopilot-bab/config", PRO_HTML)
+
     def test_tp_only_control_and_configuration_route_are_exposed(self):
         html = LEGACY_CONTROLS_PATH.read_text(encoding="utf-8")
         routes = {rule.rule for rule in web_dashboard.app.url_map.iter_rules()}

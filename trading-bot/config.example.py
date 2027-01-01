@@ -147,6 +147,15 @@ PUMP_ENTRY_COOLDOWN_SEC = 7
 PUMP_MARKET_ENTRY_PROXIMITY_PCT = 0.20
 PUMP_MAX_ABOVE_ENTRY_PCT = 0.75
 PUMP_MAX_RETEST_DISTANCE_PCT = 5.0
+# Realtime light/strong TP follows the tracked pump structure: 61.8%/78.6%
+# of the distance from entry toward pump_low. These percentages are used only
+# as a safe fallback when no valid pump_low is available.
+PUMP_WS_LIGHT_TP_PCT = 8.0
+PUMP_WS_STRONG_TP_PCT = 15.0
+# Existing SL, leverage, sizing, RR, and late-entry guards remain independent.
+PUMP_WS_LIGHT_SL_BUFFER_PCT = 3.5
+PUMP_WS_STRONG_SL_BUFFER_PCT = 6.0
+PUMP_WS_MIN_RR = 1.5
 # Pump exits are opt-in so global profit monitors do not close them early.
 PROFIT_LOCK_APPLY_PUMP = False
 PP_APPLY_PUMP = False

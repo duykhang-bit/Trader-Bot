@@ -651,7 +651,9 @@ function renderAutopilot(a,ver){
   document.querySelectorAll('#ap-pyr button').forEach(x=>x.classList.toggle('on',(x.dataset.y==='1')===!!a.pyramid));
   $('ap-lev').innerHTML=C.opts.map(o=>`<button data-k="${o}" class="${+o===+kv?'on':''}">${C.fmt(o)}</button>`).join('');
   if(!apEdit){$('ap-paper').value=a.paper_capital;$('ap-real').value=a.real_capital}
-  $('ap-toggle').textContent=a.enabled?'TẮT AutoPilot '+apVer:'BẬT AutoPilot '+apVer+' ('+a.mode+' · '+C.fmt(kv)+')';
+  $('ap-toggle').textContent=apVer==='v2'
+    ?(a.enabled?'TẮT lệnh kiếm tiền':'Bật lệnh kiếm tiền ('+a.mode+' · '+C.fmt(kv)+')')
+    :(a.enabled?'TẮT AutoPilot '+apVer:'BẬT AutoPilot '+apVer+' ('+a.mode+' · '+C.fmt(kv)+')');
   $('ap-toggle').className='btn '+(a.enabled?'danger':'primary');
   const bt=a.backtest||{rows:[]},cur=r=>C.bt==='lev'?+r.lev===+kv:Math.abs(r.risk/100-kv)<1e-9;
   $('ap-bt-sub').textContent=`TEST ${bt.period} · vốn $${bt.capital}`+(bt.stop_pct?` · SL ${bt.stop_pct}%`:'');
@@ -717,8 +719,9 @@ $('ap-lev2').onclick=e=>{const b=e.target.closest('button[data-l2]');if(!b||!apL
 $('ap-paper-save').onclick=e=>apSet(e.currentTarget,{paper_capital:+$('ap-paper').value});
 $('ap-real-save').onclick=e=>apSet(e.currentTarget,{real_capital:+$('ap-real').value});
 $('ap-toggle').onclick=e=>{if(!apLast)return;const on=!apLast.enabled,C=apCfg();
-  if(on&&apLast.mode==='REAL'&&!confirm(`BẬT AutoPilot ${apVer} REAL: vào lệnh thật (${C.lbl.toLowerCase()} ${C.fmt(apLast[C.knob])}) với vốn ${apLast.capital_auto&&apVer==='v2'?'= toàn bộ số dư ví Futures':'$'+apLast.real_capital}?`))return;
-  if(!on&&!confirm('Tắt AutoPilot '+apVer+'? Vị thế đang mở giữ nguyên SL, không mở lệnh mới.'))return;
+  const feature=apVer==='v2'?'lệnh kiếm tiền':'AutoPilot '+apVer;
+  if(on&&apLast.mode==='REAL'&&!confirm(`BẬT ${feature} REAL (lệnh thật): ${C.lbl.toLowerCase()} ${C.fmt(apLast[C.knob])}, đòn bẩy ${apLast.leverage||'--'}x, vốn ${apLast.capital_auto&&apVer==='v2'?'= toàn bộ số dư ví Futures':'$'+apLast.real_capital}. Xác nhận bật?`))return;
+  if(!on&&!confirm('Tắt '+feature+'? Vị thế đang mở giữ nguyên SL và tiếp tục được đối soát, không mở lệnh mới.'))return;
   apSet(e.currentTarget,{enabled:on,confirm:on&&apLast.mode==='REAL'})};
 
 async function manualRefresh(b){b.disabled=true;const t=b.textContent;b.textContent='Đang tải…';

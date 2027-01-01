@@ -28,7 +28,8 @@ class BabCapTests(unittest.TestCase):
         self.bot = bot
         with bot.lock:
             self.saved = {k: bot.state.get(k) for k in ("_exchange", "running", "paused", "bab_symbols",
-                                                         "open_positions")}
+                                                         "open_positions", "_autopilot_service",
+                                                         "_autopilot_v2_service")}
             bot.state.update(_exchange=None, running=True, paused=False)
 
     def tearDown(self):
@@ -61,6 +62,25 @@ class BabCapTests(unittest.TestCase):
         bot.state["bab_symbols"] = {"B1USDT"}
         ex = CapExchange({"B1USDT": 1})
         self.assertFalse(self.gate(ex, "B1USDT"))
+
+    def test_v2_submit_guard_is_independent_of_v1_and_bab(self):
+        bot = self.bot
+
+        class V2:
+            enabled = False
+
+            def entry_enabled(self):
+                return self.enabled
+
+        service = V2()
+        bot.state["_autopilot_v2_service"] = service
+        bot.state["_autopilot_service"] = object()
+        bot.state["bab_symbols"] = {"B1USDT"}
+        self.assertFalse(bot._autopilot_v2_entry_enabled())
+        service.enabled = True
+        self.assertTrue(bot._autopilot_v2_entry_enabled())
+        bot.state["paused"] = True
+        self.assertFalse(bot._autopilot_v2_entry_enabled())
 
     def test_n_capped_open_excludes_bab(self):
         bot = self.bot

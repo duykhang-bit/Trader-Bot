@@ -705,6 +705,43 @@ class PumpExchangeIntegrationTests(unittest.TestCase):
         bot._release_single_instance()
 
 
+class PumpStructureTargetTests(unittest.TestCase):
+    def test_light_and_strong_targets_follow_pump_bottom(self):
+        from pump_detector import pump_retracement_targets
+
+        light, strong, structured = pump_retracement_targets(120.0, 100.0)
+        lower_light, lower_strong, lower_structured = pump_retracement_targets(120.0, 80.0)
+
+        self.assertTrue(structured and lower_structured)
+        self.assertLessEqual(100.0, strong)
+        self.assertLess(strong, light)
+        self.assertLess(light, 120.0)
+        self.assertLess(lower_light, light)
+        self.assertLess(lower_strong, strong)
+
+    def test_structure_target_change_keeps_entry_sl_and_rr_guard_inputs(self):
+        from pump_detector import pump_retracement_targets
+
+        entry, pump_high, sl_buffer_pct = 120.0, 125.0, 6.0
+        sl = pump_high * (1 + sl_buffer_pct / 100)
+        light_a, strong_a, _ = pump_retracement_targets(entry, 100.0)
+        light_b, strong_b, _ = pump_retracement_targets(entry, 90.0)
+
+        self.assertEqual(entry, 120.0)
+        self.assertEqual(sl, 132.5)
+        self.assertGreater((entry - light_b) / (sl - entry), (entry - light_a) / (sl - entry))
+        self.assertGreater((entry - strong_b) / (sl - entry), (entry - strong_a) / (sl - entry))
+
+    def test_missing_structure_uses_existing_percentage_fallbacks(self):
+        from pump_detector import pump_retracement_targets
+
+        light, strong, structured = pump_retracement_targets(
+            100.0, 0.0, light_fallback_pct=10.0, strong_fallback_pct=15.0
+        )
+        self.assertFalse(structured)
+        self.assertEqual((light, strong), (90.0, 85.0))
+
+
 class PumpDetectorReversalGateTests(unittest.TestCase):
     def test_reversal_required_only_when_enabled(self):
         import pandas as pd

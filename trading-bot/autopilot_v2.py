@@ -33,6 +33,7 @@ import logging
 import os
 import threading
 import time
+from contextlib import nullcontext
 
 import numpy as np
 
@@ -103,7 +104,7 @@ def signals(frames):
 class AutoPilotV2Service:
     def __init__(self, exchange, *, open_callback=None, close_callback=None, move_stop_callback=None,
                  add_callback=None, position_fn=None, equity_fn=None, default_mode="REAL", can_trade_fn=None, now_fn=time.time, persistence_file=PERSISTENCE_FILE,
-                 capital_share_fn=None):
+                 capital_share_fn=None, control_lock=None):
         self.exchange = exchange
         self.open_callback = open_callback
         self.close_callback = close_callback
@@ -111,6 +112,7 @@ class AutoPilotV2Service:
         self.add_callback = add_callback
         self.equity_fn = equity_fn
         self.can_trade_fn = can_trade_fn
+        self.control_lock = control_lock
         self.capital_share_fn = capital_share_fn   # phần vốn v2 được dùng (1 − % vốn BAB)
         self._share_last = 1.0
         self._equity_cache = (0.0, 0.0)
@@ -128,9 +130,10 @@ class AutoPilotV2Service:
                       "last_bar": 0, "last_signal": {}, "last_plan": {}, "updated_at": 0.0, "error": ""}
         self._load()
         if default_mode == "REAL" and self._data["mode"] != "REAL":
-            # Bỏ chế độ PAPER: lệnh giấy cũ không có trên sàn → xóa, chuyển hẳn sang REAL
+            # PAPER cũ chưa từng được xác nhận cho lệnh thật. Chuyển dữ liệu về
+            # REAL nhưng luôn tắt để người dùng phải xác nhận rõ ràng trước khi bật.
             n = len(self._data["positions"])
-            self._data.update(mode="REAL", positions={}, blocked={}, cool_until={}, equity=[], last_bar=0)
+            self._data.update(enabled=False, mode="REAL", positions={}, blocked={}, cool_until={}, equity=[], last_bar=0)
             self._event("mode", f"Bỏ PAPER, chạy REAL (xóa {n} lệnh giấy)")
             self._persist()
 
@@ -139,13 +142,30 @@ class AutoPilotV2Service:
         try:
             with open(self._file, "r", encoding="utf-8") as fh:
                 saved = json.load(fh)
+            if not isinstance(saved, dict):
+                raise ValueError("state must be a JSON object")
+            if "enabled" in saved and not isinstance(saved["enabled"], bool):
+                raise ValueError("enabled must be true/false")
+            if "mode" in saved and saved["mode"] not in ("PAPER", "REAL"):
+                raise ValueError("mode must be PAPER or REAL")
+            for key, default in self._data.items():
+                if key not in saved or key in ("enabled", "mode"):
+                    continue
+                value = saved[key]
+                if isinstance(default, float):
+                    valid = isinstance(value, (int, float)) and not isinstance(value, bool)
+                else:
+                    valid = isinstance(value, type(default))
+                if not valid:
+                    raise ValueError(f"{key} has invalid type")
             for k in self._data:
                 if k in saved:
                     self._data[k] = saved[k]
         except FileNotFoundError:
-            pass
+            self._data["enabled"] = False
         except Exception as exc:
-            logger.warning("[AutoPilotV2] load failed: %s", exc)
+            self._data["enabled"] = False
+            logger.warning("[AutoPilotV2] load failed; trading remains disabled: %s", exc)
 
     def _persist(self):
         try:
@@ -193,8 +213,25 @@ class AutoPilotV2Service:
         d["capital_auto"] = not (d.get("real_capital") or 0) > 0
         return d
 
+    def entry_enabled(self) -> bool:
+        """Return whether a final REAL entry submission is still authorized."""
+        with self._lock:
+            return bool(self._data["enabled"]) and self._data["mode"] == "REAL"
+
     def set_config(self, *, enabled=None, mode=None, real_capital=None, paper_capital=None, risk_pct=None,
                    pyramid=None, leverage=None, min_lot=None, confirm=False):
+        # The bot passes its final-submit lock here. A disable either wins before
+        # the final guard, or waits until an already-authorized submit finishes.
+        with (self.control_lock if self.control_lock is not None else nullcontext()):
+            return self._set_config(
+                enabled=enabled, mode=mode, real_capital=real_capital,
+                paper_capital=paper_capital, risk_pct=risk_pct,
+                pyramid=pyramid, leverage=leverage, min_lot=min_lot,
+                confirm=confirm,
+            )
+
+    def _set_config(self, *, enabled=None, mode=None, real_capital=None, paper_capital=None, risk_pct=None,
+                    pyramid=None, leverage=None, min_lot=None, confirm=False):
         with self._lock:
             if min_lot is not None:
                 self._data["min_lot"] = bool(min_lot)
@@ -240,6 +277,8 @@ class AutoPilotV2Service:
                 self._data["paper_cash"] = cap
                 self._data["equity"] = []
             if enabled is not None:
+                if bool(enabled) and self._data["mode"] == "REAL" and not confirm:
+                    return {"ok": False, "error": "Cần xác nhận REAL để bật lệnh kiếm tiền"}
                 self._data["enabled"] = bool(enabled)
                 self._event("toggle", "BẬT" if enabled else "TẮT (vị thế đang mở vẫn giữ SL)")
             self._persist()
@@ -264,10 +303,13 @@ class AutoPilotV2Service:
             try:
                 with self._lock:
                     on = self._data["enabled"]
+                    has_positions = bool(self._data["positions"])
                 self.check_stops()
                 if self.position_fn:
                     self.sync_real(self.position_fn)
-                if on:
+                # Turning entries off never abandons owned positions: continue
+                # trend reconciliation and exchange-stop maintenance until flat.
+                if on or has_positions:
                     self.run_once()
             except Exception as exc:
                 logger.warning("[AutoPilotV2] worker error: %s", exc)
@@ -389,10 +431,11 @@ class AutoPilotV2Service:
                 min(p["stop"], bi["low"] + TRAIL_ATR * bi["atr"])
             with self._lock:
                 pyr = bool(self._data.get("pyramid", True))
+                entries_on = bool(self._data["enabled"]) or mode == "PAPER"
                 risk_now = float(self._data["risk_pct"])
                 base_now = self._base(mode, prices)
             last_add = p.get("last_add", p["entry"])
-            if (pyr and p.get("units", 1) < MAX_UNITS and bi["atr"] > 0 and base_now > 0
+            if (entries_on and pyr and p.get("units", 1) < MAX_UNITS and bi["atr"] > 0 and base_now > 0
                     and side * (bi["close"] - last_add) >= ADD_ATR * bi["atr"]
                     and not ((side > 0 and px <= new) or (side < 0 and px >= new))):
                 dist = min(STOP_ATR * bi["atr"] / bi["close"], self._max_dist())
@@ -443,7 +486,8 @@ class AutoPilotV2Service:
             want = sig.get(s, 0)
             with self._lock:
                 already = s in self._data["positions"]
-            if not want or already or blocked.get(s) == want or s in cool or prices[s] <= 0 or base <= 0:
+                entries_on = bool(self._data["enabled"]) or mode == "PAPER"
+            if not entries_on or not want or already or blocked.get(s) == want or s in cool or prices[s] <= 0 or base <= 0:
                 continue
             if info[s].get("no_long" if want > 0 else "no_short"):
                 with self._lock:
@@ -494,6 +538,10 @@ class AutoPilotV2Service:
                                                    "units": 1, "last_add": fill}
                 self._event("open", f"PAPER {label} {symbol} @ {fill:.6g} · giá trị ${notional:.2f} · SL {stop:.6g}")
             return
+        with self._lock:
+            if not self._data["enabled"]:
+                self._event("skip", f"REAL {symbol} không vào: công tắc kiếm tiền đang TẮT")
+                return
         if self.open_callback is None:
             return
         stop = price * (1 - side * dist)
@@ -541,6 +589,10 @@ class AutoPilotV2Service:
                 self._data["paper_cash"] -= fee
                 self._event("add", f"PAPER nhồi {label} {symbol} @ {fill:.6g} · thêm ${notional:.2f} · SL cả lệnh {new_stop:.6g}")
             return True
+        with self._lock:
+            if not self._data["enabled"]:
+                self._event("skip", f"REAL nhồi {symbol} bỏ qua: công tắc kiếm tiền đang TẮT")
+                return False
         if self.add_callback is None:
             return False
         res = self.add_callback(symbol, label, notional, lev, pos, new_stop) or {}
