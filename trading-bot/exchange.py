@@ -274,7 +274,8 @@ class BinanceFutures:
 
     def place_market_order(self, symbol: str, side: str, quantity: float,
                            reduce_only: bool = False,
-                           client_order_id: str = "") -> dict:
+                           client_order_id: str = "", *,
+                           source: str = "strategy_exit", reason: str = "") -> dict:
         """
         Đặt lệnh market.
 
@@ -284,6 +285,13 @@ class BinanceFutures:
                 Dùng ``True`` cho mọi close path để dữ liệu quantity cũ không
                 thể vô tình đảo SHORT thành LONG (hoặc ngược lại).
         """
+        from exit_controls import (
+            make_client_id, register_accepted_exit, require_authorized_exit,
+        )
+        if reduce_only:
+            require_authorized_exit(symbol, source)
+            if not client_order_id:
+                client_order_id = make_client_id(source)
         # Convert to int if whole number (Binance rejects "113295.0" for some coins)
         if quantity == int(quantity):
             quantity = int(quantity)
@@ -298,6 +306,10 @@ class BinanceFutures:
         if client_order_id:
             params["newClientOrderId"] = client_order_id
         result = self._post("/fapi/v1/order", params)
+        if reduce_only:
+            register_accepted_exit(
+                symbol, source, result, reason=reason, client_id=client_order_id
+            )
         tag = " reduce-only" if reduce_only else ""
         logger.info(f"Market{tag} order placed: {side} {quantity} {symbol} @ market")
         return result
@@ -391,8 +403,17 @@ class BinanceFutures:
         )
         return result
 
-    def place_stop_loss_order(self, symbol: str, side: str, quantity: float, stop_price: float) -> dict:
-        """SL — dùng Algo Conditional Order API, fallback sang order thường"""
+    def place_stop_loss_order(self, symbol: str, side: str, quantity: float,
+                              stop_price: float, *, source: str = "bot_sl",
+                              reason: str = "") -> dict:
+        """SL — dùng Algo Conditional Order API, fallback sang order thường."""
+        from exit_controls import (
+            authorize_bot_exit, make_client_id, register_accepted_exit,
+        )
+        if not authorize_bot_exit(symbol, source, conditional_kind="stop_loss"):
+            logger.info("TP-only policy skipped SL for %s (source=%s)", symbol, source)
+            return {"skipped": True, "policy": "tp_only_exit", "source": source}
+        client_id = make_client_id(source)
         price = self._round_price(stop_price, symbol)
         if quantity == int(quantity):
             quantity = int(quantity)
@@ -404,8 +425,12 @@ class BinanceFutures:
                 "triggerPrice": str(price),
                 "quantity": str(quantity),
                 "reduceOnly": "true",
-                "workingType": "MARK_PRICE"
+                "workingType": "MARK_PRICE",
+                "clientAlgoId": client_id,
             })
+            register_accepted_exit(
+                symbol, source, result, reason=reason, client_id=client_id
+            )
             logger.info(f"SL placed (algo): {side} {symbol} qty={quantity} @ {price}")
             return result
         except Exception as e:
@@ -417,13 +442,31 @@ class BinanceFutures:
                 "quantity": str(quantity),
                 "reduceOnly": "true",
                 "workingType": "MARK_PRICE",
-                "timeInForce": "GTC"
+                "timeInForce": "GTC",
+                "newClientOrderId": client_id,
             })
+            register_accepted_exit(
+                symbol, source, result, reason=reason, client_id=client_id
+            )
             logger.info(f"SL placed (regular): {side} {symbol} qty={quantity} @ {price}")
             return result
 
-    def place_take_profit_order(self, symbol: str, side: str, quantity: float, stop_price: float) -> dict:
-        """TP — dùng Algo Conditional Order API, fallback sang order thường"""
+    def place_take_profit_order(self, symbol: str, side: str, quantity: float,
+                                stop_price: float, *, source: str = "final_tp",
+                                reason: str = "", _policy_reconciled: bool = False) -> dict:
+        """Final full-position TP — conditional API with regular fallback."""
+        from exit_controls import (
+            is_tp_only, make_client_id, reconcile_tp_only_exits,
+            register_accepted_exit, require_authorized_exit,
+        )
+        require_authorized_exit(symbol, source, conditional_kind="take_profit")
+        if is_tp_only(symbol) and not _policy_reconciled:
+            position_side = "LONG" if str(side).upper() == "SELL" else "SHORT"
+            reconciled = reconcile_tp_only_exits(
+                self, symbol, position_side, quantity, stop_price
+            )
+            return reconciled.get("order") or reconciled
+        client_id = make_client_id(source)
         price = self._round_price(stop_price, symbol)
         if quantity == int(quantity):
             quantity = int(quantity)
@@ -435,8 +478,12 @@ class BinanceFutures:
                 "triggerPrice": str(price),
                 "quantity": str(quantity),
                 "reduceOnly": "true",
-                "workingType": "MARK_PRICE"
+                "workingType": "MARK_PRICE",
+                "clientAlgoId": client_id,
             })
+            register_accepted_exit(
+                symbol, source, result, reason=reason, client_id=client_id
+            )
             logger.info(f"TP placed (algo): {side} {symbol} qty={quantity} @ {price}")
             return result
         except Exception as e:
@@ -448,8 +495,12 @@ class BinanceFutures:
                 "quantity": str(quantity),
                 "reduceOnly": "true",
                 "workingType": "MARK_PRICE",
-                "timeInForce": "GTC"
+                "timeInForce": "GTC",
+                "newClientOrderId": client_id,
             })
+            register_accepted_exit(
+                symbol, source, result, reason=reason, client_id=client_id
+            )
             logger.info(f"TP placed (regular): {side} {symbol} qty={quantity} @ {price}")
             return result
 
@@ -478,7 +529,10 @@ class BinanceFutures:
             return
         side = "SELL" if amt > 0 else "BUY"
         quantity = abs(amt)
-        return self.place_market_order(symbol, side, quantity, reduce_only=True)
+        return self.place_market_order(
+            symbol, side, quantity, reduce_only=True,
+            source="manual", reason="Explicit close_position call",
+        )
 
     def get_realized_pnl(self, symbol: str, start_time_ms: int) -> float:
         """

@@ -90,5 +90,42 @@ class TradeHistoryFileEndpointTests(unittest.TestCase):
                 body = client.get("/api/trade_history_file").get_json()
         self.assertTrue(body["ok"], body)
         self.assertEqual(body["count"], 1)
+class ExitPolicyDashboardTests(unittest.TestCase):
+    def test_add_and_update_validate_and_persist_tp_only(self):
+        import exit_controls
+        import scanner
+        import web_dashboard as web
+        with tempfile.TemporaryDirectory() as directory:
+            exit_controls.configure_store(os.path.join(directory, "exit.json"))
+            old_state, old_lock, old_config = web._state, web._lock, web._config
+            try:
+                web._state = {"_watchlist": []}
+                web._lock = threading.RLock()
+                web._config = types.SimpleNamespace(FIXED_COINS=[])
+                web.app.config["TESTING"] = True
+                client = web.app.test_client()
+                with client.session_transaction() as session:
+                    session["authenticated"] = True
+                with patch.object(web, "_save_coins_to_config"), \
+                     patch.object(scanner, "WATCHLIST", []):
+                    bad = client.post("/api/coins/add", json={
+                        "symbol": "EXITUSDT", "tp_only_exit": "yes"
+                    })
+                    self.assertEqual(bad.status_code, 400)
+                    added = client.post("/api/coins/add", json={
+                        "symbol": "EXITUSDT", "tp_only_exit": True
+                    }).get_json()
+                    self.assertTrue(added["ok"])
+                    self.assertTrue(exit_controls.is_tp_only("EXITUSDT"))
+                    updated = client.post("/api/coins/exit-policy", json={
+                        "symbol": "EXITUSDT", "tp_only_exit": False
+                    }).get_json()
+                    self.assertTrue(updated["ok"])
+                    self.assertFalse(exit_controls.is_tp_only("EXITUSDT"))
+                    self.assertIn("Normal bot exits", updated["warning"])
+            finally:
+                web._state, web._lock, web._config = old_state, old_lock, old_config
+
+
 if __name__ == "__main__":
     unittest.main()

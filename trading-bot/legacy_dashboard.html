@@ -1443,8 +1443,17 @@ async function addCoin() {
     let sym = inp.value.trim().toUpperCase();
     if (!sym) return;
     if (!sym.endsWith('USDT')) sym += 'USDT';
-    const r = await apiPost('/api/coins/add', {symbol: sym});
+    const tpOnly = !!document.getElementById('add-coin-tp-only')?.checked;
+    const r = await apiPost('/api/coins/add', {symbol: sym, tp_only_exit: tpOnly});
     if (r.ok) { inp.value = ''; delete _savedInputs['add-coin-input']; }
+    refresh();
+}
+async function setCoinTpOnly(sym, enabled) {
+    if (enabled && !confirm(`Bật TP only cho ${sym}? Bot sẽ không đặt SL, không max-loss, không trailing/profit protection/partial TP; vị thế vẫn có thể bị đóng tay hoặc thanh lý.`)) {
+        refresh(); return;
+    }
+    const r = await apiPost('/api/coins/exit-policy', {symbol: sym, tp_only_exit: !!enabled});
+    if (r.warning) toast(r.warning, r.ok);
     refresh();
 }
 async function removeCoin(sym) { await apiPost('/api/coins/remove', {symbol: sym}); refresh(); }
@@ -2149,12 +2158,17 @@ function renderDashboard(d) {
     html += `<div class="section"><h2>&#x1F4CB; Watchlist (${d.watchlist.length} coins)</h2>
         <div class="control-row">
             <input id="add-coin-input" placeholder="e.g. XRPUSDT" style="width:140px" onkeydown="if(event.key==='Enter')addCoin()">
+            <label style="font-size:11px;color:#f0b90b;display:inline-flex;align-items:center;gap:4px">
+              <input id="add-coin-tp-only" type="checkbox"> TP only
+            </label>
             <button class="btn btn-blue btn-sm" onclick="addCoin()">+ Add</button>
         </div>
+        <div style="font-size:10px;color:#f0b90b;margin-top:4px">TP only tắt bot SL/liquidation protection, max-loss, strategy exit, partial TP, trailing và Profit Protection. Chỉ final TP tự đóng; đóng tay và thanh lý sàn vẫn có thể xảy ra.</div>
         <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">`;
     d.watchlist.forEach(sym => {
         const name = sym.replace('USDT','');
-        html += `<div class="coin-tag">${name} <span class="remove" onclick="removeCoin('${sym}')">x</span></div>`;
+        const tpOnly = !!(d.exit_policies && d.exit_policies[sym] && d.exit_policies[sym].tp_only_exit);
+        html += `<div class="coin-tag">${name} <label title="Only final full TP may auto-close" style="font-size:9px;color:${tpOnly?'#f0b90b':'#8b949e'}"><input type="checkbox" ${tpOnly?'checked':''} onchange="setCoinTpOnly('${sym}',this.checked)">TP</label> <span class="remove" onclick="removeCoin('${sym}')">x</span></div>`;
     });
     html += `</div></div>`;
 

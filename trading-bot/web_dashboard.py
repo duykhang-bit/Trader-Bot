@@ -936,6 +936,9 @@ def api_state():
         "liq_data": dict(sorted(liq_data.items(), key=lambda x: x[1].get("total_vol", 0), reverse=True)[:10]) if liq_data else {},
         "trades_history": trades_fmt,
         "watchlist": watchlist,
+        "exit_policies": {
+            sym: __import__("exit_controls").get_policy(sym) for sym in watchlist
+        },
         "pp_state": {k: {"tier": v.get("tier",1), "current_sl": v.get("current_sl",0),
                          "trailing_sl": v.get("trailing_sl",0), "peak": v.get("peak_price",0),
                          "peak_price": v.get("peak_price",0),
@@ -1748,6 +1751,9 @@ def api_add_coin():
     symbol = data.get("symbol", "").upper().strip()
     if not symbol or not symbol.endswith("USDT"):
         return jsonify({"ok": False, "msg": "Symbol must end with USDT"})
+    tp_only = data.get("tp_only_exit", False)
+    if not isinstance(tp_only, bool):
+        return jsonify({"ok": False, "msg": "tp_only_exit must be boolean"}), 400
 
     with _lock:
         wl = _state.get("_watchlist", [])
@@ -1767,11 +1773,55 @@ def api_add_coin():
     except Exception:
         pass
 
-    # Save to config.py
+    # Save watchlist and persist only explicit TP-only overrides.
     _save_coins_to_config(wl)
+    from exit_controls import set_tp_only_exit
+    set_tp_only_exit(symbol, tp_only)
 
-    logger.info(f"Coin added: {symbol}")
-    return jsonify({"ok": True, "msg": f"Added {symbol}"})
+    logger.info(f"Coin added: {symbol} tp_only_exit={tp_only}")
+    return jsonify({"ok": True, "msg": f"Added {symbol}",
+                    "tp_only_exit": tp_only})
+
+
+@app.route("/api/coins/exit-policy", methods=["POST"])
+def api_coin_exit_policy():
+    """Update TP-only mode for an existing watchlist symbol."""
+    data = request.get_json() or {}
+    symbol = str(data.get("symbol") or "").strip().upper()
+    enabled = data.get("tp_only_exit")
+    if not symbol or not symbol.endswith("USDT"):
+        return jsonify({"ok": False, "msg": "Symbol must end with USDT"}), 400
+    if not isinstance(enabled, bool):
+        return jsonify({"ok": False, "msg": "tp_only_exit must be boolean"}), 400
+    with _lock:
+        if symbol not in _state.get("_watchlist", []):
+            return jsonify({"ok": False, "msg": f"{symbol} not in watchlist"}), 404
+    from exit_controls import set_tp_only_exit
+    policy = set_tp_only_exit(symbol, enabled)
+    reconciled = None
+    if enabled and _exchange is not None:
+        with _lock:
+            trade = next((row for row in reversed(_state.get("trade_log", []))
+                          if row.get("symbol") == symbol
+                          and row.get("status") == "OPEN"
+                          and float(row.get("tp") or 0) > 0), None)
+        if trade is not None:
+            try:
+                from exit_controls import reconcile_tp_only_exits
+                reconciled = reconcile_tp_only_exits(
+                    _exchange, symbol, trade.get("side", "LONG"),
+                    float(trade.get("qty") or 0), float(trade["tp"]),
+                )
+            except Exception as exc:
+                logger.warning(f"[ExitControls] reconcile {symbol}: {exc}")
+                reconciled = {"ok": False, "error": str(exc)[:160]}
+    warning = (
+        "TP-only: bot SL, liquidation protection, max-loss, strategy exits, "
+        "partial TP, trailing and profit protection are disabled. Manual and "
+        "exchange/liquidation closes remain possible."
+    ) if enabled else "Normal bot exits restored."
+    return jsonify({"ok": True, "symbol": symbol, **policy,
+                    "warning": warning, "reconciled": reconciled})
 
 
 @app.route("/api/coins/remove", methods=["POST"])
@@ -2071,7 +2121,8 @@ def api_close_position():
             if batch == int(batch):
                 batch = int(batch)
             _exchange.place_market_order(
-                symbol, close_side, batch, reduce_only=True
+                symbol, close_side, batch, reduce_only=True,
+                source="manual_web", reason="Explicit dashboard close",
             )
             remaining -= batch
 

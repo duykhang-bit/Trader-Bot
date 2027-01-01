@@ -1,0 +1,170 @@
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+import exit_controls as ec
+from exchange import BinanceFutures
+
+
+class PolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "exit-controls.json")
+        ec.configure_store(self.path)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_missing_policy_is_legacy_behavior_and_false_removes_override(self):
+        self.assertEqual(ec.get_policy("adausdt"), {"tp_only_exit": False})
+        ec.set_tp_only_exit("ADAUSDT", True)
+        self.assertTrue(ec.is_tp_only("adausdt"))
+        self.assertFalse(os.path.exists(self.path + ".tmp"))
+        with open(self.path, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["policies"]["ADAUSDT"], {"tp_only_exit": True})
+        ec.set_tp_only_exit("ADAUSDT", False)
+        self.assertFalse(ec.is_tp_only("ADAUSDT"))
+        self.assertEqual(ec.ExitControlStore(self.path).policies(), {})
+
+    def test_tp_only_blocks_every_early_exit_but_allows_final_tp_and_manual(self):
+        ec.set_tp_only_exit("XUSDT", True)
+        blocked = [
+            "copy_leader_request", "strategy_time_exit", "autopilot_exit",
+            "max_loss", "pump_exit", "profit_lock", "trailing", "partial_tp",
+            "generic_stop", "emergency_exit", "strategy_exit",
+        ]
+        for source in blocked:
+            with self.subTest(source=source):
+                self.assertFalse(ec.authorize_bot_exit("XUSDT", source))
+        self.assertFalse(ec.authorize_bot_exit("XUSDT", "bot_sl", conditional_kind="stop_loss"))
+        self.assertFalse(ec.authorize_bot_exit("XUSDT", "final_tp", conditional_kind="market"))
+        self.assertTrue(ec.authorize_bot_exit("XUSDT", "final_tp", conditional_kind="take_profit"))
+        self.assertTrue(ec.authorize_bot_exit("XUSDT", "manual_web"))
+        self.assertTrue(ec.authorize_bot_exit("XUSDT", "liquidation"))
+        self.assertTrue(ec.authorize_bot_exit("LEGACYUSDT", "max_loss"))
+
+    def _exchange(self):
+        exchange = BinanceFutures.__new__(BinanceFutures)
+        exchange._tick_cache = {}
+        exchange._round_price = lambda price, symbol="", round_up=False: price
+        exchange._post = mock.Mock(return_value={"orderId": 77})
+        return exchange
+
+    def test_exchange_denies_market_close_skips_sl_and_tags_allowed_close(self):
+        ec.set_tp_only_exit("XUSDT", True)
+        exchange = self._exchange()
+        with self.assertRaises(PermissionError):
+            exchange.place_market_order("XUSDT", "SELL", 2, reduce_only=True,
+                                        source="max_loss")
+        self.assertFalse(exchange._post.called)
+        skipped = exchange.place_stop_loss_order("XUSDT", "SELL", 2, 90,
+                                                  source="bot_sl")
+        self.assertTrue(skipped["skipped"])
+        exchange.place_market_order("XUSDT", "SELL", 2, reduce_only=True,
+                                    source="manual_web", reason="button")
+        params = exchange._post.call_args.args[1]
+        self.assertTrue(params["newClientOrderId"].startswith("webclose_"))
+        owned = ec._store.find("XUSDT", order_id="77")
+        self.assertEqual(owned["source"], "manual_web")
+
+
+class ReconciliationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        ec.configure_store(os.path.join(self.tmp.name, "state.json"))
+        ec.set_tp_only_exit("XUSDT", True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_keeps_only_exact_full_final_tp_and_preserves_entry(self):
+        class Fake:
+            def __init__(self):
+                self.deleted = []
+                self.placed = []
+            def _get(self, path, params=None, signed=False):
+                if path.endswith("positionRisk"):
+                    return [{"symbol": "XUSDT", "positionAmt": "3"}]
+                if path.endswith("openOrders"):
+                    return [
+                        {"symbol": "XUSDT", "orderId": 1, "type": "LIMIT", "reduceOnly": False},
+                        {"symbol": "XUSDT", "orderId": 2, "type": "STOP_MARKET", "reduceOnly": True},
+                    ]
+                return {"orders": [
+                    {"symbol": "XUSDT", "algoId": 3, "orderType": "TAKE_PROFIT_MARKET",
+                     "triggerPrice": "120", "quantity": "1", "side": "SELL", "reduceOnly": True},
+                    {"symbol": "XUSDT", "algoId": 4, "orderType": "TAKE_PROFIT_MARKET",
+                     "triggerPrice": "120", "quantity": "3", "side": "SELL", "reduceOnly": True},
+                ]}
+            def _delete(self, endpoint, params):
+                self.deleted.append((endpoint, params))
+            def place_take_profit_order(self, *args, **kwargs):
+                self.placed.append((args, kwargs))
+                return {"algoId": 9}
+        exchange = Fake()
+        result = ec.reconcile_tp_only_exits(exchange, "XUSDT", "LONG", 3, 120)
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["placed"])
+        self.assertEqual({tuple(sorted(params.items())) for _, params in exchange.deleted}, {
+            (("orderId", 2), ("symbol", "XUSDT")),
+            (("algoId", 3), ("symbol", "XUSDT")),
+        })
+        self.assertEqual(exchange.placed, [])
+
+    def test_flat_recheck_places_nothing(self):
+        exchange = mock.Mock()
+        exchange._get.return_value = [{"symbol": "XUSDT", "positionAmt": "0"}]
+        result = ec.reconcile_tp_only_exits(exchange, "XUSDT", "LONG", 3, 120)
+        self.assertTrue(result["flat"])
+        exchange.place_take_profit_order.assert_not_called()
+
+
+class AttributionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        ec.configure_store(os.path.join(self.tmp.name, "state.json"))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_distinct_sources_are_evidence_backed_and_loss_is_not_sl_evidence(self):
+        cases = [
+            ("bot_sl", {"type": "STOP_MARKET", "clientOrderId": ""}, []),
+            ("final_tp", {"type": "TAKE_PROFIT_MARKET", "clientOrderId": ""}, []),
+            ("manual_ios", {"type": "MARKET", "clientOrderId": "ios_abc"}, []),
+            ("liquidation", {}, [{"incomeType": "INSURANCE_CLEAR"}]),
+            ("unknown", {"type": "MARKET", "clientOrderId": "external_x"}, []),
+        ]
+        for expected, order, income in cases:
+            with self.subTest(expected=expected):
+                order = {"orderId": 1, **order}
+                got = ec.resolve_close_source(None, "XUSDT", fills=[{"orderId": 1, "time": 2}],
+                                              orders=[order], income=income)
+                self.assertEqual(got["source"], expected)
+        for source in ("copy_leader_request", "strategy_time_exit"):
+            ec.register_accepted_exit("XUSDT", source, {"orderId": source})
+            got = ec.resolve_close_source(None, "XUSDT",
+                                          fills=[{"orderId": source, "time": 2}],
+                                          orders=[{"orderId": source, "type": "MARKET"}], income=[])
+            self.assertEqual(got["source"], source)
+        # A negative realized PnL field alone must remain unknown.
+        got = ec.resolve_close_source(None, "XUSDT",
+                                      fills=[{"orderId": 9, "time": 2, "realizedPnl": "-9"}],
+                                      orders=[{"orderId": 9, "type": "MARKET"}], income=[])
+        self.assertEqual(got["source"], "unknown")
+
+    def test_trade_history_preserves_close_source_and_reason(self):
+        import trade_history
+        path = os.path.join(self.tmp.name, "history.json")
+        rows = [{"symbol": "XUSDT", "status": "CLOSED",
+                 "close_source": "manual_ios",
+                 "close_reason": "Manual/iOS exchange action"}]
+        with mock.patch.object(trade_history, "HISTORY_FILE", path):
+            self.assertTrue(trade_history.save_history(rows))
+            self.assertEqual(trade_history.load_history(), rows)
+
+
+if __name__ == "__main__":
+    unittest.main()

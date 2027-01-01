@@ -128,7 +128,8 @@ def parse_leader_positions(payload):
 
 class CopyTradingService:
     def __init__(self, config, exchange, *, open_callback=None, close_callback=None,
-                 position_callback=None, pnl_callback=None, is_trading_enabled=lambda: False,
+                 position_callback=None, pnl_callback=None, close_source_callback=None,
+                 is_trading_enabled=lambda: False,
                  http_json=_http_json, now_fn=time.time, persistence_file=PERSISTENCE_FILE):
         self.config = config
         self.exchange = exchange
@@ -136,6 +137,7 @@ class CopyTradingService:
         self.close_callback = close_callback
         self.position_callback = position_callback
         self.pnl_callback = pnl_callback
+        self.close_source_callback = close_source_callback
         self.is_trading_enabled = is_trading_enabled
         self._http = http_json
         self._now = now_fn
@@ -368,7 +370,7 @@ class CopyTradingService:
             item = self._data["copies"].get(str(copy_id or ""))
             if not item or item.get("status") != "OPEN":
                 return {"ok": False, "error": "Không tìm thấy lệnh copy đang mở"}
-        self._close_copy(str(copy_id), "Đóng tay trên web")
+        self._close_copy(str(copy_id), "Đóng tay trên web", close_source="manual_web")
         with self._lock:
             still_open = str(copy_id) in self._data["copies"]
         return {"ok": not still_open, "error": "Đóng lỗi, xem nhật ký" if still_open else ""}
@@ -669,10 +671,17 @@ class CopyTradingService:
             if not info.get("active", True):
                 new = []
             self._persist_locked()
+        with self._lock:
+            suppress_leader_close = bool(self._data.get("auto_exit_enabled", False))
         for cid in to_close:
-            # Nếu auto_exit bật → bỏ qua close theo leader, để bot tự exit
-            if not self._data.get("auto_exit_enabled", False):
-                self._close_copy(cid, "Trader đã đóng")
+            # Existing persisted behavior: enabled means the bot owns exits and
+            # confirmed leader disappearance must not flatten the follower.
+            if suppress_leader_close:
+                with self._lock:
+                    self._event_locked("leader_close_suppressed", f"Giữ {cid}: trader đã đóng, bot tự quản lý exit")
+                    self._persist_locked()
+            else:
+                self._close_copy(cid, "Trader đã đóng", close_source="copy_leader_request")
         for pos in new:
             self._open_copy(pid, pos)
         with self._lock:
@@ -739,11 +748,13 @@ class CopyTradingService:
                 self._event_locked("error", f"{nickname}: {pos['symbol']} {pos['side']} không vào — {result.get('error') or 'lỗi'}")
             self._persist_locked()
 
-    def _close_copy(self, cid, why):
+    def _close_copy(self, cid, why, close_source="copy_leader_request"):
         with self._lock:
             item = copy.deepcopy(self._data["copies"].get(cid))
         if not item or item.get("status") != "OPEN":
             return
+        item["_close_source"] = close_source
+        item["_close_reason"] = why
         try:
             result = self.close_callback(item) if self.close_callback else {"ok": False, "error": "Chưa nối lệnh đóng"}
         except Exception as exc:
@@ -755,7 +766,10 @@ class CopyTradingService:
             if result.get("ok"):
                 live["status"] = "CLOSED"
                 live["closed_at"] = self._now()
-                live["close_reason"] = why if not result.get("already_closed") else "Đã đóng trên Binance (SL/khác)"
+                live["close_source"] = result.get("close_source") or close_source
+                live["close_reason"] = why if not result.get("already_closed") else (
+                    result.get("close_reason") or "Đã đóng trên Binance"
+                )
                 live["exit"] = _f(result.get("exit"))
                 self._data["closed"].append(live)
                 self._data["closed"] = self._data["closed"][-200:]
@@ -779,11 +793,18 @@ class CopyTradingService:
             amount = _f((live or {}).get("positionAmt"))
             same_side = (amount > 0 and item["side"] == "LONG") or (amount < 0 and item["side"] == "SHORT")
             if live is None or amount == 0 or not same_side:
+                evidence = {"source": "unknown", "reason": "Đã đóng trên Binance"}
+                if self.close_source_callback is not None:
+                    try:
+                        evidence = self.close_source_callback(item) or evidence
+                    except Exception as exc:
+                        logger.info("[CopyTrade] close attribution %s: %s", item["symbol"], exc)
                 with self._lock:
                     current = self._data["copies"].pop(cid, None)
                     if current:
                         current.update({"status": "CLOSED", "closed_at": self._now(),
-                                        "close_reason": "Đã đóng trên Binance (SL/bot/khác)"})
+                                        "close_source": evidence.get("source", "unknown"),
+                                        "close_reason": evidence.get("reason") or "Đã đóng trên Binance"})
                         self._data["closed"].append(current)
                         self._data["closed"] = self._data["closed"][-200:]
                         self._event_locked("close", f"Copy {item['symbol']} {item['side']} đã đóng trên Binance")

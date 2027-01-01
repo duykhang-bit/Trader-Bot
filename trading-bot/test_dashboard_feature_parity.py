@@ -24,6 +24,14 @@ class DashboardFeatureParityTests(unittest.TestCase):
         self.assertIn("/controls-panel", routes)
         self.assertNotIn("/classic", routes)
 
+    def test_tp_only_control_and_configuration_route_are_exposed(self):
+        html = LEGACY_CONTROLS_PATH.read_text(encoding="utf-8")
+        routes = {rule.rule for rule in web_dashboard.app.url_map.iter_rules()}
+        self.assertIn('id="add-coin-tp-only"', html)
+        self.assertIn("setCoinTpOnly", html)
+        self.assertIn("/api/coins/exit-policy", routes)
+        self.assertIn("liquidation", html)
+
 
 if __name__ == "__main__":
     unittest.main()

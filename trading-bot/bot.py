@@ -372,6 +372,10 @@ def _bot_paused() -> bool:
 
 def _cancel_reduce_only_orders(exchange, symbol: str, source: str) -> int:
     """Delete stale exits exactly while preserving manual entry orders."""
+    from exit_controls import is_tp_only
+    if is_tp_only(symbol) and source not in {"ExternalClose", "StartupSync", "ManualClose"}:
+        logger.info(f"[{source}] TP-only policy preserved final TP for {symbol}")
+        return 0
     cancelled = 0
     try:
         for order in exchange._get(
@@ -439,17 +443,15 @@ def _cancel_all_orders_if_unprotected(exchange, symbol: str, source: str) -> boo
         )
         return True
 
-# Serialize close/partial-close actions per symbol. The shared state lock only
-# protects Python data; it does not make Binance position reads + orders atomic.
-_position_close_locks_guard = threading.Lock()
-_position_close_locks: dict[str, threading.RLock] = {}
+# Serialize close/partial-close actions per symbol. The same lock is shared with
+# TP-only reconciliation so stale-exit cleanup cannot race a close.
+from exit_controls import symbol_close_lock as _exit_symbol_close_lock
 _entry_capacity_lock = threading.Lock()  # serialize final account-wide entry checks
 
 
 def _position_close_lock(symbol: str) -> threading.RLock:
     """Return the shared close lock for one symbol."""
-    with _position_close_locks_guard:
-        return _position_close_locks.setdefault(symbol, threading.RLock())
+    return _exit_symbol_close_lock(symbol)
 
 
 def _get_live_position_amt(exchange, symbol: str) -> float:
@@ -887,7 +889,10 @@ def _order_was_accepted(order: dict | None) -> bool:
         return True
     if status in _PUMP_TERMINAL_STATUSES:
         return False
-    return status in _PUMP_ACTIVE_STATUSES or bool(order.get("orderId"))
+    if order.get("skipped") and order.get("policy") == "tp_only_exit":
+        return True
+    return (status in _PUMP_ACTIVE_STATUSES
+            or bool(order.get("orderId")) or bool(order.get("algoId")))
 
 
 def _place_reserved_pump_order(exchange, prepared, symbol: str, quantity: float,
@@ -2910,6 +2915,19 @@ def price_updater(exchange):
                         pnl_pct = (close_price - entry) / entry * 100 if side == "LONG" else (entry - close_price) / entry * 100
                         pnl_usd = qty * (close_price - entry) if side == "LONG" else qty * (entry - close_price)
 
+                # Attribute from durable bot ownership plus Binance fills/orders.
+                # PnL sign and proximity to a configured price are not evidence
+                # of why an exchange-side close happened.
+                try:
+                    from exit_controls import resolve_close_source
+                    close_evidence = resolve_close_source(
+                        exchange, sym, info.get("open_time_ms", 0)
+                    )
+                except Exception as _attr_exc:
+                    logger.info(f"[Sync] close attribution failed {sym}: {_attr_exc}")
+                    close_evidence = {
+                        "source": "unknown", "reason": "Unknown exchange close"
+                    }
                 # Ghi lại state TRONG lock — chỉ một local OPEN record nhận
                 # aggregate PnL. Các split/duplicate OPEN cũ hơn vẫn được giữ
                 # nguyên metadata nhưng bị loại khỏi mọi thống kê local.
@@ -2928,6 +2946,8 @@ def price_updater(exchange):
                             "pnl_usdt": round(pnl_usd, 2),
                             "pnl_pct": round(pnl_pct, 2),
                             "note": "closed_external",
+                            "close_source": close_evidence.get("source", "unknown"),
+                            "close_reason": close_evidence.get("reason", "Unknown exchange close"),
                         })
                         for older in matching[:-1]:
                             older.update({
@@ -2970,28 +2990,19 @@ def price_updater(exchange):
                     notifier_inst = state.get("_notifier")
                     if notifier_inst:
                         icon = "✅" if pnl_usd >= 0 else "❌"
-                        sl_p = info.get("sl", 0)
-                        tp_p = info.get("tp", 0)
-                        pp_last = state.get("_pp_last_sl", {}).pop(sym, None)
-                        if pp_last and time.time() - pp_last.get("ts", 0) > 86400:
-                            pp_last = None
-                        if pp_last and pp_last.get("tier", 0) >= 2 and pp_last.get("sl"):
-                            pp_sl = float(pp_last["sl"])
-                            slip = (close_price - pp_sl) / pp_sl * 100 * (1 if side == "LONG" else -1)
-                            close_reason = (f"🔒 SL khóa lời (Profit Protection tier {pp_last['tier']}, SL ${pp_sl:.6g}"
-                                            + (f", trượt giá {slip:+.2f}%" if abs(slip) >= 0.1 else "") + ")")
-                        elif tp_p and abs(close_price - tp_p) / max(tp_p, 0.0001) < 0.005:
-                            close_reason = "🎯 TP hit"
-                        elif sl_p and abs(close_price - sl_p) / max(sl_p, 0.0001) < 0.005:
-                            close_reason = "🛑 SL hit"
-                        elif pnl_usd > 0:
-                            close_reason = "🎯 Chốt lời"
-                        else:
-                            close_reason = "🛑 Cắt lỗ"
+                        close_source = close_evidence.get("source", "unknown")
+                        close_icons = {
+                            "bot_sl": "🛑", "final_tp": "🎯",
+                            "copy_leader_request": "👥", "strategy_time_exit": "⏱",
+                            "manual": "📱", "manual_web": "📱", "manual_ios": "📱",
+                            "liquidation": "⚠️", "unknown": "❓",
+                        }
+                        reason_icon = close_icons.get(close_source, "🤖")
+                        close_reason = close_evidence.get("reason") or "Unknown exchange close"
                         notifier_inst.telegram.send(
                             f"🔒 <b>LỆNH ĐÓNG (từ Binance)</b>\n"
                             f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-                            f"📊 {sym} {side} {close_reason}\n"
+                            f"📊 {sym} {side} {reason_icon} {close_reason}\n"
                             f"💵 PnL: <b>{icon} ${pnl_usd:+.2f}</b> ({pnl_pct:+.1f}%)\n"
                             f"⏰ {datetime.now().strftime('%H:%M:%S')}"
                         )
@@ -7143,10 +7154,16 @@ def limit_order_monitor(exchange, notifier):
                         else:
                             _sl_floor = None
 
+                        from exit_controls import is_tp_only as _is_tp_only_exit
+                        _tp_only_mode = _is_tp_only_exit(sym)
                         result = auto_set_sltp(exchange, sym, pos["side"],
                                                pos["entry"], pos["qty"], liq_tracker,
                                                sl_floor=_sl_floor,
-                                               place_sl=not pos["has_sl"], place_tp=not pos["has_tp"])
+                                               place_sl=(not _tp_only_mode and not pos["has_sl"]),
+                                               place_tp=(_tp_only_mode or not pos["has_tp"]))
+                        if result.get("stale_flat"):
+                            logger.info(f"[AutoSLTP] Skip stale snapshot for {sym}: position is flat")
+                            continue
                         _sltp_cooldown[sym] = now_ts  # Đánh dấu đã đặt
                         # Notify Telegram
                         try:
@@ -8791,7 +8808,8 @@ if __name__ == "__main__":
             amount = float(position.get("positionAmt") or 0)
             if amount:
                 exchange.place_market_order(
-                    symbol, "SELL" if amount > 0 else "BUY", abs(amount), reduce_only=True
+                    symbol, "SELL" if amount > 0 else "BUY", abs(amount), reduce_only=True,
+                    source="strategy_time_exit", reason=str(item.get("exit_reason") or "TIME_8H"),
                 )
             _cancel_reduce_only_orders(exchange, symbol, "CrossSectionalClose")
             _remove_entry_cache(symbol)
@@ -8927,10 +8945,21 @@ if __name__ == "__main__":
         amount = float((live or {}).get("positionAmt") or 0)
         same_side = (amount > 0 and item["side"] == "LONG") or (amount < 0 and item["side"] == "SHORT")
         if not live or amount == 0 or not same_side:
-            return {"ok": True, "already_closed": True}
+            from exit_controls import resolve_close_source
+            evidence = resolve_close_source(
+                exchange, symbol, int(float(item.get("opened_at") or 0) * 1000) - 5000
+            )
+            return {"ok": True, "already_closed": True,
+                    "close_source": evidence.get("source", "unknown"),
+                    "close_reason": evidence.get("reason", "Unknown exchange close")}
         qty = min(abs(amount), float(item.get("qty") or abs(amount)))
         close_side = "SELL" if amount > 0 else "BUY"
-        exchange.place_market_order(symbol, close_side, qty, reduce_only=True)
+        close_source = str(item.get("_close_source") or "copy_leader_request")
+        close_reason = str(item.get("_close_reason") or "Trader đã đóng")
+        exchange.place_market_order(
+            symbol, close_side, qty, reduce_only=True,
+            source=close_source, reason=close_reason,
+        )
         sl_ref = item.get("sl_order") or {}
         try:
             if sl_ref.get("algoId"):
@@ -8949,7 +8978,8 @@ if __name__ == "__main__":
         except Exception:
             pass
         logger.info("[CopyTrade] CLOSE %s %s qty=%s", symbol, item["side"], qty)
-        return {"ok": True, "exit": exit_price}
+        return {"ok": True, "exit": exit_price, "close_source": close_source,
+                "close_reason": close_reason}
 
     def _copy_realized_pnl(symbol, start_ms, end_ms):
         """Realized PnL + commission + funding for one copy window (Binance income)."""
@@ -8969,12 +8999,20 @@ if __name__ == "__main__":
                 count += 1
         return {"ok": True, "realized": realized, "fee": fee, "records": count}
 
+    def _copy_close_source(item):
+        from exit_controls import resolve_close_source
+        evidence = resolve_close_source(
+            exchange, item["symbol"], int(float(item.get("opened_at") or 0) * 1000) - 5000
+        )
+        return evidence
+
     copy_trading = CopyTradingService(
         config, exchange,
         open_callback=_copy_real_entry,
         close_callback=_copy_real_close,
         position_callback=exchange.get_position,
         pnl_callback=_copy_realized_pnl,
+        close_source_callback=_copy_close_source,
         is_trading_enabled=lambda: bool(state.get("running")) and not bool(state.get("paused")),
     )
     state["_copy_trading_service"] = copy_trading
@@ -9066,7 +9104,10 @@ if __name__ == "__main__":
             if amt is None:
                 return {"ok": True, "note": "vị thế không phải của AutoPilot, không đụng"}
             if amt:
-                exchange.place_market_order(symbol, "SELL" if amt > 0 else "BUY", abs(amt), reduce_only=True)
+                exchange.place_market_order(
+                    symbol, "SELL" if amt > 0 else "BUY", abs(amt), reduce_only=True,
+                    source="autopilot_exit", reason=str(pos.get("exit_reason") or "AutoPilot strategy exit"),
+                )
             _cancel_reduce_only_orders(exchange, symbol, "AutoPilotClose")
             _remove_entry_cache(symbol)
             with lock:

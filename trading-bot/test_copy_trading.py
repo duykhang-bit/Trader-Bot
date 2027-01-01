@@ -368,6 +368,40 @@ class CopyTradingTests(unittest.TestCase):
         self.assertEqual(self.opened[0]["leverage"], 15)
         self.assertEqual(self.opened[0]["margin_usdt"], 2.0)
 
+    def test_auto_exit_enabled_suppresses_confirmed_leader_close(self):
+        self.assertTrue(self.svc.update_settings(2, 5, 3, 3, True)["ok"])
+        self.svc.follow("123", True)
+        self.http.positions = pos_payload(("SOLUSDT", 10, 70, 5, "BOTH"))
+        self.svc.poll_once()
+        self.http.positions = pos_payload()
+        self.svc.poll_once(); self.svc.poll_once()
+        self.assertEqual(self.closed, [])
+        self.assertEqual(len(self.svc.snapshot()["copies"]), 1)
+        self.assertTrue(any(e["kind"] == "leader_close_suppressed"
+                            for e in self.svc.snapshot()["events"]))
+
+    def test_suppression_still_reconciles_a_genuinely_flat_follower(self):
+        self.svc.update_settings(2, 5, 3, 3, True)
+        self.svc.close_source_callback = lambda item: {
+            "source": "bot_sl", "reason": "Bot stop loss"
+        }
+        self.svc.follow("123", True)
+        self.http.positions = pos_payload(("SOLUSDT", 10, 70, 5, "BOTH"))
+        self.svc.poll_once()
+        self.live.pop("SOLUSDT")
+        self.svc.poll_once()
+        closed = self.svc.snapshot()["closed"][-1]
+        self.assertEqual(closed["close_source"], "bot_sl")
+        self.assertEqual(closed["close_reason"], "Bot stop loss")
+
+    def test_missing_auto_exit_setting_migrates_to_false(self):
+        path = os.path.join(self.tmp, "legacy.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            import json
+            json.dump({"enabled": True, "leaders": []}, handle)
+        svc = ct.CopyTradingService(None, None, persistence_file=path)
+        self.assertFalse(svc.snapshot()["auto_exit_enabled"])
+
 
 if __name__ == "__main__":
     unittest.main()
